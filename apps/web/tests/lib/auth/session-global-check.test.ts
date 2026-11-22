@@ -163,7 +163,7 @@ describe('clearSessionCookiesBestEffort', () => {
 
   it('emits only the host-only clear on a preview host outside the root', () => {
     const { response, appended } = stubResponse();
-    clearSessionCookiesBestEffort(response, 'asdf-abc123-velocta.vercel.app');
+    clearSessionCookiesBestEffort(response, 'fbuploadpro-web-abc123.workers.dev');
     expect(appended).toHaveLength(1);
     expect(appended[0]).not.toContain('Domain=');
   });

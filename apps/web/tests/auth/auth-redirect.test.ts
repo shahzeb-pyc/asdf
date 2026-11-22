@@ -46,37 +46,35 @@ describe('Open Redirect Defense - sanitizeAuthRedirectUrl (Spec 017 / AUTH-01)',
     expect(sanitizeAuthRedirectUrl('not-a-url', subdomain, rootDomain)).toBe(defaultHome);
   });
 
-  it('routes to tenant path on Vercel preview environments without wildcard subdomains', () => {
-    const originalVercelUrl = process.env.VERCEL_URL;
-    try {
-      process.env.VERCEL_URL = 'fbuploadpro-git-preview-test.vercel.app';
-      expect(sanitizeAuthRedirectUrl(null, subdomain, 'localhost:3000')).toBe(
-        'https://fbuploadpro-git-preview-test.vercel.app/tenant/acmecorp'
-      );
-      expect(sanitizeAuthRedirectUrl('/media', subdomain, 'localhost:3000')).toBe(
-        'https://fbuploadpro-git-preview-test.vercel.app/media'
-      );
-      expect(
-        sanitizeAuthRedirectUrl(
-          'https://fbuploadpro-git-preview-test.vercel.app/tenant/acmecorp',
-          subdomain,
-          'localhost:3000'
-        )
-      ).toBe('https://fbuploadpro-git-preview-test.vercel.app/tenant/acmecorp');
-    } finally {
-      process.env.VERCEL_URL = originalVercelUrl;
-    }
+  it('routes to tenant path on Cloudflare preview environments without wildcard subdomains', () => {
+    // No deployment-URL env exists on Cloudflare (no VERCEL_URL
+    // equivalent): the preview host comes from the request host.
+    const previewHost = 'fbuploadpro-git-preview-test.workers.dev';
+    expect(sanitizeAuthRedirectUrl(null, subdomain, 'localhost:3000', previewHost)).toBe(
+      'https://fbuploadpro-git-preview-test.workers.dev/tenant/acmecorp'
+    );
+    expect(
+      sanitizeAuthRedirectUrl('/media', subdomain, 'localhost:3000', previewHost)
+    ).toBe('https://fbuploadpro-git-preview-test.workers.dev/media');
+    expect(
+      sanitizeAuthRedirectUrl(
+        'https://fbuploadpro-git-preview-test.workers.dev/tenant/acmecorp',
+        subdomain,
+        'localhost:3000',
+        previewHost
+      )
+    ).toBe('https://fbuploadpro-git-preview-test.workers.dev/tenant/acmecorp');
   });
 
-  it('routes to requestHost /tenant/[subdomain] when request originates from a .vercel.app host even if rootDomain is a custom domain', () => {
+  it('routes to requestHost /tenant/[subdomain] when request originates from a .workers.dev host even if rootDomain is a custom domain', () => {
     expect(
       sanitizeAuthRedirectUrl(
         null,
         subdomain,
         'vinsmokemedia.online',
-        'fbuploadpro-preview.vercel.app'
+        'fbuploadpro-preview.workers.dev'
       )
-    ).toBe('https://fbuploadpro-preview.vercel.app/tenant/acmecorp');
+    ).toBe('https://fbuploadpro-preview.workers.dev/tenant/acmecorp');
   });
 
   it('routes to https://<subdomain>.<customDomain>/ when rootDomain is configured and request originates from custom domain', () => {

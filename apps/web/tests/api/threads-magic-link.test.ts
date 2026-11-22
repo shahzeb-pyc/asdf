@@ -294,7 +294,7 @@ describe('buildMagicConnectUrl host rule', () => {
     expect(url.pathname).toBe('/connect/threads/success');
   });
 
-  it('keeps the request origin on localhost and Vercel previews', () => {
+  it('keeps the request origin on localhost and Cloudflare previews', () => {
     const local = buildMagicConnectUrl(
       '/connect/threads/success',
       'http://localhost:3000/api/connect/threads/callback',
@@ -304,11 +304,11 @@ describe('buildMagicConnectUrl host rule', () => {
     expect(local.origin).toBe('http://localhost:3000');
     const preview = buildMagicConnectUrl(
       '/connect/threads/success',
-      'https://asdf-git-feat-x.vercel.app/api/connect/threads/callback',
+      'https://asdf-git-feat-x.workers.dev/api/connect/threads/callback',
       'example.test',
       'https://app.example.test'
     );
-    expect(preview.origin).toBe('https://asdf-git-feat-x.vercel.app');
+    expect(preview.origin).toBe('https://asdf-git-feat-x.workers.dev');
   });
 
   it('falls back to app.<root> when no app URL is configured', () => {
