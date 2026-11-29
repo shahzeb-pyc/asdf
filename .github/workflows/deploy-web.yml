@@ -24,10 +24,16 @@ name: Deploy Web App to Cloudflare Workers
 # "Build web app" step — setting them as runtime secrets alone would not
 # reach the bundle.
 #
-# Proof deploys before merge: run this workflow by hand from the feature
-# branch (Actions → this workflow → Run workflow → pick the branch). It
-# deploys the branch's code to the fbuploadpro-web Worker on the prod
-# setup; it does not touch DNS or Vercel.
+# Proof deploys: SKIPPED for the first deploy by owner decision
+# 2026-11-29 — GitHub only lets a workflow be dispatched by hand once
+# the workflow file itself is on main, so a branch proof deploy is
+# impossible until this file merges. The first deploy therefore happens
+# on the push to main after merge, and is verified live then (set
+# WEB_WORKER_HEALTH_URL to the worker URL + /api/health after that
+# first deploy so later deploys get smoke-checked). Once this file is
+# on main, later changes CAN be proof-deployed by hand (Actions → this
+# workflow → Run workflow → pick the branch); a proof deploy does not
+# touch DNS or Vercel.
 
 on:
   push:
