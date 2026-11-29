@@ -315,7 +315,7 @@ describe('handleScheduled downgrade-activation tick wiring (C3)', () => {
     errSpy.mockRestore();
   });
 
-  it.each(['*/15 * * * *', '0 2 * * *', '*/10 * * * *', '0 22 * * *', '0 4 * * *'])(
+  it.each(['0 */5 * * *', '0 2 * * *', '*/10 * * * *', '0 22 * * *', '0 4 * * *'])(
     'cron %s does not run the downgrade tick',
     async (cron) => {
       const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});

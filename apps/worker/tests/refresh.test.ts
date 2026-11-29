@@ -867,7 +867,7 @@ describe('Scheduled cron routing (spec 121 D6)', () => {
     const { db, rpc, scannedTables } = makeRoutingDb();
     const registry = registryWith(fakePublisher('facebook'));
 
-    await handleScheduled(controller('*/15 * * * *'), routingEnv, ctx, {
+    await handleScheduled(controller('0 */5 * * *'), routingEnv, ctx, {
       db: db as never,
       registry,
       queues,
