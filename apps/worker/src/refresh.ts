@@ -21,7 +21,7 @@ import { resolveWorkerMasterKey } from './master-key.js';
 // Token refresh job (spec 121 Scope 9, D6 DECIDED)
 // ==========================================
 //
-// A SEPARATE scheduled job (cron `*/15 * * * *`, see wrangler.toml) that
+// A SEPARATE scheduled job (cron `0 */5 * * *`, see wrangler.toml) that
 // is the ONLY writer of rotated/refreshed tokens in the worker. The
 // claimer and the queue consumers contain zero token-refresh calls: an
 // auth error at publish time settles the account `expired` via the
@@ -161,7 +161,7 @@ import { resolveWorkerMasterKey } from './master-key.js';
 // never due per the contracts config.
 
 /** Cron expression for the token-refresh job (wrangler.toml triggers). */
-export const TOKEN_REFRESH_CRON = '*/15 * * * *';
+export const TOKEN_REFRESH_CRON = '0 */5 * * *';
 
 /** Cron expression for the claimer tick (wrangler.toml triggers). */
 export const CLAIM_TICK_CRON = '* * * * *';

@@ -183,7 +183,7 @@ export interface QueueOptions {
  * and died silently (the fail-open poll gate never triggers on a hang,
  * because a hang is not a failure). 15s is far above any healthy
  * PostgREST call (sub-second, occasionally a few seconds under load)
- * and far below the 60s tick cadence and the 15-minute cron window, so
+ * and far below the 60s tick cadence and the 5-hour cron window, so
  * a wedged API fails fast inside one tick instead of freezing it. A
  * timed-out call throws, which is exactly what the existing machinery
  * needs: the poll gate fails open, per-pair/per-sub-tick catches
@@ -316,7 +316,7 @@ export async function handleScheduled(
   // Insights-followers cron (spec 162, spec 240): the daily follower
   // refresh (03:00 PKT) enqueues the cycle as chunked queue messages
   // and returns — the cycle itself runs as one consumer invocation
-  // per 200-row offset page, so the 15-minute cron window never
+  // per 200-row offset page, so the cron window never
   // bounds the full scan. The run record is the in-flight guard
   // (shared with the manual endpoint, on every isolate): a cron
   // firing while a run is live skips with a log line. An enqueue
