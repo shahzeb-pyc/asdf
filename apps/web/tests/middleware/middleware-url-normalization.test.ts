@@ -308,7 +308,7 @@ describe('tenant-href host helpers', () => {
     expect(hasSwappableSubdomain('localhost:3000')).toBe(false);
     expect(hasSwappableSubdomain('127.0.0.1:3000')).toBe(false);
     expect(hasSwappableSubdomain('fbuploadpro.com')).toBe(false);
-    expect(hasSwappableSubdomain('asdf-git-xyz-velocta.vercel.app')).toBe(false);
+    expect(hasSwappableSubdomain('fbuploadpro-web-abc123.workers.dev')).toBe(false);
   });
 
   it('buildTenantHref keeps query strings on both forms', () => {

@@ -1,6 +1,12 @@
 /**
- * @file root-layout-analytics.test.tsx
- * @description UI & integration tests for RootLayout Vercel Analytics integration (Spec 067).
+ * @file root-layout.test.tsx
+ * @description UI & integration tests for RootLayout metadata and
+ * children rendering (Spec 067).
+ *
+ * Vercel Analytics was removed in spec 214 (Cloudflare move: the
+ * @vercel/analytics dependency and the <Analytics /> component are
+ * gone), so the analytics-mount test is gone with it. The remaining
+ * tests cover metadata (both brands) and children rendering.
  *
  * Spec 191: RootLayout is an async server component (it awaits the
  * request brand from headers()), so the legacy sync render helper
@@ -13,13 +19,6 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderToReadableStream } from 'react-dom/server';
 import RootLayout, { generateMetadata } from '@/app/layout';
-
-// Mock @vercel/analytics/next to verify component invocation in RootLayout
-vi.mock('@vercel/analytics/next', () => ({
-  Analytics: (props: Record<string, unknown>) => (
-    <div data-testid="vercel-analytics" data-props={JSON.stringify(props)} />
-  ),
-}));
 
 // Mock next/navigation: the PostHog provider tracks pageviews via
 // usePathname/useSearchParams, which throw outside a mounted App
@@ -56,7 +55,7 @@ async function renderLayout(children: React.ReactNode): Promise<string> {
   return html;
 }
 
-describe('RootLayout Vercel Analytics Integration (Spec 067)', () => {
+describe('RootLayout metadata and children (Spec 067)', () => {
   beforeEach(() => {
     requestHost.current = null;
   });
@@ -81,11 +80,5 @@ describe('RootLayout Vercel Analytics Integration (Spec 067)', () => {
 
     expect(html).toContain('<main');
     expect(html).toContain('Dashboard Content');
-  });
-
-  it('mounts the Vercel Analytics component within the body tree', async () => {
-    const html = await renderLayout(<div>Test Page</div>);
-
-    expect(html).toContain('data-testid="vercel-analytics"');
   });
 });

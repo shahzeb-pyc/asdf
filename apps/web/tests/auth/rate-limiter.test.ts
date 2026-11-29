@@ -70,11 +70,11 @@ describe('Rate Limiter & Abuse Shield (Spec 014)', () => {
   });
 
   describe('extractClientIp', () => {
-    it('prioritizes trusted platform header x-vercel-forwarded-for over spoofed x-forwarded-for', async () => {
+    it('ignores x-vercel-forwarded-for (no longer a trusted platform header on Cloudflare)', async () => {
       const headers = new Headers();
       headers.set('x-forwarded-for', '1.1.1.1, 2.2.2.2');
       headers.set('x-vercel-forwarded-for', '203.0.113.195');
-      expect(extractClientIp(headers)).toBe('203.0.113.195');
+      expect(extractClientIp(headers)).toBe('2.2.2.2');
     });
 
     it('prioritizes cf-connecting-ip over spoofed x-forwarded-for', async () => {

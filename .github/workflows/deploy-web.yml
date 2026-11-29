@@ -1,0 +1,263 @@
+name: Deploy Web App to Cloudflare Workers
+
+# Spec 214 — web app deploy (owner decision 2026-11-29: Doppler via
+# GitHub Actions, NOT the Cloudflare dashboard Builds route).
+#
+# Secrets flow: Doppler prd auto-syncs to GitHub repo secrets, this
+# workflow reads them and uploads them as Worker secrets. No secret is
+# ever typed into the Cloudflare dashboard, and no value is ever printed
+# in logs. The list below is the FULL set the web app may receive — it is
+# a fixed, filtered list, never a bulk upload of everything in Doppler.
+#
+# Deploy mechanism: `opennextjs-cloudflare build` first (it runs `next
+# build` and emits .open-next/worker.js + .open-next/assets), then
+# cloudflare/wrangler-action runs `wrangler deploy` in apps/web and
+# uploads the secret list with it. wrangler-action is used instead of the
+# repo's `pnpm --filter @fbuploadpro/web deploy` script because that
+# script (`opennextjs-cloudflare deploy`) only deploys code — it does not
+# upload secrets, so secrets would need a second, separate upload step.
+# wrangler-action does both in one established step, exactly as
+# deploy-worker.yml does for the publisher worker.
+#
+# NEXT_PUBLIC_* vars are inlined into the client bundle at BUILD time, so
+# they are passed as build env from repo VARIABLES (not secrets), in the
+# "Build web app" step — setting them as runtime secrets alone would not
+# reach the bundle.
+#
+# Proof deploys: SKIPPED for the first deploy by owner decision
+# 2026-11-29 — GitHub only lets a workflow be dispatched by hand once
+# the workflow file itself is on main, so a branch proof deploy is
+# impossible until this file merges. The first deploy therefore happens
+# on the push to main after merge, and is verified live then (set
+# WEB_WORKER_HEALTH_URL to the worker URL + /api/health after that
+# first deploy so later deploys get smoke-checked). Once this file is
+# on main, later changes CAN be proof-deployed by hand (Actions → this
+# workflow → Run workflow → pick the branch); a proof deploy does not
+# touch DNS or Vercel.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'apps/web/**'
+      - 'packages/contracts/**'
+      - '.github/workflows/deploy-web.yml'
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    name: Deploy Web App
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@7088e561eb65bb68695d245aa206f005ef30921d # v4.1.0
+        with:
+          version: 9.15.9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@1d0ff469b7ec7b3cb9d8673fde0c81c44821de2a # v4.2.0
+        with:
+          node-version: 22
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Build dependencies
+        run: pnpm --filter @fbuploadpro/contracts build
+
+      - name: Check Cloudflare credentials
+        id: check-credentials
+        run: |
+          if [ -z "${CLOUDFLARE_API_TOKEN}" ]; then
+            echo "has_token=false" >> $GITHUB_OUTPUT
+            echo "CLOUDFLARE_API_TOKEN secret is not set in repository secrets. Skipping web app deployment."
+            echo "Fix: add it to Doppler prd — the Doppler → GitHub sync copies it to repo secrets automatically."
+          else
+            echo "has_token=true" >> $GITHUB_OUTPUT
+          fi
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+
+      # Fail loud before building: a missing required var on Workers does
+      # not fail the deploy, it fails the first request that touches it
+      # (spec 214). Check the build-time NEXT_PUBLIC_* vars (repo
+      # variables) and the core runtime secrets (repo secrets) here, by
+      # NAME only — values are never echoed.
+      - name: Check required variables and secrets are set
+        if: steps.check-credentials.outputs.has_token == 'true'
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+          NEXT_PUBLIC_APP_URL: ${{ vars.NEXT_PUBLIC_APP_URL }}
+          NEXT_PUBLIC_ROOT_DOMAIN: ${{ vars.NEXT_PUBLIC_ROOT_DOMAIN }}
+          NEXT_PUBLIC_SIGNUPS_ENABLED: ${{ vars.NEXT_PUBLIC_SIGNUPS_ENABLED }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          TOKEN_ENCRYPTION_KEY: ${{ secrets.TOKEN_ENCRYPTION_KEY }}
+          POSTHOG_KEY: ${{ secrets.POSTHOG_KEY }}
+          POSTHOG_HOST: ${{ secrets.POSTHOG_HOST }}
+          INTERNAL_HEALTH_TOKEN: ${{ secrets.INTERNAL_HEALTH_TOKEN }}
+          COOKIE_DOMAIN: ${{ secrets.COOKIE_DOMAIN }}
+          R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
+          UPSTASH_REDIS_REST_URL: ${{ secrets.UPSTASH_REDIS_REST_URL }}
+          UPSTASH_REDIS_REST_TOKEN: ${{ secrets.UPSTASH_REDIS_REST_TOKEN }}
+          SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
+          MAINTENANCE_MODE: ${{ secrets.MAINTENANCE_MODE }}
+        run: |
+          missing=""
+          for name in NEXT_PUBLIC_SUPABASE_URL NEXT_PUBLIC_SUPABASE_ANON_KEY NEXT_PUBLIC_APP_URL NEXT_PUBLIC_ROOT_DOMAIN NEXT_PUBLIC_SIGNUPS_ENABLED SUPABASE_SERVICE_ROLE_KEY TOKEN_ENCRYPTION_KEY POSTHOG_KEY POSTHOG_HOST INTERNAL_HEALTH_TOKEN COOKIE_DOMAIN R2_PUBLIC_URL R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_BUCKET_NAME UPSTASH_REDIS_REST_URL UPSTASH_REDIS_REST_TOKEN SESSION_SECRET MAINTENANCE_MODE; do
+            if [ -z "${!name}" ]; then
+              missing="$missing $name"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            echo "Missing required variables/secrets (names only):$missing" >&2
+            echo "Fix: add them to Doppler prd — the Doppler → GitHub sync copies them to repo secrets/variables automatically." >&2
+            exit 1
+          fi
+          echo "All required variables and secrets are set (names checked only)."
+
+      # The wrangler-action aborts the whole deploy when a listed secret
+      # has no value, and the optional secrets below do not exist until
+      # they are created (POST_FOR_ME_API_KEY is not in GitHub secrets at
+      # all yet; the downloader secrets are not either). Build the secret
+      # list dynamically: optional names are uploaded only once set, so
+      # web deploys stay green in the meantime and each feature lights up
+      # automatically when its secret lands.
+      - name: Build worker secret list
+        id: worker-secrets
+        if: steps.check-credentials.outputs.has_token == 'true'
+        env:
+          POST_FOR_ME_API_KEY: ${{ secrets.POST_FOR_ME_API_KEY }}
+          TIKWMAPI_KEYS: ${{ secrets.TIKWMAPI_KEYS }}
+          DOWNLOADER_EXTRACTOR_API_URL: ${{ secrets.DOWNLOADER_EXTRACTOR_API_URL }}
+          DOWNLOAD_ENQUEUE_SECRET: ${{ secrets.DOWNLOAD_ENQUEUE_SECRET }}
+          DOWNLOAD_CONSUMER_URL: ${{ secrets.DOWNLOAD_CONSUMER_URL }}
+        run: |
+          {
+            echo "list<<EOF"
+            echo "SUPABASE_URL"
+            echo "SUPABASE_SERVICE_ROLE_KEY"
+            echo "TOKEN_ENCRYPTION_KEY"
+            echo "POSTHOG_KEY"
+            echo "POSTHOG_HOST"
+            echo "INTERNAL_HEALTH_TOKEN"
+            echo "COOKIE_DOMAIN"
+            echo "R2_PUBLIC_URL"
+            echo "R2_ACCOUNT_ID"
+            echo "R2_ACCESS_KEY_ID"
+            echo "R2_SECRET_ACCESS_KEY"
+            echo "R2_BUCKET_NAME"
+            echo "UPSTASH_REDIS_REST_URL"
+            echo "UPSTASH_REDIS_REST_TOKEN"
+            echo "SESSION_SECRET"
+            echo "MAINTENANCE_MODE"
+            if [ -n "$POST_FOR_ME_API_KEY" ]; then
+              echo "POST_FOR_ME_API_KEY"
+            else
+              # NOTE: anything echoed inside this block lands in the
+              # secret list itself — log lines must go to stderr.
+              echo "Post for Me API key is not set yet; deploying without it (YouTube/TikTok publishing stays dormant)." >&2
+            fi
+            if [ -n "$TIKWMAPI_KEYS" ]; then
+              echo "TIKWMAPI_KEYS"
+            else
+              echo "TikWM API key is not set yet; deploying without it (TikTok mirror feed checks stay dormant)." >&2
+            fi
+            if [ -n "$DOWNLOADER_EXTRACTOR_API_URL" ]; then
+              echo "DOWNLOADER_EXTRACTOR_API_URL"
+            else
+              echo "Downloader extractor API URL is not set yet; deploying without it." >&2
+            fi
+            if [ -n "$DOWNLOAD_ENQUEUE_SECRET" ]; then
+              echo "DOWNLOAD_ENQUEUE_SECRET"
+            else
+              echo "Download enqueue secret is not set yet; deploying without it." >&2
+            fi
+            if [ -n "$DOWNLOAD_CONSUMER_URL" ]; then
+              echo "DOWNLOAD_CONSUMER_URL"
+            else
+              echo "Download consumer URL is not set yet; deploying without it." >&2
+            fi
+            echo "EOF"
+          } >> $GITHUB_OUTPUT
+
+      - name: Build web app
+        if: steps.check-credentials.outputs.has_token == 'true'
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+          NEXT_PUBLIC_APP_URL: ${{ vars.NEXT_PUBLIC_APP_URL }}
+          NEXT_PUBLIC_ROOT_DOMAIN: ${{ vars.NEXT_PUBLIC_ROOT_DOMAIN }}
+          NEXT_PUBLIC_SIGNUPS_ENABLED: ${{ vars.NEXT_PUBLIC_SIGNUPS_ENABLED }}
+        run: pnpm --filter @fbuploadpro/web exec opennextjs-cloudflare build
+
+      - name: Deploy to Cloudflare Workers
+        if: steps.check-credentials.outputs.has_token == 'true'
+        uses: cloudflare/wrangler-action@392082e81ffbcb9ebdde27400634aa004b35ea37 # v3.14.0
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: 'apps/web'
+          packageManager: pnpm
+          secrets: ${{ steps.worker-secrets.outputs.list }}
+        env:
+          SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL || vars.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          TOKEN_ENCRYPTION_KEY: ${{ secrets.TOKEN_ENCRYPTION_KEY }}
+          POSTHOG_KEY: ${{ secrets.POSTHOG_KEY }}
+          POSTHOG_HOST: ${{ secrets.POSTHOG_HOST }}
+          INTERNAL_HEALTH_TOKEN: ${{ secrets.INTERNAL_HEALTH_TOKEN }}
+          COOKIE_DOMAIN: ${{ secrets.COOKIE_DOMAIN }}
+          R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
+          UPSTASH_REDIS_REST_URL: ${{ secrets.UPSTASH_REDIS_REST_URL }}
+          UPSTASH_REDIS_REST_TOKEN: ${{ secrets.UPSTASH_REDIS_REST_TOKEN }}
+          SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
+          MAINTENANCE_MODE: ${{ secrets.MAINTENANCE_MODE }}
+          POST_FOR_ME_API_KEY: ${{ secrets.POST_FOR_ME_API_KEY }}
+          TIKWMAPI_KEYS: ${{ secrets.TIKWMAPI_KEYS }}
+          DOWNLOADER_EXTRACTOR_API_URL: ${{ secrets.DOWNLOADER_EXTRACTOR_API_URL }}
+          DOWNLOAD_ENQUEUE_SECRET: ${{ secrets.DOWNLOAD_ENQUEUE_SECRET }}
+          DOWNLOAD_CONSUMER_URL: ${{ secrets.DOWNLOAD_CONSUMER_URL }}
+
+      # Smoke-check the deployed app: /api/health answers 200 when its
+      # database, auth and config checks all pass, 503 otherwise, so
+      # curl --fail is the whole check. The URL is a repo VARIABLE
+      # (WEB_WORKER_HEALTH_URL) because it is not known until the first
+      # deploy — there is no stable health URL var for this worker yet.
+      # Until it is set (value: the deployed worker URL + /api/health),
+      # this step skips visibly and says so; once set, a failing probe
+      # fails the run. Do not hardcode a worker URL here.
+      - name: Smoke check web app /api/health
+        if: steps.check-credentials.outputs.has_token == 'true'
+        env:
+          WEB_WORKER_HEALTH_URL: ${{ vars.WEB_WORKER_HEALTH_URL }}
+        run: |
+          if [ -z "$WEB_WORKER_HEALTH_URL" ]; then
+            echo "WEB_WORKER_HEALTH_URL repository variable is not set; skipping post-deploy smoke check."
+            echo "After the first proof deploy, set it to the deployed worker URL + /api/health so later deploys are smoke-checked."
+            exit 0
+          fi
+          echo "Probing $WEB_WORKER_HEALTH_URL"
+          for attempt in 1 2 3 4 5; do
+            if curl --fail --silent --show-error --max-time 10 "$WEB_WORKER_HEALTH_URL"; then
+              echo "Web app /api/health smoke check passed."
+              exit 0
+            fi
+            echo "Attempt $attempt failed; retrying in 10s..."
+            sleep 10
+          done
+          echo "Web app /api/health smoke check failed after 5 attempts."
+          exit 1

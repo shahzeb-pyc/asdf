@@ -346,13 +346,13 @@
         "firstLoadGzipBytes": 153250,
         "firstLoadRawBytes": 505010,
         "routeSpecificGzipBytes": 13944,
-        "routeSpecificRawBytes": 37397
+        "routeSpecificRawBytes": 39753
       },
       "/maintenance": {
         "firstLoadGzipBytes": 144795,
         "firstLoadRawBytes": 484994,
-        "routeSpecificGzipBytes": 4515,
-        "routeSpecificRawBytes": 11891
+        "routeSpecificGzipBytes": 6040,
+        "routeSpecificRawBytes": 16709
       },
       "/privacy": {
         "firstLoadGzipBytes": 148779,
@@ -561,8 +561,8 @@
       "/tenant/[subdomain]/analytics": {
         "firstLoadGzipBytes": 163927,
         "firstLoadRawBytes": 555711,
-        "routeSpecificGzipBytes": 23641,
-        "routeSpecificRawBytes": 82580
+        "routeSpecificGzipBytes": 25109,
+        "routeSpecificRawBytes": 86763
       }
     },
     "totalClientJs": {

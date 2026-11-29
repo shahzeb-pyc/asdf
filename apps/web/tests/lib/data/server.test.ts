@@ -76,9 +76,10 @@ describe('getServerBaseUrl', () => {
     expect(getServerBaseUrl()).toBe('https://app.example.com');
   });
 
-  it('falls back to VERCEL_URL with an https origin', () => {
+  it('ignores VERCEL_URL: no deployment-URL env exists on Cloudflare', () => {
     process.env.VERCEL_URL = 'preview.example.vercel.app';
-    expect(getServerBaseUrl()).toBe('https://preview.example.vercel.app');
+    process.env.NEXT_PUBLIC_APP_URL = 'https://app.example.com';
+    expect(getServerBaseUrl()).toBe('https://app.example.com');
   });
 
   it('defaults to localhost', () => {
