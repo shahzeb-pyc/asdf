@@ -143,13 +143,18 @@ export type InstagramAccountStatusFilter =
   | 'expiring_soon'
   | 'expired';
 
-/** Expired-first, then newest — the Facebook list order. */
+/** Expired-first, then newest — the Facebook list order.
+ * `now` is injectable so tests can pin the clock; production callers
+ * omit it and get the real current time. Without it, a test fixture
+ * built against a fixed "now" is evaluated against the real clock and
+ * time-bombs the moment the fixture's expiry passes. */
 export function sortInstagramAccountsExpiredFirst<T extends InstagramAccountHealthInput & { createdAt: string | Date }>(
-  items: T[]
+  items: T[],
+  now: Date = new Date()
 ): T[] {
   return [...items].sort((a, b) => {
-    const aExpired = getInstagramAccountHealth(a) === 'expired' ? 1 : 0;
-    const bExpired = getInstagramAccountHealth(b) === 'expired' ? 1 : 0;
+    const aExpired = getInstagramAccountHealth(a, now) === 'expired' ? 1 : 0;
+    const bExpired = getInstagramAccountHealth(b, now) === 'expired' ? 1 : 0;
     if (aExpired !== bExpired) return bExpired - aExpired;
     const aTime = Date.parse(String(a.createdAt)) || 0;
     const bTime = Date.parse(String(b.createdAt)) || 0;
