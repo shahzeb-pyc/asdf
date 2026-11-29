@@ -105,7 +105,12 @@ describe('sortInstagramAccountsExpiredFirst', () => {
       tokenExpiresAt: past(1),
       createdAt: '2026-10-01T00:00:00Z',
     };
-    const sorted = sortInstagramAccountsExpiredFirst([connected, expired]);
+    // The sort is evaluated against the fixture's fixed NOW, not the
+    // real clock: the "connected" fixture's token (NOW + 30d) must stay
+    // connected however much calendar time has passed since the
+    // fixture was written, or this test time-bombs (as it did when
+    // real time passed 2026-11-29T12:00:00Z).
+    const sorted = sortInstagramAccountsExpiredFirst([connected, expired], NOW);
     expect(sorted[0]).toBe(expired);
     expect(sorted[1]).toBe(connected);
   });

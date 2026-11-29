@@ -68,7 +68,7 @@ jobs:
         run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Build dependencies
-        run: pnpm --filter @fbuploadpro/contracts build
+        run: pnpm --filter @fbuploadpro/contracts --filter @fbuploadpro/downloader-engine build
 
       - name: Check Cloudflare credentials
         id: check-credentials
