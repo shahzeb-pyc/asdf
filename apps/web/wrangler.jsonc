@@ -16,5 +16,27 @@
   "assets": {
     "binding": "ASSETS",
     "directory": "./.open-next/assets"
+  },
+  // Spec 214: Cloudflare observability for the web worker. Owner-requested
+  // 2026-11-29 (logs + traces at 100% sampling, persisted; real-time
+  // Issues on). Note the key is `issues`, not `issue_detection` — the
+  // latter does not exist in wrangler's config schema (Observability has
+  // additionalProperties: false) and a deploy with it would fail config
+  // validation. Verified against wrangler 4.165.0's config-schema.json.
+  "observability": {
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+      "invocation_logs": true,
+      "persist": true
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+      "persist": true
+    },
+    "issues": {
+      "enabled": true
+    }
   }
 }
