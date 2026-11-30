@@ -549,7 +549,7 @@ export function PurchaseView({
     renewalDaysLeft <= EARLY_RENEWAL_WINDOW_DAYS &&
     countsUnchanged;
   let earlyRenewalQuote: EarlyRenewalQuote | null = null;
-  if (isEarlyRenewal && entitlement?.periodEndsAt) {
+  if (isEarlyRenewal && entitlement.periodEndsAt) {
     earlyRenewalQuote = quoteEarlyRenewal(
       entitlement.counts,
       effectiveCounts,

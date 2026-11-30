@@ -639,7 +639,7 @@ export function MyPlanView({ subdomain }: Readonly<{ subdomain: string }>) {
               </div>
               <p className="rounded-md border border-line bg-canvas px-4 py-3.5 text-ink-sub">
                 <b className="font-bold text-ink">What happens next:</b>{' '}
-                {showRenewEarly && daysLeft !== null ? (
+                {showRenewEarly ? (
                   <>
                     Your plan ends{' '}
                     {daysLeft === 0
