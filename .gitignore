@@ -46,7 +46,7 @@ Thumbs.db
 .vscode/
 .idea/
 
-# Rust & Native builds
+# Rust & Native builds 
 target/
 **/src-tauri/target/
 
