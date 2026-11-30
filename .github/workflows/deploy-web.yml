@@ -19,10 +19,15 @@ name: Deploy Web App to Cloudflare Workers
 # wrangler-action does both in one established step, exactly as
 # deploy-worker.yml does for the publisher worker.
 #
-# NEXT_PUBLIC_* vars are inlined into the client bundle at BUILD time, so
-# they are passed as build env from repo VARIABLES (not secrets), in the
-# "Build web app" step — setting them as runtime secrets alone would not
-# reach the bundle.
+# NEXT_PUBLIC_* vars are needed TWICE: inlined into the client bundle at
+# BUILD time (passed as build env from repo VARIABLES, not secrets, in
+# the "Build web app" step) AND at runtime in the worker — the server
+# reads them from process.env at boot (validateEnv in lib/env.ts), so
+# they are also uploaded as Worker secrets via the secret list in the
+# "Build worker secret list" step, values from the same repo VARIABLES
+# in the Deploy step env. Build-only was the cause of the first deploy's
+# 500s (spec 214, fix-next-public-runtime-vars): the worker booted
+# without them.
 #
 # Proof deploys: SKIPPED for the first deploy by owner decision
 # 2026-11-29 — GitHub only lets a workflow be dispatched by hand once
@@ -160,6 +165,18 @@ jobs:
             echo "UPSTASH_REDIS_REST_TOKEN"
             echo "SESSION_SECRET"
             echo "MAINTENANCE_MODE"
+            # Runtime NEXT_PUBLIC_* values (fix-next-public-runtime-vars):
+            # validateEnv() reads these from process.env at boot, so they
+            # must be uploaded as Worker secrets too, not only passed as
+            # build env. They are public values (URLs + anon key), so
+            # uploading them as secrets is fine; values come from the repo
+            # VARIABLES in the Deploy step env, same pattern as
+            # SUPABASE_URL above (mapped from NEXT_PUBLIC_SUPABASE_URL).
+            echo "NEXT_PUBLIC_SUPABASE_URL"
+            echo "NEXT_PUBLIC_SUPABASE_ANON_KEY"
+            echo "NEXT_PUBLIC_APP_URL"
+            echo "NEXT_PUBLIC_ROOT_DOMAIN"
+            echo "NEXT_PUBLIC_SIGNUPS_ENABLED"
             if [ -n "$POST_FOR_ME_API_KEY" ]; then
               echo "POST_FOR_ME_API_KEY"
             else
@@ -210,6 +227,11 @@ jobs:
           packageManager: pnpm
           secrets: ${{ steps.worker-secrets.outputs.list }}
         env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+          NEXT_PUBLIC_APP_URL: ${{ vars.NEXT_PUBLIC_APP_URL }}
+          NEXT_PUBLIC_ROOT_DOMAIN: ${{ vars.NEXT_PUBLIC_ROOT_DOMAIN }}
+          NEXT_PUBLIC_SIGNUPS_ENABLED: ${{ vars.NEXT_PUBLIC_SIGNUPS_ENABLED }}
           SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL || vars.NEXT_PUBLIC_SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           TOKEN_ENCRYPTION_KEY: ${{ secrets.TOKEN_ENCRYPTION_KEY }}
