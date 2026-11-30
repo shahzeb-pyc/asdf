@@ -1224,7 +1224,7 @@ describe('C3 — downgrade activation gated behind one EXISTS probe', () => {
     expect(byId.get('payment-early')?.['period_id']).toBe(result.period?.id);
     expect(byId.get('payment-late')?.['period_id']).toBeNull();
     expect(errSpy).toHaveBeenCalledWith(
-      expect.stringContaining('multiple due scheduled downgrades'),
+      expect.stringContaining('multiple due scheduled plans'),
       expect.anything()
     );
     errSpy.mockRestore();

@@ -1,10 +1,14 @@
 import { cache } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
+  calendarDaysBetween,
+  countsEqual,
   DomainError,
   EntitlementRpcResultSchema,
+  EARLY_RENEWAL_WINDOW_DAYS,
   isPeriodActive,
   quoteDowngrade,
+  quoteEarlyRenewal,
   quoteUpgrade,
   sectionForUsageFeature,
   totalPricePkr,
@@ -221,12 +225,13 @@ async function loadNewPaymentFieldsForRow(
   try {
     const { data, error } = await client
       .from('subscription_payments')
-      .select('is_downgrade,scheduled_starts_at,rejection_reason,rejection_detail,override_reason,decided_at')
+      .select('is_upgrade,is_downgrade,scheduled_starts_at,rejection_reason,rejection_detail,override_reason,decided_at')
       .eq('id', paymentId)
       .maybeSingle();
     if (error || !data) return {};
     const row = asRow(data) ?? {};
     return {
+      isUpgrade: boolField(row, 'is_upgrade'),
       isDowngrade: boolField(row, 'is_downgrade'),
       scheduledStartsAt: dateField(row, 'scheduled_starts_at'),
       rejectionReason: stringField(row, 'rejection_reason'),
@@ -755,7 +760,7 @@ export async function getEntitlementViaRpc(
   const read = parseEntitlementRpcResult(data, userId);
   let period = read.period;
   if (!period) {
-    // A scheduled downgrade whose start has arrived activates
+    // A scheduled downgrade or early renewal whose start has arrived activates
     // here, on any entitlement check — not only when the user
     // opens a page. A failed activation never breaks the read:
     // it is logged loudly and retried on the next check, and the
@@ -805,7 +810,7 @@ export async function getEntitlementViaQueries(
   ]);
   let period = periodResult;
   if (!period) {
-    // A scheduled downgrade whose start has arrived activates
+    // A scheduled downgrade or early renewal whose start has arrived activates
     // here, on any entitlement check — not only when the user
     // opens a page. A failed activation never breaks the read:
     // it is logged loudly and retried on the next check, and the
@@ -1283,7 +1288,7 @@ export async function assertPaidPlan(
 ): Promise<SubscriptionPeriodRow> {
   let period = await getActivePeriod(client, userId, now);
   if (!period) {
-    // A scheduled downgrade whose start has arrived activates
+    // A scheduled downgrade or early renewal whose start has arrived activates
     // here, exactly as in getEntitlement — and exactly as there,
     // a failed activation never breaks the gate: it is logged
     // loudly and the gate falls through to the free/expired
@@ -1926,6 +1931,74 @@ export async function assertNoOutstandingScheduledDowngrade(
 }
 
 /**
+ * A scheduled early renewal (spec 263): approval recorded the
+ * start on the payment row with neither the upgrade nor the
+ * downgrade flag. Only a row with a start recorded counts — a
+ * pending renewal has no schedule yet, and the one-pending rule
+ * blocks a second submission while it waits.
+ */
+export function isScheduledEarlyRenewal(payment: SubscriptionPaymentRow): boolean {
+  return !payment.isDowngrade && !payment.isUpgrade && payment.scheduledStartsAt !== null;
+}
+
+export const SCHEDULED_RENEWAL_EXISTS_MESSAGE =
+  'You already have a renewal scheduled for your next month. Wait until it starts before choosing another plan.';
+
+/** True when the user has an approved, unlinked early-renewal
+ * payment whose period has not been created yet. Mirrors
+ * hasOutstandingScheduledDowngrade; the two predicates are
+ * disjoint by construction (a schedule is either a downgrade or
+ * a renewal, never both). */
+export async function hasOutstandingScheduledRenewal(
+  client: SupabaseClient,
+  userId: string,
+  excludePaymentId?: string | null
+): Promise<boolean> {
+  const { data, error } = await client
+    .from('subscription_payments')
+    .select('id')
+    .eq('user_id', userId)
+    .eq('status', 'approved')
+    .is('period_id', null);
+  if (error) {
+    logServerError('[billing] scheduled renewal lookup failed', error, { source: 'billing' });
+    throw new SubscriptionGateError(
+      'ENTITLEMENT_UNAVAILABLE',
+      'Your plan could not be checked right now. Please try again.'
+    );
+  }
+  const ids = (Array.isArray(data) ? data : [])
+    .map((row) => asRow(row)?.['id'])
+    .filter((id): id is string => typeof id === 'string' && id !== excludePaymentId);
+  for (const id of ids) {
+    const fields = await loadNewPaymentFieldsForRow(client, id);
+    if (
+      !fields.isDowngrade &&
+      !fields.isUpgrade &&
+      fields.scheduledStartsAt
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Block a new purchase while a renewal schedule is outstanding.
+ * Activation runs first: a schedule that is already due is
+ * activated (and then no longer blocks) instead of blocking a
+ * purchase the user should be allowed to make. */
+export async function assertNoOutstandingScheduledRenewal(
+  client: SupabaseClient,
+  userId: string,
+  now: Date = new Date()
+): Promise<void> {
+  await activateDueScheduledDowngrades(client, userId, now);
+  if (await hasOutstandingScheduledRenewal(client, userId)) {
+    throw new SubscriptionGateError('PAYMENT_ALREADY_DECIDED', SCHEDULED_RENEWAL_EXISTS_MESSAGE);
+  }
+}
+
+/**
  * Plan-check C3: true when the user has at least one approved,
  * unlinked downgrade payment whose scheduled start has arrived.
  * One LIMIT 1 query, no rows returned — the cheap probe that
@@ -1955,7 +2028,35 @@ export async function hasDueScheduledDowngrade(
 }
 
 /**
- * The ONE defined activation path for scheduled downgrades.
+ * Plan-check C3, early renewals (spec 263): true when the user
+ * has at least one approved, unlinked early-renewal payment whose
+ * scheduled start has arrived. Same cheap LIMIT 1 probe shape as
+ * hasDueScheduledDowngrade, so the activation gate stays cheap
+ * when nothing is due.
+ */
+export async function hasDueScheduledRenewal(
+  client: SupabaseClient,
+  userId: string,
+  now: Date
+): Promise<boolean> {
+  const { data, error } = await client
+    .from('subscription_payments')
+    .select('id')
+    .eq('user_id', userId)
+    .eq('status', 'approved')
+    .is('period_id', null)
+    .eq('is_downgrade', false)
+    .eq('is_upgrade', false)
+    .lte('scheduled_starts_at', now.toISOString())
+    .limit(1);
+  if (error) throw error;
+  return Array.isArray(data) && data.length > 0;
+}
+
+/**
+ * The ONE defined activation path for scheduled downgrades and
+ * scheduled early renewals (spec 263 extends the downgrade path;
+ * the name stays so every caller and test keeps reading it).
  * Claim-first and idempotent: the period is created through
  * createPeriodForPurchase (which supersedes every non-superseded
  * row, so the lapsed old period can never coexist with the new
@@ -1978,14 +2079,20 @@ export async function activateDueScheduledDowngrades(
   userId: string,
   now: Date = new Date()
 ): Promise<SubscriptionPeriodRow | null> {
-  // Plan-check C3: one cheap EXISTS probe first. The overwhelmingly
-  // common case — nothing due — costs exactly one LIMIT 1 query and
-  // stops here, instead of the old 2+N probe (payments select + one
-  // loadNewPaymentFieldsForRow per approved-unlinked payment). A
-  // probe failure never breaks the read: it is logged loudly and
-  // the full path below runs exactly as before.
+  // Plan-check C3: one cheap EXISTS probe first, for each kind of
+  // schedule. The overwhelmingly common case — nothing due — costs
+  // exactly two LIMIT 1 queries and stops here, instead of the old
+  // 2+N probe (payments select + one loadNewPaymentFieldsForRow per
+  // approved-unlinked payment). A probe failure never breaks the
+  // read: it is logged loudly and the full path below runs exactly
+  // as before.
   try {
-    if (!(await hasDueScheduledDowngrade(client, userId, now))) return null;
+    if (
+      !(await hasDueScheduledDowngrade(client, userId, now)) &&
+      !(await hasDueScheduledRenewal(client, userId, now))
+    ) {
+      return null;
+    }
   } catch (err) {
     logServerError('[billing] due scheduled downgrade probe failed', err, {
       source: 'billing',
@@ -2015,7 +2122,7 @@ export async function activateDueScheduledDowngrades(
     if (!base) continue;
     const payment = { ...base, ...(await loadNewPaymentFieldsForRow(client, base.id)) };
     if (
-      payment.isDowngrade &&
+      (payment.isDowngrade || isScheduledEarlyRenewal(payment)) &&
       payment.scheduledStartsAt &&
       payment.scheduledStartsAt.getTime() <= now.getTime()
     ) {
@@ -2031,7 +2138,7 @@ export async function activateDueScheduledDowngrades(
     // outstanding schedule. Activating the earliest only; the rest
     // stay approved-but-unlinked and need an admin decision — never
     // activate two competing periods in one call.
-    logServerError('[billing] multiple due scheduled downgrades; activating earliest only', null, {
+    logServerError('[billing] multiple due scheduled plans; activating earliest only', null, {
       source: 'billing',
       userId,
       count: candidates.length,
@@ -2226,6 +2333,21 @@ export async function approvePayment(
       );
     }
   }
+  if (!payment.isUpgrade && !payment.isDowngrade) {
+    // Early renewal (spec 263): the same second-schedule guard as
+    // downgrades, for the same reason — a payment with neither flag
+    // is a renewal when a live period exists, and a second schedule
+    // would compete with the first. A fresh purchase has no live
+    // period and no schedule to compete with, so this guard never
+    // fires for it.
+    await activateDueScheduledDowngrades(client, payment.userId, now);
+    if (await hasOutstandingScheduledRenewal(client, payment.userId, payment.id)) {
+      throw new SubscriptionGateError(
+        'PAYMENT_ALREADY_DECIDED',
+        SCHEDULED_RENEWAL_EXISTS_MESSAGE
+      );
+    }
+  }
   // Claim FIRST: exactly one concurrent approve wins this update.
   const { data: claimed, error: claimError } = await client
     .from('subscription_payments')
@@ -2305,9 +2427,10 @@ export async function approvePayment(
  * Create the period for an already-claimed (approved) payment and
  * link it conditionally. If the link loses, the orphan period is
  * superseded immediately and the winner's period is returned.
- * A scheduled downgrade returns period null: approval records
- * the schedule only (option A, PR 120 send-back fix B2) — the
- * period is created later by activateDueScheduledDowngrades.
+ * A scheduled downgrade or early renewal returns period null:
+ * approval records the schedule only (option A, PR 120 send-back
+ * fix B2; spec 263 reuses it for renewals) — the period is created
+ * later by activateDueScheduledDowngrades.
  */
 async function linkPeriodForApprovedPayment(
   client: SupabaseClient,
@@ -2345,7 +2468,13 @@ async function linkPeriodForApprovedPayment(
     // could never activate.
   }
   let period: SubscriptionPeriodRow | null = null;
-  if (payment.isDowngrade) {
+  // Scheduled plans (a downgrade, or an early renewal approved
+  // while the live period still runs — both carry no immediate
+  // period) share this branch. An upgrade never enters it: it
+  // always starts now. A fresh purchase, or a renewal approved
+  // after the live period already ended, falls through to the
+  // immediate creation below.
+  if (!payment.isUpgrade) {
     // Repair case: activation already created this payment's period
     // but the link failed. Link to that period instead of minting
     // a second one — and instead of re-scheduling a payment whose
@@ -2368,10 +2497,17 @@ async function linkPeriodForApprovedPayment(
       // payment while another schedule is outstanding would leave
       // two competing future plans. The payment stays approved;
       // the admin rejects it (or waits for the other schedule).
-      if (await hasOutstandingScheduledDowngrade(client, payment.userId, payment.id)) {
+      if (payment.isDowngrade) {
+        if (await hasOutstandingScheduledDowngrade(client, payment.userId, payment.id)) {
+          throw new SubscriptionGateError(
+            'PAYMENT_ALREADY_DECIDED',
+            SCHEDULED_DOWNGRADE_EXISTS_MESSAGE
+          );
+        }
+      } else if (await hasOutstandingScheduledRenewal(client, payment.userId, payment.id)) {
         throw new SubscriptionGateError(
           'PAYMENT_ALREADY_DECIDED',
-          SCHEDULED_DOWNGRADE_EXISTS_MESSAGE
+          SCHEDULED_RENEWAL_EXISTS_MESSAGE
         );
       }
       const live = await getActivePeriod(client, payment.userId, now);
@@ -2413,8 +2549,8 @@ async function linkPeriodForApprovedPayment(
           period: null,
         };
       }
-      // Lapsed: no live plan to preserve, so a downgrade approved
-      // now is an immediate period, never backdated.
+      // Lapsed: no live plan to preserve, so a downgrade — or a
+      // renewal — approved now is an immediate period, never backdated.
     }
   }
   if (!period) {
@@ -2573,24 +2709,39 @@ export function pricePurchase(
   amountPkr: number;
   isUpgrade: boolean;
   isDowngrade: boolean;
+  isEarlyRenewal: boolean;
   quote: ReturnType<typeof quoteUpgrade> | null;
   downgradeQuote: ReturnType<typeof quoteDowngrade> | null;
+  earlyRenewalQuote: ReturnType<typeof quoteEarlyRenewal> | null;
 } {
   if (!activePeriod) {
-    return { amountPkr: totalPricePkr(counts), isUpgrade: false, isDowngrade: false, quote: null, downgradeQuote: null };
+    return { amountPkr: totalPricePkr(counts), isUpgrade: false, isDowngrade: false, isEarlyRenewal: false, quote: null, downgradeQuote: null, earlyRenewalQuote: null };
+  }
+  // Early renewal (spec 263): the same counts, inside the last 7
+  // calendar days of the live period. The new period starts when
+  // the current one ends, so the user pays the full monthly total
+  // with no upgrade credit. Outside the window the unchanged plan
+  // falls through to the chain below and is rejected exactly as
+  // today ("An upgrade must cost more than the current plan.").
+  if (countsEqual(counts, activePeriod.counts)) {
+    const daysLeft = calendarDaysBetween(now, activePeriod.endsAt);
+    if (daysLeft >= 0 && daysLeft <= EARLY_RENEWAL_WINDOW_DAYS) {
+      const earlyRenewalQuote = quoteEarlyRenewal(activePeriod.counts, counts, now, activePeriod.endsAt);
+      return { amountPkr: earlyRenewalQuote.amountToPayPkr, isUpgrade: false, isDowngrade: false, isEarlyRenewal: true, quote: null, downgradeQuote: null, earlyRenewalQuote };
+    }
   }
   const daysRemaining = Math.ceil(
     Math.max(0, activePeriod.endsAt.getTime() - now.getTime()) / 86_400_000
   );
   try {
     const quote = quoteUpgrade(activePeriod.counts, counts, daysRemaining);
-    return { amountPkr: quote.amountToPayPkr, isUpgrade: true, isDowngrade: false, quote, downgradeQuote: null };
+    return { amountPkr: quote.amountToPayPkr, isUpgrade: true, isDowngrade: false, isEarlyRenewal: false, quote, downgradeQuote: null, earlyRenewalQuote: null };
   } catch (upgradeErr) {
     // Downgrade (owner decision 2026-11-02): lower total, no platform
     // raised. It is priced at the new monthly total with NO credit.
     try {
       const downgradeQuote = quoteDowngrade(activePeriod.counts, counts);
-      return { amountPkr: downgradeQuote.amountToPayPkr, isUpgrade: false, isDowngrade: true, quote: null, downgradeQuote };
+      return { amountPkr: downgradeQuote.amountToPayPkr, isUpgrade: false, isDowngrade: true, isEarlyRenewal: false, quote: null, downgradeQuote, earlyRenewalQuote: null };
     } catch (downgradeErr) {
       // Mixed change (some up, some down) or same total: report the
       // downgrade reason when a platform was raised (that is what

@@ -9,6 +9,7 @@ import { resolveWorkspaceIdFromSession } from '@/lib/server/workspace-resolver';
 import { readJsonBody } from '@/lib/request-body';
 import {
   assertNoOutstandingScheduledDowngrade,
+  assertNoOutstandingScheduledRenewal,
   getActivePeriod,
   hasPendingPayment,
   paymentFromRow,
@@ -264,8 +265,12 @@ export async function POST(
     // the scheduled downgrade anyway, and a second schedule
     // would compete with the first. A due schedule activates
     // first inside the guard, so it stops blocking once live.
+    // The same rule covers a scheduled early renewal (spec 263):
+    // a second purchase while one is already scheduled would
+    // compete with it.
     try {
       await assertNoOutstandingScheduledDowngrade(client, session.userId);
+      await assertNoOutstandingScheduledRenewal(client, session.userId);
     } catch (err) {
       if (err instanceof SubscriptionGateError) {
         return NextResponse.json(
