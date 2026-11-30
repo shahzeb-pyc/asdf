@@ -2339,8 +2339,15 @@ export async function approvePayment(
     // is a renewal when a live period exists, and a second schedule
     // would compete with the first. A fresh purchase has no live
     // period and no schedule to compete with, so this guard never
-    // fires for it.
+    // fires for it. Both kinds are checked: an outstanding
+    // downgrade is a competing future plan just as a renewal is.
     await activateDueScheduledDowngrades(client, payment.userId, now);
+    if (await hasOutstandingScheduledDowngrade(client, payment.userId, payment.id)) {
+      throw new SubscriptionGateError(
+        'PAYMENT_ALREADY_DECIDED',
+        SCHEDULED_DOWNGRADE_EXISTS_MESSAGE
+      );
+    }
     if (await hasOutstandingScheduledRenewal(client, payment.userId, payment.id)) {
       throw new SubscriptionGateError(
         'PAYMENT_ALREADY_DECIDED',
@@ -2497,14 +2504,16 @@ async function linkPeriodForApprovedPayment(
       // payment while another schedule is outstanding would leave
       // two competing future plans. The payment stays approved;
       // the admin rejects it (or waits for the other schedule).
-      if (payment.isDowngrade) {
-        if (await hasOutstandingScheduledDowngrade(client, payment.userId, payment.id)) {
-          throw new SubscriptionGateError(
-            'PAYMENT_ALREADY_DECIDED',
-            SCHEDULED_DOWNGRADE_EXISTS_MESSAGE
-          );
-        }
-      } else if (await hasOutstandingScheduledRenewal(client, payment.userId, payment.id)) {
+      // Both kinds are checked for both kinds of payment (spec
+      // 263): a scheduled downgrade and a scheduled renewal are
+      // competing future plans either way round.
+      if (await hasOutstandingScheduledDowngrade(client, payment.userId, payment.id)) {
+        throw new SubscriptionGateError(
+          'PAYMENT_ALREADY_DECIDED',
+          SCHEDULED_DOWNGRADE_EXISTS_MESSAGE
+        );
+      }
+      if (await hasOutstandingScheduledRenewal(client, payment.userId, payment.id)) {
         throw new SubscriptionGateError(
           'PAYMENT_ALREADY_DECIDED',
           SCHEDULED_RENEWAL_EXISTS_MESSAGE
