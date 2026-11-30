@@ -3,7 +3,7 @@ import { InternalError } from '@fbuploadpro/contracts';
 import { activateDueScheduledDowngrade } from './entitlement.js';
 
 /**
- * Plan-check C3 — dedicated scheduled-downgrade activation tick.
+ * Plan-check C3 — dedicated scheduled-plan activation tick.
  *
  * Before C3, a due schedule only activated when a read or an ADU
  * gate happened to probe for it (web `activateDueScheduledDowngrades`
@@ -15,6 +15,13 @@ import { activateDueScheduledDowngrade } from './entitlement.js';
  * idempotency, and the commission backfill all come along for free.
  * The read-path probe stays as the backstop: if this tick ever
  * stops, the next read or ADU gate still activates on demand.
+ *
+ * Spec 263: the scan covers scheduled early renewals as well as
+ * scheduled downgrades — a due schedule is any approved,
+ * unlinked payment with a start recorded (only the approval
+ * scheduling code ever writes one), so the scan filters on the
+ * start alone and the activation function applies the kind
+ * predicate per row.
  */
 
 export interface DowngradeTickDb {
@@ -46,7 +53,6 @@ export async function runDowngradeActivationTick(options: {
     .select('user_id, scheduled_starts_at')
     .eq('status', 'approved')
     .is('period_id', null)
-    .eq('is_downgrade', true)
     .lte('scheduled_starts_at', now.toISOString())
     .order('scheduled_starts_at', { ascending: true })
     .limit(DOWNGRADE_TICK_SCAN_LIMIT);

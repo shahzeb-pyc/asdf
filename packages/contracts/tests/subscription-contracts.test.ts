@@ -1,8 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import {
+  calendarDaysBetween,
   canUseDestination,
+  countsEqual,
   daysRemainingBetween,
   isPeriodActive,
+  quoteEarlyRenewal,
   quoteUpgrade,
   totalPricePkr,
   upgradeCreditPkr,
@@ -59,6 +62,72 @@ describe('upgrade credit (owner example)', () => {
     expect(daysRemainingBetween(now, new Date('2026-11-09T00:00:00.000Z'))).toBe(10);
     expect(daysRemainingBetween(now, new Date('2026-11-09T00:00:01.000Z'))).toBe(11);
     expect(daysRemainingBetween(now, new Date('2026-10-29T00:00:00.000Z'))).toBe(0);
+  });
+});
+
+describe('early renewal (spec 263)', () => {
+  // Calendar days are computed in the runtime's local timezone, so
+  // the fixtures use noon UTC: the same calendar date on either
+  // side of the UTC/PKT boundary.
+  const day = (isoDate: string): Date => new Date(`${isoDate}T12:00:00.000Z`);
+
+  it('calendar days: the expiry day is 0, the day before is 1', () => {
+    expect(calendarDaysBetween(day('2026-11-30'), day('2026-11-30'))).toBe(0);
+    expect(calendarDaysBetween(day('2026-11-30'), day('2026-12-01'))).toBe(1);
+    expect(calendarDaysBetween(day('2026-11-30'), day('2026-11-29'))).toBe(-1);
+  });
+
+  it('counts are equal only when every platform agrees', () => {
+    expect(countsEqual(counts({ facebook: 10 }), counts({ facebook: 10 }))).toBe(true);
+    expect(countsEqual(counts({ facebook: 10 }), counts({ facebook: 11 }))).toBe(false);
+    expect(
+      countsEqual(counts({ facebook: 10, instagram: 1 }), counts({ facebook: 10 }))
+    ).toBe(false);
+  });
+
+  it('same counts in the window charge the full monthly total, no credit', () => {
+    const quote = quoteEarlyRenewal(
+      counts({ facebook: 10 }),
+      counts({ facebook: 10 }),
+      day('2026-11-30'),
+      day('2026-12-07')
+    );
+    expect(quote.oldMonthlyTotalPkr).toBe(700);
+    expect(quote.newMonthlyTotalPkr).toBe(700);
+    expect(quote.amountToPayPkr).toBe(700);
+    expect(quote.daysRemaining).toBe(7);
+  });
+
+  it('same counts on the expiry day itself are inside the window', () => {
+    const quote = quoteEarlyRenewal(
+      counts({ facebook: 10 }),
+      counts({ facebook: 10 }),
+      day('2026-12-07'),
+      day('2026-12-07')
+    );
+    expect(quote.amountToPayPkr).toBe(700);
+    expect(quote.daysRemaining).toBe(0);
+  });
+
+  it('same counts with 8 days left are outside the window', () => {
+    expect(() =>
+      quoteEarlyRenewal(counts({ facebook: 10 }), counts({ facebook: 10 }), day('2026-11-30'), day('2026-12-08'))
+    ).toThrow(/last 7 days/);
+  });
+
+  it('same counts after the period ended are outside the window', () => {
+    expect(() =>
+      quoteEarlyRenewal(counts({ facebook: 10 }), counts({ facebook: 10 }), day('2026-12-08'), day('2026-12-07'))
+    ).toThrow(/last 7 days/);
+  });
+
+  it('changed counts are not an early renewal', () => {
+    expect(() =>
+      quoteEarlyRenewal(counts({ facebook: 10 }), counts({ facebook: 11 }), day('2026-11-30'), day('2026-12-03'))
+    ).toThrow(/keeps your current plan/);
+    expect(() =>
+      quoteEarlyRenewal(counts({ facebook: 10 }), counts({ facebook: 9 }), day('2026-11-30'), day('2026-12-03'))
+    ).toThrow(/keeps your current plan/);
   });
 });
 

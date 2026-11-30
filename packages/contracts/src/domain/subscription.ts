@@ -23,6 +23,8 @@ import { type Section } from './database.js';
 export const SUBSCRIPTION_PRICE_PKR_PER_UNIT = 70;
 export const SUBSCRIPTION_PERIOD_DAYS = 30;
 export const SUBSCRIPTION_UPGRADE_CREDIT_DIVISOR_DAYS = 30;
+/** Early renewal (owner decision 2026-11-30, spec 263) opens in the last 7 days of the live period. */
+export const EARLY_RENEWAL_WINDOW_DAYS = 7;
 
 export const SubscriptionPlatformSchema = z.enum([
   'facebook',
@@ -77,6 +79,11 @@ export function totalPricePkr(counts: PlatformCounts): number {
   return totalUnits(counts) * SUBSCRIPTION_PRICE_PKR_PER_UNIT;
 }
 
+/** True when two count sets agree on every platform. */
+export function countsEqual(a: PlatformCounts, b: PlatformCounts): boolean {
+  return SUBSCRIPTION_PLATFORMS.every((platform) => a[platform] === b[platform]);
+}
+
 /**
  * Whole days remaining in a period, rounded UP: a period ending in
  * any part of a day still has that day left. Never negative.
@@ -85,6 +92,20 @@ export function daysRemainingBetween(now: Date, endsAt: Date): number {
   const ms = endsAt.getTime() - now.getTime();
   if (ms <= 0) return 0;
   return Math.ceil(ms / 86_400_000);
+}
+
+/**
+ * Whole calendar days between two dates, in local time: the expiry
+ * day itself is 0, the day before is 1. Same measure the My Plan
+ * button uses (calendarDaysLeft in the topbar pill), so the button
+ * and the price can never disagree about the renewal window. A
+ * wall-clock difference would round a final partial day up and
+ * open the window a day early, or hide it on its last day.
+ */
+export function calendarDaysBetween(now: Date, endsAt: Date): number {
+  const startOfDay = (date: Date): number =>
+    new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  return Math.round((startOfDay(endsAt) - startOfDay(now)) / 86_400_000);
 }
 
 /**
@@ -204,6 +225,51 @@ export function quoteUpgrade(
     daysRemaining,
     creditPkr: credit,
     amountToPayPkr: Math.max(0, newTotal - credit),
+  };
+}
+
+export interface EarlyRenewalQuote {
+  oldMonthlyTotalPkr: number;
+  newMonthlyTotalPkr: number;
+  /** Amount to pay now: the full monthly total. No credit — the new period starts when the current one ends, so there is no overlap to credit. */
+  amountToPayPkr: number;
+  /** Calendar days left on the current plan at quote time. */
+  daysRemaining: number;
+}
+
+/**
+ * Early renewal (owner decision 2026-11-30, spec 263): the same
+ * counts, in the last EARLY_RENEWAL_WINDOW_DAYS calendar days of
+ * the live period. The new 30-day period starts when the current
+ * one ends, so there is no overlap and no upgrade credit — the user
+ * pays the full monthly total now. Throws DomainError when the
+ * counts differ or the window has not opened yet.
+ */
+export function quoteEarlyRenewal(
+  oldCounts: PlatformCounts,
+  newCounts: PlatformCounts,
+  now: Date,
+  endsAt: Date
+): EarlyRenewalQuote {
+  if (!countsEqual(oldCounts, newCounts)) {
+    throw new DomainError(
+      DomainErrorCode.VALIDATION_FAILED,
+      'Early renewal keeps your current plan. Change a count to upgrade or downgrade instead.'
+    );
+  }
+  const daysRemaining = calendarDaysBetween(now, endsAt);
+  if (daysRemaining < 0 || daysRemaining > EARLY_RENEWAL_WINDOW_DAYS) {
+    throw new DomainError(
+      DomainErrorCode.VALIDATION_FAILED,
+      'Early renewal opens in the last 7 days of your plan.'
+    );
+  }
+  const total = totalPricePkr(newCounts);
+  return {
+    oldMonthlyTotalPkr: total,
+    newMonthlyTotalPkr: total,
+    amountToPayPkr: total,
+    daysRemaining,
   };
 }
 

@@ -81,6 +81,13 @@ function paymentItem(overrides: Record<string, unknown> = {}) {
   };
 }
 
+/** A period end N calendar days from today, for window tests. */
+function endsIn(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return d.toISOString();
+}
+
 async function useUserSession(context: import('@playwright/test').BrowserContext) {
   const userCookie = { ...SESSION_COOKIE, value: mintSessionToken('user') };
   await context.addCookies([
@@ -437,6 +444,84 @@ test.describe('billing at phone widths', () => {
     // Both fixture rows cost 70 PKR: assert each distinct row line.
     await expect(page.getByText('70 PKR · Easypaisa')).toBeVisible();
     await expect(page.getByText('70 PKR · Nayapay')).toBeVisible();
+    await expectNoDocumentOverflow(page);
+  });
+
+  test('My Plan shows Renew early in the last 7 days at 360px', async ({
+    page,
+    context,
+  }) => {
+    await page.setViewportSize({ width: 360, height: 844 });
+    await useUserSession(context);
+    const state = createFixtureState();
+    await installApiFixtures(page, state);
+    await installBillingFixture(page, {
+      entitlement: { ...paidEntitlement(), periodEndsAt: endsIn(7) },
+      payments: [],
+    });
+    await gotoBilling(page, 'my-plan');
+
+    await expect(page.getByText('Monthly plan', { exact: true })).toBeVisible();
+    const renew = page.getByRole('button', { name: 'Renew early' });
+    await expect(renew).toBeVisible();
+    await expectWithinViewport(renew, page);
+    await expect(
+      page.getByText(
+        /Your plan ends in 7 days\. Renew now and the new 30-day plan starts when this one ends/
+      )
+    ).toBeVisible();
+    await expectNoDocumentOverflow(page);
+    // The button opens Purchase on the live plan.
+    await renew.click();
+    await expect(page.getByText('Choose your pages and accounts')).toBeVisible();
+    await expect(page.getByText(/Your plan ends in 7 days/)).toBeVisible();
+  });
+
+  test('My Plan shows Renew early at desktop width, no overflow', async ({
+    page,
+    context,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await useUserSession(context);
+    const state = createFixtureState();
+    await installApiFixtures(page, state);
+    await installBillingFixture(page, {
+      entitlement: { ...paidEntitlement(), periodEndsAt: endsIn(7) },
+      payments: [],
+    });
+    await gotoBilling(page, 'my-plan');
+
+    await expect(page.getByText('Monthly plan', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Renew early' })).toBeVisible();
+    await expectNoDocumentOverflow(page);
+  });
+
+  test('Purchase prefills the live plan in the window at 360px', async ({
+    page,
+    context,
+  }) => {
+    await page.setViewportSize({ width: 360, height: 844 });
+    await useUserSession(context);
+    const state = createFixtureState();
+    await installApiFixtures(page, state);
+    await installBillingFixture(page, {
+      entitlement: { ...paidEntitlement(), periodEndsAt: endsIn(7) },
+      payments: [
+        paymentItem({
+          status: 'approved',
+          counts: { ...ZERO_COUNTS, facebook: 2 },
+          amountPkr: 140,
+          approvedAt: '2026-10-31T13:00:00.000Z',
+        }),
+      ],
+    });
+    await gotoBilling(page, 'purchase');
+
+    await expect(page.getByText('Choose your pages and accounts')).toBeVisible();
+    await expect(page.getByText(/Your plan ends in 7 days/)).toBeVisible();
+    await expect(page.getByRole('textbox', { name: 'Facebook pages' })).toHaveValue('2');
+    // The same counts are a renewal, not a no-op — Continue works.
+    await expect(page.getByRole('button', { name: 'Continue to checkout' })).toBeEnabled();
     await expectNoDocumentOverflow(page);
   });
 

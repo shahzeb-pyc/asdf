@@ -256,6 +256,7 @@ function scheduledPayment(overrides: Row = {}): Row {
     status: 'approved',
     period_id: null,
     is_downgrade: true,
+    is_upgrade: false,
     scheduled_starts_at: '2026-05-20T00:00:00.000Z',
     facebook_count: 2,
     instagram_count: 1,
@@ -319,12 +320,34 @@ describe('activateDueScheduledDowngrade (worker side of option A)', () => {
     expect(db.periods).toHaveLength(0);
   });
 
-  it('ignores approved payments that are not downgrades', async () => {
-    const db = baseDb({ payments: [scheduledPayment({ is_downgrade: false })] });
+  it('ignores approved upgrade payments (upgrades are never scheduled)', async () => {
+    const db = baseDb({
+      payments: [scheduledPayment({ is_downgrade: false, is_upgrade: true })],
+    });
     await expect(activateDueScheduledDowngrade(fakeClient(db), 'user-1', NOW)).resolves.toBe(
       false
     );
     expect(db.periods).toHaveLength(0);
+  });
+
+  it('activates a due scheduled renewal (spec 263): neither flag, start recorded', async () => {
+    const db = baseDb({
+      payments: [scheduledPayment({ is_downgrade: false, is_upgrade: false })],
+      commissions: [{ id: 'commission-1', payment_id: 'payment-1', period_id: null }],
+    });
+    const activated = await activateDueScheduledDowngrade(fakeClient(db), 'user-1', NOW);
+    expect(activated).toBe(true);
+    expect(db.periods).toHaveLength(1);
+    expect(db.periods[0]).toMatchObject({
+      user_id: 'user-1',
+      payment_id: 'payment-1',
+      facebook_count: 2,
+      starts_at: '2026-06-01T00:00:00.000Z',
+      ends_at: '2026-07-01T00:00:00.000Z',
+      superseded_at: null,
+    });
+    expect(db.payments[0]?.['period_id']).toBe('period-1');
+    expect(db.commissions[0]?.['period_id']).toBe('period-1');
   });
 
   it('a second activation after linking is a no-op', async () => {

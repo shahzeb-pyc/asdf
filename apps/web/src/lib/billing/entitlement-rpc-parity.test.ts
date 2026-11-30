@@ -9,6 +9,7 @@ import {
   getEntitlement,
   getEntitlementViaQueries,
   hasDueScheduledDowngrade,
+  hasDueScheduledPlan,
   registerUsage,
   SubscriptionGateError,
   type Entitlement,
@@ -729,10 +730,25 @@ describe('C2 — RPC parity with the legacy query read', () => {
     expect(rpc.plan).toBe('expired');
   });
 
-  it('a non-downgrade approved payment does not activate', async () => {
+  it('a due neither-flag payment activates as an early renewal (spec 263)', async () => {
+    // Neither flag + a due start is a scheduled renewal, not "not
+    // a downgrade": it activates exactly like a downgrade.
     const { rpc, legacy } = await parity((tables) => {
       seedPeriod(tables, { starts_at: iso(-40 * DAY), ends_at: iso(-5 * DAY) });
       seedDueDowngradePayment(tables, { is_downgrade: false });
+    });
+    expect(rpc).toEqual(legacy);
+    expect(rpc.plan).toBe('paid');
+    expect(rpc.active).toBe(true);
+    expect(rpc.counts.facebook).toBe(3);
+  });
+
+  it('an upgrade payment does not activate', async () => {
+    // An upgrade is never a schedule, even with a start recorded:
+    // upgrades start at approval, never at a scheduled date.
+    const { rpc, legacy } = await parity((tables) => {
+      seedPeriod(tables, { starts_at: iso(-40 * DAY), ends_at: iso(-5 * DAY) });
+      seedDueDowngradePayment(tables, { is_downgrade: false, is_upgrade: true });
     });
     expect(rpc).toEqual(legacy);
     expect(rpc.plan).toBe('expired');
@@ -1137,7 +1153,9 @@ describe('C3 — downgrade activation gated behind one EXISTS probe', () => {
   it('probe costs 1 query when nothing is due: expired user via getEntitlement', async () => {
     const { client, tables, queryLog } = makeClient();
     seedPeriod(tables, { starts_at: iso(-40 * DAY), ends_at: iso(-5 * DAY) });
-    seedDueDowngradePayment(tables, { is_downgrade: false });
+    // An upgrade is not a schedule (spec 263: a neither-flag due
+    // payment WOULD be a renewal and would activate).
+    seedDueDowngradePayment(tables, { is_downgrade: false, is_upgrade: true });
     seedDueDowngradePayment(tables, {
       id: 'payment-downgrade-future',
       scheduled_starts_at: iso(1 * DAY),
@@ -1167,7 +1185,13 @@ describe('C3 — downgrade activation gated behind one EXISTS probe', () => {
     const { rpc, legacy } = await parity((tables) => {
       seedPeriod(tables, { starts_at: iso(-40 * DAY), ends_at: iso(-5 * DAY) });
       seedDueDowngradePayment(tables, { scheduled_starts_at: iso(1 * DAY) });
-      seedDueDowngradePayment(tables, { id: 'payment-nondg', is_downgrade: false });
+      // An upgrade is not a schedule; a neither-flag due payment
+      // would be a renewal and would activate (see above).
+      seedDueDowngradePayment(tables, {
+        id: 'payment-nondg',
+        is_downgrade: false,
+        is_upgrade: true,
+      });
     });
     expect(rpc).toEqual(legacy);
     expect(rpc.plan).toBe('expired');
@@ -1224,7 +1248,7 @@ describe('C3 — downgrade activation gated behind one EXISTS probe', () => {
     expect(byId.get('payment-early')?.['period_id']).toBe(result.period?.id);
     expect(byId.get('payment-late')?.['period_id']).toBeNull();
     expect(errSpy).toHaveBeenCalledWith(
-      expect.stringContaining('multiple due scheduled downgrades'),
+      expect.stringContaining('multiple due scheduled plans'),
       expect.anything()
     );
     errSpy.mockRestore();
@@ -1278,6 +1302,27 @@ describe('C3 — downgrade activation gated behind one EXISTS probe', () => {
     const none = makeClient();
     await expect(hasDueScheduledDowngrade(none.client, USER_ID, NOW)).resolves.toBe(false);
   });
+
+  it('hasDueScheduledPlan answers for either kind (spec 263)', async () => {
+    const dueDowngrade = makeClient();
+    seedDueDowngradePayment(dueDowngrade.tables);
+    await expect(hasDueScheduledPlan(dueDowngrade.client, USER_ID, NOW)).resolves.toBe(true);
+
+    const dueRenewal = makeClient();
+    seedDueDowngradePayment(dueRenewal.tables, { is_downgrade: false });
+    await expect(hasDueScheduledPlan(dueRenewal.client, USER_ID, NOW)).resolves.toBe(true);
+
+    const future = makeClient();
+    seedDueDowngradePayment(future.tables, { scheduled_starts_at: iso(1 * DAY) });
+    await expect(hasDueScheduledPlan(future.client, USER_ID, NOW)).resolves.toBe(false);
+
+    const upgrade = makeClient();
+    seedDueDowngradePayment(upgrade.tables, { is_downgrade: false, is_upgrade: true });
+    await expect(hasDueScheduledPlan(upgrade.client, USER_ID, NOW)).resolves.toBe(false);
+
+    const none = makeClient();
+    await expect(hasDueScheduledPlan(none.client, USER_ID, NOW)).resolves.toBe(false);
+  });
 });
 
 describe('C3 — parity on the extended matrix', () => {
@@ -1312,7 +1357,11 @@ describe('C3 — parity on the extended matrix', () => {
     const { rpc, legacy } = await parity((tables) => {
       seedPeriod(tables, { starts_at: iso(-40 * DAY), ends_at: iso(-5 * DAY) });
       seedDueDowngradePayment(tables, { scheduled_starts_at: iso(1 * DAY) });
-      seedDueDowngradePayment(tables, { id: 'payment-nondg', is_downgrade: false });
+      seedDueDowngradePayment(tables, {
+        id: 'payment-nondg',
+        is_downgrade: false,
+        is_upgrade: true,
+      });
     });
     expect(rpc).toEqual(legacy);
     expect(rpc.plan).toBe('expired');

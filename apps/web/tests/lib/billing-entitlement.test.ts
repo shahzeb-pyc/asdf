@@ -5,6 +5,7 @@ import {
   activateDueScheduledDowngrades,
   approvePayment,
   hasOutstandingScheduledDowngrade,
+  hasOutstandingScheduledRenewal,
   assertCanPost,
   assertFeatureAddWithinCap,
   assertPaidPlan,
@@ -1873,6 +1874,126 @@ describe('approvePayment downgrade, option A (owner decision 2026-11-02, PR #120
   });
 });
 
+describe('approvePayment early renewal, option A (spec 263)', () => {
+  const now = new Date('2026-06-01T00:00:00.000Z');
+
+  it('schedules on the payment only: no period row, live period untouched', async () => {
+    const state = baseState({
+      paymentRow: paymentRow(),
+      periods: [periodRow({ id: 'period-live', ends_at: '2026-06-20T00:00:00.000Z' })],
+    });
+    const result = await approvePayment(fakeClient(state), 'payment-1', 'admin-1', now);
+    expect(result.payment.status).toBe('approved');
+    expect(result.period).toBeNull();
+    expect(result.payment.scheduledStartsAt?.toISOString()).toBe('2026-06-20T00:00:00.000Z');
+    // No future period row coexists with the live one — that was
+    // the one-live-index violation the downgrade fix removes, and
+    // the renewal reuses the same shape.
+    expect(state.inserted.filter((i) => i.table === 'subscription_periods')).toHaveLength(0);
+    expect(
+      state.updated.filter(
+        (u) => u.table === 'subscription_periods' && 'superseded_at' in u.patch
+      )
+    ).toHaveLength(0);
+    expect(
+      state.updated.find(
+        (u) =>
+          u.table === 'subscription_payments' &&
+          u.patch['scheduled_starts_at'] === '2026-06-20T00:00:00.000Z'
+      )
+    ).toBeTruthy();
+  });
+
+  it('starts at approval, never backdated, when the live period has lapsed', async () => {
+    const state = baseState({
+      paymentRow: paymentRow(),
+      periods: [periodRow({ id: 'period-old', ends_at: '2026-05-20T00:00:00.000Z' })],
+      createdPeriodRow: periodRow({
+        id: 'period-new',
+        starts_at: '2026-06-01T00:00:00.000Z',
+        ends_at: '2026-07-01T00:00:00.000Z',
+      }),
+    });
+    const result = await approvePayment(fakeClient(state), 'payment-1', 'admin-1', now);
+    expect(result.period?.id).toBe('period-new');
+    const inserted = state.inserted.find((i) => i.table === 'subscription_periods');
+    expect(inserted?.row).toMatchObject({ starts_at: '2026-06-01T00:00:00.000Z' });
+  });
+
+  it('blocks a second scheduled renewal while one is outstanding', async () => {
+    const pending = paymentRow();
+    const outstanding = paymentRow({
+      id: 'payment-2',
+      status: 'approved',
+      period_id: null,
+      scheduled_starts_at: '2026-06-20T00:00:00.000Z',
+    });
+    const state = baseState({
+      paymentRow: pending,
+      paymentRows: [pending, outstanding],
+      periods: [periodRow({ id: 'period-live', ends_at: '2026-06-20T00:00:00.000Z' })],
+    });
+    await expect(approvePayment(fakeClient(state), 'payment-1', 'admin-1', now)).rejects.toMatchObject({
+      code: 'PAYMENT_ALREADY_DECIDED',
+    });
+    expect(state.inserted.filter((i) => i.table === 'subscription_periods')).toHaveLength(0);
+  });
+
+  it('blocks a renewal while a scheduled downgrade is outstanding', async () => {
+    const pending = paymentRow();
+    const outstanding = paymentRow({
+      id: 'payment-2',
+      status: 'approved',
+      period_id: null,
+      is_downgrade: true,
+      scheduled_starts_at: '2026-06-20T00:00:00.000Z',
+    });
+    const state = baseState({
+      paymentRow: pending,
+      paymentRows: [pending, outstanding],
+      periods: [periodRow({ id: 'period-live', ends_at: '2026-06-20T00:00:00.000Z' })],
+    });
+    await expect(approvePayment(fakeClient(state), 'payment-1', 'admin-1', now)).rejects.toMatchObject({
+      code: 'PAYMENT_ALREADY_DECIDED',
+    });
+  });
+
+  it('blocks a downgrade while a scheduled renewal is outstanding', async () => {
+    const pending = paymentRow({ is_downgrade: true });
+    const outstanding = paymentRow({
+      id: 'payment-2',
+      status: 'approved',
+      period_id: null,
+      scheduled_starts_at: '2026-06-20T00:00:00.000Z',
+    });
+    const state = baseState({
+      paymentRow: pending,
+      paymentRows: [pending, outstanding],
+      periods: [periodRow({ id: 'period-live', ends_at: '2026-06-20T00:00:00.000Z' })],
+    });
+    await expect(approvePayment(fakeClient(state), 'payment-1', 'admin-1', now)).rejects.toMatchObject({
+      code: 'PAYMENT_ALREADY_DECIDED',
+    });
+  });
+
+  it('hasOutstandingScheduledRenewal ignores a scheduled downgrade', async () => {
+    const state = baseState({
+      paymentRows: [
+        paymentRow({
+          id: 'payment-2',
+          status: 'approved',
+          period_id: null,
+          is_downgrade: true,
+          scheduled_starts_at: '2026-06-20T00:00:00.000Z',
+        }),
+      ],
+    });
+    await expect(hasOutstandingScheduledRenewal(fakeClient(state), 'user-1')).resolves.toBe(
+      false
+    );
+  });
+});
+
 describe('activateDueScheduledDowngrades (option A activation path)', () => {
   const now = new Date('2026-06-01T00:00:00.000Z');
 
@@ -1958,6 +2079,86 @@ describe('activateDueScheduledDowngrades (option A activation path)', () => {
     const second = await activateDueScheduledDowngrades(fakeClient(state), 'user-1', now);
     expect(second).toBeNull();
     expect(state.inserted.filter((i) => i.table === 'subscription_periods')).toHaveLength(1);
+  });
+});
+
+describe('activateDueScheduledDowngrades renewals (spec 263)', () => {
+  const now = new Date('2026-06-01T00:00:00.000Z');
+
+  it('creates and links the period at activation time for a due renewal', async () => {
+    const scheduled = paymentRow({
+      status: 'approved',
+      period_id: null,
+      is_downgrade: false,
+      is_upgrade: false,
+      scheduled_starts_at: '2026-05-20T00:00:00.000Z',
+    });
+    const state = baseState({
+      paymentRow: scheduled,
+      paymentRows: [scheduled],
+      periods: [],
+      createdPeriodRow: periodRow({
+        id: 'period-new',
+        starts_at: '2026-06-01T00:00:00.000Z',
+        ends_at: '2026-07-01T00:00:00.000Z',
+      }),
+    });
+    const period = await activateDueScheduledDowngrades(fakeClient(state), 'user-1', now);
+    expect(period?.id).toBe('period-new');
+    const inserted = state.inserted.find((i) => i.table === 'subscription_periods');
+    expect(inserted?.row).toMatchObject({
+      user_id: 'user-1',
+      payment_id: 'payment-1',
+      starts_at: '2026-06-01T00:00:00.000Z',
+    });
+    expect(scheduled['period_id']).toBe('period-new');
+  });
+
+  it('late activation starts at activation, a full 30 days, not the scheduled date', async () => {
+    const lateNow = new Date('2026-06-15T00:00:00.000Z');
+    const scheduled = paymentRow({
+      status: 'approved',
+      period_id: null,
+      is_downgrade: false,
+      is_upgrade: false,
+      scheduled_starts_at: '2026-05-20T00:00:00.000Z',
+    });
+    const state = baseState({
+      paymentRow: scheduled,
+      paymentRows: [scheduled],
+      periods: [],
+      createdPeriodRow: periodRow({
+        id: 'period-new',
+        starts_at: '2026-06-15T00:00:00.000Z',
+        ends_at: '2026-07-15T00:00:00.000Z',
+      }),
+    });
+    const period = await activateDueScheduledDowngrades(fakeClient(state), 'user-1', lateNow);
+    expect(period?.id).toBe('period-new');
+    const inserted = state.inserted.find((i) => i.table === 'subscription_periods');
+    expect(inserted?.row).toMatchObject({
+      starts_at: '2026-06-15T00:00:00.000Z',
+      ends_at: '2026-07-15T00:00:00.000Z',
+    });
+  });
+
+  it('does not activate a renewal whose start is still in the future', async () => {
+    const scheduled = paymentRow({
+      status: 'approved',
+      period_id: null,
+      is_downgrade: false,
+      is_upgrade: false,
+      scheduled_starts_at: '2026-06-20T00:00:00.000Z',
+    });
+    const state = baseState({
+      paymentRow: scheduled,
+      paymentRows: [scheduled],
+      periods: [],
+    });
+    await expect(activateDueScheduledDowngrades(fakeClient(state), 'user-1', now)).resolves.toBe(
+      null
+    );
+    expect(state.inserted.filter((i) => i.table === 'subscription_periods')).toHaveLength(0);
   });
 });
 
@@ -2099,8 +2300,10 @@ describe('pricePurchase', () => {
       amountPkr: 420,
       isUpgrade: false,
       isDowngrade: false,
+      isEarlyRenewal: false,
       quote: null,
       downgradeQuote: null,
+      earlyRenewalQuote: null,
     });
   });
 
@@ -2179,6 +2382,79 @@ describe('pricePurchase', () => {
     expect(() => pricePurchase(oldCounts, activePeriod, NOW)).toThrowError(
       /must cost more than the current plan/
     );
+  });
+});
+
+describe('pricePurchase early renewal (spec 263)', () => {
+  it('prices the same counts in the window at the full monthly total, no credit', () => {
+    const counts = { ...ZERO_COUNTS, facebook: 2, instagram: 2, threads: 2 };
+    const activePeriod = {
+      id: 'period-1',
+      userId: 'user-1',
+      counts,
+      startsAt: new Date('2026-05-02T00:00:00.000Z'),
+      endsAt: new Date('2026-06-08T00:00:00.000Z'),
+      supersededAt: null,
+    };
+    // NOW is 2026-06-01: 7 calendar days left, inside the window.
+    const priced = pricePurchase(counts, activePeriod, NOW);
+    expect(priced.isEarlyRenewal).toBe(true);
+    expect(priced.isUpgrade).toBe(false);
+    expect(priced.isDowngrade).toBe(false);
+    expect(priced.amountPkr).toBe(420);
+    expect(priced.earlyRenewalQuote).toMatchObject({
+      oldMonthlyTotalPkr: 420,
+      newMonthlyTotalPkr: 420,
+      amountToPayPkr: 420,
+      daysRemaining: 7,
+    });
+  });
+
+  it('prices the same counts on the expiry day (0 days left) as a renewal', () => {
+    const counts = { ...ZERO_COUNTS, facebook: 2 };
+    const activePeriod = {
+      id: 'period-1',
+      userId: 'user-1',
+      counts,
+      startsAt: new Date('2026-05-02T00:00:00.000Z'),
+      endsAt: new Date('2026-06-01T00:00:00.000Z'),
+      supersededAt: null,
+    };
+    const priced = pricePurchase(counts, activePeriod, NOW);
+    expect(priced.isEarlyRenewal).toBe(true);
+    expect(priced.amountPkr).toBe(140);
+  });
+
+  it('rejects the same counts at 8 days left, exactly as today', () => {
+    const counts = { ...ZERO_COUNTS, facebook: 2 };
+    const activePeriod = {
+      id: 'period-1',
+      userId: 'user-1',
+      counts,
+      startsAt: new Date('2026-05-02T00:00:00.000Z'),
+      endsAt: new Date('2026-06-09T00:00:00.000Z'),
+      supersededAt: null,
+    };
+    expect(() => pricePurchase(counts, activePeriod, NOW)).toThrowError(
+      /must cost more than the current plan/
+    );
+  });
+
+  it('prices changed counts in the window as an upgrade, not a renewal', () => {
+    const oldCounts = { ...ZERO_COUNTS, facebook: 2 };
+    const newCounts = { ...ZERO_COUNTS, facebook: 4 };
+    const activePeriod = {
+      id: 'period-1',
+      userId: 'user-1',
+      counts: oldCounts,
+      startsAt: new Date('2026-05-02T00:00:00.000Z'),
+      endsAt: new Date('2026-06-08T00:00:00.000Z'),
+      supersededAt: null,
+    };
+    const priced = pricePurchase(newCounts, activePeriod, NOW);
+    expect(priced.isEarlyRenewal).toBe(false);
+    expect(priced.isUpgrade).toBe(true);
+    expect(priced.earlyRenewalQuote).toBeNull();
   });
 });
 

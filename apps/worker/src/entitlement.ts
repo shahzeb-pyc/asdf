@@ -1,10 +1,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 /**
- * Scheduled-downgrade activation, worker side of option A (PR 120
+ * Scheduled-plan activation, worker side of option A (PR 120
  * send-back fix B2; the web side is activateDueScheduledDowngrades
  * in apps/web/src/lib/billing/entitlement.ts). The schedule lives
- * on the payment row only (is_downgrade + scheduled_starts_at);
+ * on the payment row only (is_downgrade + scheduled_starts_at, or
+ * an early renewal, spec 263: neither flag + scheduled_starts_at);
  * approval never inserts a future period row, so the
  * one-live-per-user index can never see a live + scheduled pair.
  *
@@ -55,13 +56,19 @@ export async function activateDueScheduledDowngrade(
     // activation the full path could have performed.)
     let hasDue: boolean;
     try {
+      // Any due schedule counts: a downgrade, or an early renewal
+      // (spec 263) — only the approval scheduling code ever writes
+      // scheduled_starts_at, so an approved, unlinked payment with
+      // a due start is a schedule of one of the two kinds. The
+      // is_upgrade filter keeps the probe exact: upgrades start at
+      // approval, never at a scheduled date.
       const { data: probe, error: probeError } = await supabase
         .from('subscription_payments')
         .select('id')
         .eq('user_id', ownerId)
         .eq('status', 'approved')
         .is('period_id', null)
-        .eq('is_downgrade', true)
+        .eq('is_upgrade', false)
         .lte('scheduled_starts_at', now.toISOString())
         .limit(1);
       if (probeError) {
@@ -78,7 +85,7 @@ export async function activateDueScheduledDowngrade(
     const { data: payments, error: paymentError } = await supabase
       .from('subscription_payments')
       .select(
-        'id,facebook_count,instagram_count,threads_count,x_count,tiktok_count,youtube_count,scheduled_starts_at,is_downgrade,period_id,status'
+        'id,facebook_count,instagram_count,threads_count,x_count,tiktok_count,youtube_count,scheduled_starts_at,is_downgrade,is_upgrade,period_id,status'
       )
       .eq('user_id', ownerId)
       .eq('status', 'approved')
@@ -90,7 +97,15 @@ export async function activateDueScheduledDowngrade(
     const due = payments
       .map((row) => row as Record<string, unknown>)
       .filter((row) => {
-        if (row['is_downgrade'] !== true) return false;
+        // A due schedule is a downgrade, or an early renewal (spec
+        // 263): neither flag, with a start recorded. Any other
+        // approved-but-unlinked payment has no schedule. The flags
+        // are NOT NULL in the database, so a missing flag here
+        // (test fakes) reads as false, exactly like the web side's
+        // paymentFromRow normalization.
+        const isDowngrade = row['is_downgrade'] === true;
+        const isRenewal = !isDowngrade && row['is_upgrade'] !== true;
+        if (!isDowngrade && !isRenewal) return false;
         const scheduled =
           typeof row['scheduled_starts_at'] === 'string'
             ? Date.parse(row['scheduled_starts_at'])
@@ -105,7 +120,7 @@ export async function activateDueScheduledDowngrade(
     if (due.length === 0) return false;
     if (due.length > 1) {
       console.error(
-        `[worker] multiple due scheduled downgrades for user ${ownerId}; activating earliest only`
+        `[worker] multiple due scheduled plans for user ${ownerId}; activating earliest only`
       );
     }
     const payment = due[0];
