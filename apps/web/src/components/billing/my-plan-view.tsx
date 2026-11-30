@@ -32,6 +32,8 @@ import {
   type BillingPaymentItem,
 } from '@/lib/api/schemas/billing';
 import {
+  countsEqual,
+  EARLY_RENEWAL_WINDOW_DAYS,
   SUBSCRIPTION_PLATFORMS,
   subscriptionUnitLabel,
   totalPricePkr,
@@ -376,7 +378,30 @@ export function MyPlanView({ subdomain }: Readonly<{ subdomain: string }>) {
       payment.scheduledStartsAt &&
       new Date(payment.scheduledStartsAt).getTime() > Date.now()
   ) ?? null;
+  // Scheduled early renewal (spec 263): an approved payment with
+  // neither flag and a future start recorded — the mirror of the
+  // scheduled downgrade above.
+  const scheduledRenewal = sortedPayments.find(
+    (payment) =>
+      !payment.isDowngrade &&
+      !payment.isUpgrade &&
+      (payment.status === 'approved' || payment.status === 'paid') &&
+      payment.scheduledStartsAt &&
+      new Date(payment.scheduledStartsAt).getTime() > Date.now()
+  ) ?? null;
   const pendingUpgrade = isPaid && pendingPayment?.isUpgrade ? pendingPayment : null;
+  // A pending renewal is a pending payment with neither flag whose
+  // counts match the live plan — the only such payment a paid user
+  // can have (same counts outside the window are rejected at
+  // submission, changed counts price as upgrade or downgrade).
+  const pendingRenewal =
+    isPaid &&
+    pendingPayment &&
+    !pendingPayment.isUpgrade &&
+    !pendingPayment.isDowngrade &&
+    countsEqual(pendingPayment.counts, entitlement.counts)
+      ? pendingPayment
+      : null;
   // Expired users have no live period, so the entitlement counts
   // are zeros — the previous plan's counts come from the most
   // recent approved payment instead.
@@ -423,6 +448,18 @@ export function MyPlanView({ subdomain }: Readonly<{ subdomain: string }>) {
     daysLeft === null ? 'text-ink' : daysLeft < 7 ? 'text-signal-critical' : 'text-brand-emerald';
   const daysLeftDot =
     daysLeft === null ? 'bg-ink-dim' : daysLeft < 7 ? 'bg-signal-critical' : 'bg-brand-emerald';
+  // Early renewal (spec 263): the Renew option appears in the last
+  // 7 days of the live period, and only when nothing is already in
+  // flight — a pending payment or an outstanding schedule would
+  // block the submission anyway.
+  const showRenewEarly =
+    isPaid &&
+    daysLeft !== null &&
+    daysLeft >= 0 &&
+    daysLeft <= EARLY_RENEWAL_WINDOW_DAYS &&
+    !pendingPayment &&
+    !scheduledRenewal &&
+    !scheduledDowngrade;
 
   return (
     <div className="mx-auto w-full max-w-300 px-4 py-6 sm:px-6">
@@ -601,12 +638,36 @@ export function MyPlanView({ subdomain }: Readonly<{ subdomain: string }>) {
                 </div>
               </div>
               <p className="rounded-md border border-line bg-canvas px-4 py-3.5 text-ink-sub">
-                <b className="font-bold text-ink">What happens next:</b> your plan keeps running until{' '}
-                {formatDate(entitlement.periodEndsAt)}. If you do not renew, posting pauses and you
-                can only view your account until you renew.
+                <b className="font-bold text-ink">What happens next:</b>{' '}
+                {showRenewEarly && daysLeft !== null ? (
+                  <>
+                    Your plan ends{' '}
+                    {daysLeft === 0
+                      ? 'today'
+                      : daysLeft === 1
+                        ? 'in 1 day'
+                        : `in ${daysLeft} days`}
+                    . Renew now and the new 30-day plan starts when this one ends, with the same{' '}
+                    {countsSummary(entitlement.counts)}. If you do not renew, posting pauses and you
+                    can only view your account until you renew.
+                  </>
+                ) : (
+                  <>
+                    your plan keeps running until {formatDate(entitlement.periodEndsAt)}. If you do
+                    not renew, posting pauses and you can only view your account until you renew.
+                  </>
+                )}
               </p>
               <div className="flex flex-wrap gap-2">
-                <Button onClick={() => router.push(tenantPath('/purchase'))}>Change your plan</Button>
+                {showRenewEarly ? (
+                  <Button onClick={() => router.push(tenantPath('/purchase'))}>Renew early</Button>
+                ) : null}
+                <Button
+                  variant={showRenewEarly ? 'outline' : 'default'}
+                  onClick={() => router.push(tenantPath('/purchase'))}
+                >
+                  Change your plan
+                </Button>
                 <Button variant="outline" onClick={() => router.push(tenantPath('/payments'))}>
                   View payments
                 </Button>
@@ -700,7 +761,8 @@ export function MyPlanView({ subdomain }: Readonly<{ subdomain: string }>) {
                     <>
                       {paymentMethodLabel(pendingPayment)}
                       {pendingPayment.isUpgrade ? ' · Upgrade' : ''}
-                      {pendingPayment.isDowngrade ? ' · Downgrade' : ''} · Submitted{' '}
+                      {pendingPayment.isDowngrade ? ' · Downgrade' : ''}
+                      {pendingRenewal ? ' · Renewal' : ''} · Submitted{' '}
                       {formatDateTime(pendingPayment.createdAt)}
                     </>
                   }
@@ -710,22 +772,27 @@ export function MyPlanView({ subdomain }: Readonly<{ subdomain: string }>) {
             right={
               <>
                 <div className="text-lg leading-heading font-semibold text-ink">
-                  {pendingUpgrade
-                    ? 'Upgrade waiting for approval'
-                    : isPaid
-                      ? 'Payment waiting for approval'
-                      : entitlement.hasPriorPeriod
-                        ? 'Renewal waiting for approval'
-                        : 'Submitted for approval'}
+                  {pendingRenewal
+                    ? 'Renewal waiting for approval'
+                    : pendingUpgrade
+                      ? 'Upgrade waiting for approval'
+                      : isPaid
+                        ? 'Payment waiting for approval'
+                        : entitlement.hasPriorPeriod
+                          ? 'Renewal waiting for approval'
+                          : 'Submitted for approval'}
                 </div>
                 <p className="text-body text-ink-sub">
-                  Your monthly plan starts when we approve your payment, not when you paid. If
-                  approval takes a few days, those days are not added to your plan.
+                  {pendingRenewal
+                    ? 'Your new 30-day plan starts when your current plan ends, or when we approve your payment if it has already ended.'
+                    : 'Your monthly plan starts when we approve your payment, not when you paid. If approval takes a few days, those days are not added to your plan.'}
                 </p>
                 <p className="text-body text-ink-sub">
-                  {pendingUpgrade
-                    ? 'Your current plan keeps running unchanged until this upgrade is approved.'
-                    : 'You can build a new plan once this payment is decided.'}
+                  {pendingRenewal
+                    ? 'Your current plan keeps running until the new 30-day plan starts.'
+                    : pendingUpgrade
+                      ? 'Your current plan keeps running unchanged until this upgrade is approved.'
+                      : 'You can build a new plan once this payment is decided.'}
                 </p>
                 <div>
                   <Button variant="outline" onClick={() => void loadPayments()}>
@@ -805,6 +872,40 @@ export function MyPlanView({ subdomain }: Readonly<{ subdomain: string }>) {
                   credit was given for the days left — you already paid the new lower monthly price
                   in advance. There is no cancel for a scheduled downgrade in this version; it takes
                   effect on the date above.
+                </p>
+              </>
+            }
+          />
+        ) : null}
+
+        {scheduledRenewal ? (
+          <SplitCard
+            left={
+              <>
+                <AmountHero
+                  amountPkr={scheduledRenewal.amountPkr}
+                  sub={
+                    <>
+                      per month · Starts {formatDate(scheduledRenewal.scheduledStartsAt)}
+                    </>
+                  }
+                />
+                <p className="text-body text-ink-sub">
+                  New monthly plan: {countsSummary(scheduledRenewal.counts)}
+                </p>
+              </>
+            }
+            right={
+              <>
+                <div className="text-lg leading-heading font-semibold text-ink">
+                  Renewal scheduled
+                </div>
+                <p className="text-body text-ink-sub">
+                  Your new 30-day plan starts when your current plan ends.
+                </p>
+                <p className="text-body text-ink-sub">
+                  Your current plan runs unchanged until {formatDate(entitlement.periodEndsAt)}. The
+                  new plan has the same {countsSummary(scheduledRenewal.counts)}.
                 </p>
               </>
             }

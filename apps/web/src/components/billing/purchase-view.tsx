@@ -30,8 +30,11 @@ import {
   type PlatformCounts,
 } from '@/lib/api/schemas/billing';
 import {
+  calendarDaysBetween,
   daysRemainingBetween,
+  EARLY_RENEWAL_WINDOW_DAYS,
   quoteDowngrade,
+  quoteEarlyRenewal,
   quoteUpgrade,
   SUBSCRIPTION_PLATFORMS,
   SUBSCRIPTION_PRICE_PKR_PER_UNIT,
@@ -41,6 +44,7 @@ import {
   ZERO_PLATFORM_COUNTS,
   type BillingPaymentItem,
   type DowngradeQuote,
+  type EarlyRenewalQuote,
   type UpgradeQuote,
 } from '@fbuploadpro/contracts';
 import { BANK_PAYMENT_DETAILS } from '@/lib/billing/payment-details';
@@ -446,7 +450,25 @@ export function PurchaseView({
   // still untouched (null) and there is no live period.
   const prefillDoneRef = React.useRef(false);
   React.useEffect(() => {
-    if (prefillDoneRef.current || !status || !entitlement || entitlement.active) return;
+    if (prefillDoneRef.current || !status || !entitlement) return;
+    if (entitlement.active) {
+      // Early renewal (spec 263): in the last 7 calendar days of
+      // the live period, Purchase opens on the live counts so the
+      // renewal is one tap — the counts stay editable for an
+      // upgrade or downgrade instead.
+      if (entitlement.periodEndsAt) {
+        const daysLeft = calendarDaysBetween(new Date(), new Date(entitlement.periodEndsAt));
+        if (daysLeft >= 0 && daysLeft <= EARLY_RENEWAL_WINDOW_DAYS) {
+          prefillDoneRef.current = true;
+          setCounts(entitlement.counts);
+          setPrefillNote(
+            `Your plan ends ${daysLeft === 0 ? 'today' : daysLeft === 1 ? 'in 1 day' : `in ${daysLeft} days`}. ` +
+              'Your counts below are from your current plan — renew with the same plan, or change them to upgrade or downgrade instead.'
+          );
+        }
+      }
+      return;
+    }
     const sorted = [...status.payments].sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     );
@@ -513,6 +535,29 @@ export function PurchaseView({
   }
   const isUpgrade = Boolean(quote && entitlement?.periodEndsAt);
   const isDowngrade = Boolean(downgradeQuote && entitlement?.periodEndsAt);
+  // Early renewal (spec 263): the same counts, inside the last 7
+  // calendar days of the live period. The new period starts when
+  // the current one ends, so the amount is the full monthly total
+  // (already the default) with no upgrade credit.
+  const renewalDaysLeft = entitlement?.periodEndsAt
+    ? calendarDaysBetween(new Date(), new Date(entitlement.periodEndsAt))
+    : null;
+  const isEarlyRenewal =
+    Boolean(entitlement?.active) &&
+    renewalDaysLeft !== null &&
+    renewalDaysLeft >= 0 &&
+    renewalDaysLeft <= EARLY_RENEWAL_WINDOW_DAYS &&
+    countsUnchanged;
+  let earlyRenewalQuote: EarlyRenewalQuote | null = null;
+  if (isEarlyRenewal && entitlement?.periodEndsAt) {
+    earlyRenewalQuote = quoteEarlyRenewal(
+      entitlement.counts,
+      effectiveCounts,
+      new Date(),
+      new Date(entitlement.periodEndsAt)
+    );
+    amountToPay = earlyRenewalQuote.amountToPayPkr;
+  }
 
   function setCount(platform: keyof PlatformCounts, value: number) {
     const next = { ...effectiveCounts, [platform]: Math.max(0, Math.floor(value) || 0) };
@@ -1081,7 +1126,32 @@ export function PurchaseView({
             <dt className="text-ink-sub">Monthly total</dt>
             <dd className="font-semibold tabular-nums text-ink">{total} PKR</dd>
           </div>
-          {isDowngrade && downgradeQuote ? (
+          {isEarlyRenewal && earlyRenewalQuote ? (
+            <>
+              <div className="flex items-baseline justify-between gap-3">
+                <dt className="text-ink-sub">Current monthly plan</dt>
+                <dd className="font-medium tabular-nums text-ink">{earlyRenewalQuote.oldMonthlyTotalPkr} PKR</dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-3">
+                <dt className="text-ink-sub">New monthly plan</dt>
+                <dd className="font-medium tabular-nums text-ink">{earlyRenewalQuote.newMonthlyTotalPkr} PKR</dd>
+              </div>
+              {appliedCoupon ? (
+                <div className="flex items-baseline justify-between gap-3">
+                  <dt className="text-ink-sub">Coupon {appliedCoupon.code}</dt>
+                  <dd className="font-medium tabular-nums text-ink">
+                    −{appliedCoupon.discountPkr} PKR
+                  </dd>
+                </div>
+              ) : null}
+              <div className="flex items-baseline justify-between gap-3 border-t border-line pt-2">
+                <dt className="font-medium text-ink">You pay now</dt>
+                <dd className="font-semibold tabular-nums text-ink">
+                  {appliedCoupon ? appliedCoupon.amountAfterDiscountPkr : amountToPay} PKR
+                </dd>
+              </div>
+            </>
+          ) : isDowngrade && downgradeQuote ? (
             <>
               <div className="flex items-baseline justify-between gap-3">
                 <dt className="text-ink-sub">Current monthly plan</dt>
@@ -1151,9 +1221,11 @@ export function PurchaseView({
           )}
         </dl>
         <p className="text-body text-ink-sub">
-          {isUpgrade
-            ? 'Your new month starts when your upgrade is approved.'
-            : 'Your month runs for 30 days from approval. If you do not renew, posting pauses and you can only view your account until you renew.'}
+          {isEarlyRenewal
+            ? 'Your new 30-day plan starts when your current plan ends.'
+            : isUpgrade
+              ? 'Your new month starts when your upgrade is approved.'
+              : 'Your month runs for 30 days from approval. If you do not renew, posting pauses and you can only view your account until you renew.'}
         </p>
       </CardContent>
     </Card>
@@ -1178,7 +1250,8 @@ export function PurchaseView({
         <BillingStatusMark kind="pending" label="Waiting for approval" />
         <p className="text-body text-ink">
           {pendingPayment.amountPkr} PKR · {paymentMethodLabel(pendingPayment)}
-          {pendingPayment.isUpgrade ? ' · Upgrade' : ''} · Submitted{' '}
+          {pendingPayment.isUpgrade ? ' · Upgrade' : ''}
+          {!pendingPayment.isUpgrade && !pendingPayment.isDowngrade && isPaid ? ' · Renewal' : ''} · Submitted{' '}
           {formatDateTime(pendingPayment.createdAt)}
         </p>
         <div>
@@ -1211,6 +1284,7 @@ export function PurchaseView({
           </Button>
           <h1 className="text-xl leading-heading font-semibold text-ink">Checkout</h1>
           <p className="text-body text-ink-sub">
+            {isEarlyRenewal ? 'Renewal · ' : ''}
             {isUpgrade ? 'Upgrade · ' : ''}
             {isDowngrade ? 'Lower monthly plan for next month · ' : ''}
             {countsSummary(purchasableCounts(effectiveCounts))} ·{' '}
@@ -1531,11 +1605,11 @@ export function PurchaseView({
       busy !== null ||
       units === 0 ||
       Boolean(quoteError) ||
-      (isPaid && countsUnchanged);
+      (isPaid && countsUnchanged && !isEarlyRenewal);
     const buildDisabledReason =
       units === 0
         ? 'Choose at least one page or account first.'
-        : isPaid && countsUnchanged
+        : isPaid && countsUnchanged && !isEarlyRenewal
           ? 'This is the same as your current plan. Increase a count to upgrade, or choose fewer to schedule a downgrade for next month.'
           : null;
     return (
