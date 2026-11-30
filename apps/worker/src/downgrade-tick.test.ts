@@ -209,13 +209,12 @@ describe('runDowngradeActivationTick', () => {
           user_id: 'user-2',
           scheduled_starts_at: '2026-05-10T00:00:00.000Z',
         }),
-        // Ignored by the scan: future, non-downgrade, already linked.
+        // Ignored by the scan: future, already linked.
         scheduledPayment({
           id: 'payment-future',
           user_id: 'user-3',
           scheduled_starts_at: '2026-06-20T00:00:00.000Z',
         }),
-        scheduledPayment({ id: 'payment-nondg', user_id: 'user-4', is_downgrade: false }),
         scheduledPayment({ id: 'payment-linked', user_id: 'user-5', period_id: 'period-old' }),
       ],
       commissions: [
@@ -239,10 +238,31 @@ describe('runDowngradeActivationTick', () => {
     expect(byId.get('payment-u1')?.['period_id']).toBe('period-2');
     expect(byId.get('payment-u2')?.['period_id']).toBe('period-1');
     expect(byId.get('payment-future')?.['period_id']).toBeNull();
-    expect(byId.get('payment-nondg')?.['period_id']).toBeNull();
     expect(byId.get('payment-linked')?.['period_id']).toBe('period-old');
     expect(db.commissions[0]?.['period_id']).toBe('period-2');
     expect(db.commissions[1]?.['period_id']).toBe('period-1');
+  });
+
+  it('a due scheduled renewal is scanned and activated like a downgrade', async () => {
+    const db = baseDb({
+      payments: [
+        scheduledPayment({
+          id: 'payment-r1',
+          user_id: 'user-1',
+          is_downgrade: false,
+          is_upgrade: false,
+        }),
+      ],
+    });
+    const result = await runDowngradeActivationTick({ db: fakeClient(db), now: NOW });
+    expect(result).toEqual({ scanned: 1, dueOwners: 1, activated: 1, failed: 0 });
+    expect(db.periods).toHaveLength(1);
+    expect(db.periods[0]).toMatchObject({
+      user_id: 'user-1',
+      starts_at: '2026-06-01T00:00:00.000Z',
+      ends_at: '2026-07-01T00:00:00.000Z',
+    });
+    expect(db.payments[0]?.['period_id']).toBe('period-1');
   });
 
   it('empty scan: one query, zero writes', async () => {

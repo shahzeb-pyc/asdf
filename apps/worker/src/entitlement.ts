@@ -96,9 +96,12 @@ export async function activateDueScheduledDowngrade(
       .filter((row) => {
         // A due schedule is a downgrade, or an early renewal (spec
         // 263): neither flag, with a start recorded. Any other
-        // approved-but-unlinked payment has no schedule.
+        // approved-but-unlinked payment has no schedule. The flags
+        // are NOT NULL in the database, so a missing flag here
+        // (test fakes) reads as false, exactly like the web side's
+        // paymentFromRow normalization.
         const isDowngrade = row['is_downgrade'] === true;
-        const isRenewal = row['is_downgrade'] === false && row['is_upgrade'] === false;
+        const isRenewal = !isDowngrade && row['is_upgrade'] !== true;
         if (!isDowngrade && !isRenewal) return false;
         const scheduled =
           typeof row['scheduled_starts_at'] === 'string'

@@ -88,6 +88,15 @@ function statusFixture(payments: unknown[] = []) {
   return { entitlement: freeEntitlement(), payments };
 }
 
+/** A period end N calendar days from today, for window tests.
+ * calendarDaysLeft compares local calendar dates and rounds, so a
+ * whole-day offset lands exactly N days out in any timezone. */
+function endsIn(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return d.toISOString();
+}
+
 /**
  * Entitlement rebuild: BillingView's plan decisions now come from the
  * tenant layout's shared entitlement query, while its /billing load
@@ -1563,6 +1572,95 @@ describe('My Plan view', () => {
     expect(screen.getByText(/No credit was given for the days left/)).toBeInTheDocument();
   });
 
+  it('Renew early appears at 7 days left, with the renewal terms', async () => {
+    mockBillingApi({
+      entitlement: { ...paidEntitlement(), periodEndsAt: endsIn(7) },
+      payments: [],
+    });
+    renderBilling('my-plan');
+    expect(await screen.findByRole('button', { name: 'Renew early' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Change your plan' })).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Your plan ends in 7 days\. Renew now and the new 30-day plan starts when this one ends/
+      )
+    ).toBeInTheDocument();
+  });
+
+  it('Renew early appears at 3 days left and on the expiry day', async () => {
+    mockBillingApi({
+      entitlement: { ...paidEntitlement(), periodEndsAt: endsIn(3) },
+      payments: [],
+    });
+    const { unmount } = renderBilling('my-plan');
+    expect(await screen.findByRole('button', { name: 'Renew early' })).toBeInTheDocument();
+    expect(screen.getByText(/Your plan ends in 3 days\./)).toBeInTheDocument();
+    unmount();
+
+    mockBillingApi({
+      entitlement: { ...paidEntitlement(), periodEndsAt: endsIn(0) },
+      payments: [],
+    });
+    renderBilling('my-plan');
+    expect(await screen.findByRole('button', { name: 'Renew early' })).toBeInTheDocument();
+    expect(screen.getByText(/Your plan ends today\./)).toBeInTheDocument();
+  });
+
+  it('Renew early is hidden at 8 days left', async () => {
+    mockBillingApi({
+      entitlement: { ...paidEntitlement(), periodEndsAt: endsIn(8) },
+      payments: [],
+    });
+    renderBilling('my-plan');
+    await screen.findByText('Monthly plan');
+    expect(screen.queryByRole('button', { name: 'Renew early' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Change your plan' })).toBeInTheDocument();
+  });
+
+  it('Paid plus a pending renewal shows the renewal-waiting card', async () => {
+    mockBillingApi({
+      entitlement: paidEntitlement(),
+      payments: [
+        paymentItem({
+          counts: {
+            ...ZERO_COUNTS,
+            facebook: 2,
+            instagram: 1,
+            threads: 1,
+            x: 1,
+            tiktok: 1,
+            youtube: 1,
+          },
+        }),
+      ],
+    });
+    renderBilling('my-plan');
+    expect(await screen.findByText('Renewal waiting for approval')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Your new 30-day plan starts when your current plan ends, or when we approve your payment if it has already ended.'
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('Your current plan keeps running until the new 30-day plan starts.')
+    ).toBeInTheDocument();
+  });
+
+  it('Approved renewal with a future start shows the scheduled card', async () => {
+    mockBillingApi({
+      entitlement: paidEntitlement(),
+      payments: [
+        paymentItem({
+          status: 'approved',
+          scheduledStartsAt: '2099-01-01T00:00:00.000Z',
+        }),
+      ],
+    });
+    renderBilling('my-plan');
+    expect(await screen.findByText('Renewal scheduled')).toBeInTheDocument();
+    expect(screen.getByText('Your new 30-day plan starts when your current plan ends.')).toBeInTheDocument();
+  });
+
   it('Expired plus a pending payment shows renewal waiting', async () => {
     mockBillingApi({
       entitlement: expiredEntitlement(),
@@ -1774,5 +1872,75 @@ describe('Purchase downgrade builder', () => {
     expect(screen.queryByText(/never backdated/)).toBeNull();
     // Header line only (the summary card uses a period, not the middot).
     expect(screen.getByText(/Lower monthly plan for next month · 1 Facebook pages/)).toBeInTheDocument();
+  });
+});
+
+describe('Purchase early renewal (spec 263)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sessionStorage.clear();
+  });
+
+  function renewalSetup(daysLeft: number) {
+    const paidEntitlement = {
+      plan: 'paid',
+      active: true,
+      counts: { ...ZERO_COUNTS, facebook: 2 },
+      usage: { ...ZERO_COUNTS, facebook: 1 },
+      periodEndsAt: endsIn(daysLeft),
+      periodStartsAt: '2026-10-01T00:00:00.000Z',
+      canPost: true,
+      readOnly: false,
+      reason: null,
+    };
+    mockBillingApi({
+      entitlement: paidEntitlement,
+      payments: [
+        paymentItem({
+          status: 'approved',
+          counts: { ...ZERO_COUNTS, facebook: 2 },
+          amountPkr: 140,
+          approvedAt: '2026-10-01T00:00:00.000Z',
+        }),
+      ],
+    });
+  }
+
+  it('in the window, the live counts prefill and Continue stays enabled for the same plan', async () => {
+    renewalSetup(7);
+    renderBilling('purchase');
+    await screen.findByText('Choose your pages and accounts');
+    // Prefilled from the live plan, in the renewal window.
+    expect(screen.getByText(/Your plan ends in 7 days/)).toBeInTheDocument();
+    expect((screen.getByLabelText('Facebook pages') as HTMLInputElement).value).toBe('2');
+    // The same counts are a renewal, not a no-op — Continue works.
+    expect(screen.getByRole('button', { name: 'Continue to checkout' })).not.toBeDisabled();
+    expect(screen.queryByText(/This is the same as your current plan/)).toBeNull();
+  });
+
+  it('in the window, checkout names the renewal and its terms', async () => {
+    renewalSetup(7);
+    renderBilling('purchase');
+    await screen.findByText('Choose your pages and accounts');
+    fireEvent.click(screen.getByRole('button', { name: 'Continue to checkout' }));
+    cleanup();
+    renderCheckout();
+    expect(await screen.findByRole('heading', { name: 'Checkout' })).toBeInTheDocument();
+    expect(screen.getByText(/Renewal · /)).toBeInTheDocument();
+    expect(screen.getByText('Current monthly plan')).toBeInTheDocument();
+    expect(screen.getByText('New monthly plan')).toBeInTheDocument();
+    expect(screen.getByText('You pay now')).toBeInTheDocument();
+    expect(
+      screen.getByText('Your new 30-day plan starts when your current plan ends.')
+    ).toBeInTheDocument();
+  });
+
+  it('outside the window, the same counts stay blocked', async () => {
+    renewalSetup(8);
+    renderBilling('purchase');
+    await screen.findByText('Choose your pages and accounts');
+    expect((screen.getByLabelText('Facebook pages') as HTMLInputElement).value).toBe('2');
+    expect(screen.getByRole('button', { name: 'Continue to checkout' })).toBeDisabled();
+    expect(screen.getByText(/This is the same as your current plan/)).toBeInTheDocument();
   });
 });
