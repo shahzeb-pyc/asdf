@@ -2028,13 +2028,23 @@ export async function hasDueScheduledDowngrade(
 }
 
 /**
- * Plan-check C3, early renewals (spec 263): true when the user
- * has at least one approved, unlinked early-renewal payment whose
- * scheduled start has arrived. Same cheap LIMIT 1 probe shape as
- * hasDueScheduledDowngrade, so the activation gate stays cheap
- * when nothing is due.
+ * Plan-check C3 (spec 263): true when the user has at least one
+ * approved, unlinked payment of either scheduled kind — a
+ * downgrade or an early renewal — whose scheduled start has
+ * arrived. ONE probe for both kinds, so the activation gate stays
+ * a single LIMIT 1 query however many schedule kinds exist:
+ * only the approval scheduling code ever writes
+ * scheduled_starts_at, so an approved, unlinked payment with a
+ * due start is a schedule of one of the two kinds, and the full
+ * path below applies the kind predicate per row. The
+ * kind-specific probe (hasDueScheduledDowngrade) stays for its
+ * direct callers; the gate itself does not need the kind.
+ * The is_upgrade filter keeps the probe exact: a schedule is a
+ * downgrade or a renewal, and both carry is_upgrade false —
+ * an upgrade (which starts at approval, never at a scheduled
+ * date) can never trip it, even with a stray start recorded.
  */
-export async function hasDueScheduledRenewal(
+export async function hasDueScheduledPlan(
   client: SupabaseClient,
   userId: string,
   now: Date
@@ -2045,7 +2055,6 @@ export async function hasDueScheduledRenewal(
     .eq('user_id', userId)
     .eq('status', 'approved')
     .is('period_id', null)
-    .eq('is_downgrade', false)
     .eq('is_upgrade', false)
     .lte('scheduled_starts_at', now.toISOString())
     .limit(1);
@@ -2079,18 +2088,15 @@ export async function activateDueScheduledDowngrades(
   userId: string,
   now: Date = new Date()
 ): Promise<SubscriptionPeriodRow | null> {
-  // Plan-check C3: one cheap EXISTS probe first, for each kind of
-  // schedule. The overwhelmingly common case — nothing due — costs
-  // exactly two LIMIT 1 queries and stops here, instead of the old
-  // 2+N probe (payments select + one loadNewPaymentFieldsForRow per
+  // Plan-check C3: one cheap EXISTS probe first. The
+  // overwhelmingly common case — nothing due — costs exactly one
+  // LIMIT 1 query and stops here, instead of the old 2+N probe
+  // (payments select + one loadNewPaymentFieldsForRow per
   // approved-unlinked payment). A probe failure never breaks the
   // read: it is logged loudly and the full path below runs exactly
   // as before.
   try {
-    if (
-      !(await hasDueScheduledDowngrade(client, userId, now)) &&
-      !(await hasDueScheduledRenewal(client, userId, now))
-    ) {
+    if (!(await hasDueScheduledPlan(client, userId, now))) {
       return null;
     }
   } catch (err) {

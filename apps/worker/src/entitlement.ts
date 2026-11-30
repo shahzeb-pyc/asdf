@@ -59,13 +59,16 @@ export async function activateDueScheduledDowngrade(
       // Any due schedule counts: a downgrade, or an early renewal
       // (spec 263) — only the approval scheduling code ever writes
       // scheduled_starts_at, so an approved, unlinked payment with
-      // a due start is a schedule of one of the two kinds.
+      // a due start is a schedule of one of the two kinds. The
+      // is_upgrade filter keeps the probe exact: upgrades start at
+      // approval, never at a scheduled date.
       const { data: probe, error: probeError } = await supabase
         .from('subscription_payments')
         .select('id')
         .eq('user_id', ownerId)
         .eq('status', 'approved')
         .is('period_id', null)
+        .eq('is_upgrade', false)
         .lte('scheduled_starts_at', now.toISOString())
         .limit(1);
       if (probeError) {

@@ -256,6 +256,7 @@ function scheduledPayment(overrides: Row = {}): Row {
     status: 'approved',
     period_id: null,
     is_downgrade: true,
+    is_upgrade: false,
     scheduled_starts_at: '2026-05-20T00:00:00.000Z',
     facebook_count: 2,
     instagram_count: 1,
