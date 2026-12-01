@@ -19,6 +19,19 @@ type Row = Record<string, unknown>;
 const USER_ID = 'user-1';
 const GIB = STORAGE_BYTES_PER_UNIT;
 
+// The active fixture period is relative to the run time, never a
+// fixed calendar date: a fixed window (the old 2026-11-01 →
+// 2026-12-01 one) expired on 2026-12-01 and the fresh read then
+// correctly returned quota 0 for it, while the passed-in period
+// still gave its full quota — the 3 failures on main. Production
+// code is correct here: getActivePeriod only returns periods with
+// ends_at > now (isPeriodActive is [startsAt, endsAt)), so an
+// expired fixture must read as no active period. The window below
+// is a 30-day period centred on "now", so it stays active on every
+// run without another fixed date to bomb on.
+const ACTIVE_STARTS_AT = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+const ACTIVE_ENDS_AT = new Date(Date.now() + 23 * 24 * 60 * 60 * 1000);
+
 function periodRow(overrides: Partial<Row> = {}): Row {
   return {
     id: 'period-1',
@@ -29,8 +42,8 @@ function periodRow(overrides: Partial<Row> = {}): Row {
     x_count: 0,
     tiktok_count: 0,
     youtube_count: 0,
-    starts_at: '2026-11-01T00:00:00.000Z',
-    ends_at: '2026-12-01T00:00:00.000Z',
+    starts_at: ACTIVE_STARTS_AT.toISOString(),
+    ends_at: ACTIVE_ENDS_AT.toISOString(),
     superseded_at: null,
     ...overrides,
   };
@@ -48,8 +61,8 @@ function periodObject(overrides: Partial<SubscriptionPeriodRow> = {}): Subscript
       tiktok: 0,
       youtube: 0,
     },
-    startsAt: new Date('2026-11-01T00:00:00.000Z'),
-    endsAt: new Date('2026-12-01T00:00:00.000Z'),
+    startsAt: ACTIVE_STARTS_AT,
+    endsAt: ACTIVE_ENDS_AT,
     supersededAt: null,
     ...overrides,
   };
