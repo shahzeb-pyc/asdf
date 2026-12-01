@@ -90,27 +90,75 @@ jobs:
           R2_MEDIA_DEV_URL: ${{ secrets.R2_MEDIA_DEV_URL }}
           R2_BUFFER_DEV_URL: ${{ secrets.R2_BUFFER_DEV_URL }}
 
-      # Post-deploy smoke check (spec 259): the gateway has no /health
-      # endpoint — on its workers.dev URL the hostname is unknown to the
-      # router, so a healthy deploy answers 404 "Unknown host". That
-      # exact body proves the deployed code IS this gateway and is
-      # executing (a missing worker answers Cloudflare's own error page
-      # instead). Retries mirror deploy-worker.yml's smoke check.
-      - name: Smoke check media gateway (spec 259)
+      # Post-deploy smoke check (spec 270 Part C): the gateway has no
+      # /health endpoint and the domain root alone does not return 200,
+      # so probe one stable object on each custom domain with HEAD
+      # (the gateway forwards HEAD; no body is downloaded). A 200 plus
+      # an x-fbup-origin header proves the deployed gateway is executing
+      # and serving — the header is only set by the gateway itself, so
+      # either value counts: b2 (served from Backblaze) or r2 (served
+      # from the R2 fallback). Do NOT hard-require b2: objects that
+      # landed in R2 after the backfill snapshot legitimately serve
+      # from r2 until the flip moves new writes to B2.
+      #
+      # Probe paths (verified live 2026-12-02, both 200 + x-fbup-origin):
+      # - Media: prompts/6eae6e16-e9a9-44c1-9f71-488d8c9d30e9/preview.webp
+      #   — oldest published media in prompt_library_media ("Cardboard
+      #   Tube Bloom Décor Craft", is_main=true); stable by construction
+      #   (admin-only write, never deleted).
+      # - ADU: adu-buffer/74d28375-99bf-49d7-9633-beb710d9e45b/
+      #   06b12671-41a3-4082-bf47-22eda2a6f499.mp4 — a posted reel in
+      #   adu_reels (downloaded 2026-12-01); it already survived
+      #   posting, so it will not be removed. Backup key below is tried
+      #   if the primary ever goes stale.
+      #
+      # The old check probed the workers.dev URL expecting 404
+      # "Unknown host", but this worker's workers.dev subdomain is
+      # disabled (Cloudflare API: enabled: false) — it answers 404
+      # error code 1042 instead, so the workflow reported failure on a
+      # successful deploy (run 46727645467). workers.dev stays
+      # disabled; never re-enable it to fix the smoke check.
+      # Retries mirror deploy-worker.yml's smoke check.
+      - name: Smoke check media gateway (spec 270)
         if: steps.check-credentials.outputs.has_token == 'true'
         env:
-          GATEWAY_URL: https://fbuploadpro-media-gateway.fbuploadpro.workers.dev/
+          MEDIA_URL: https://media.vinsmokemedia.online/prompts/6eae6e16-e9a9-44c1-9f71-488d8c9d30e9/preview.webp
+          ADU_URL: https://adu.vinsmokemedia.online/adu-buffer/74d28375-99bf-49d7-9633-beb710d9e45b/06b12671-41a3-4082-bf47-22eda2a6f499.mp4
+          ADU_BACKUP_URL: https://adu.vinsmokemedia.online/adu-buffer/53a6acc2-922e-472a-afab-ce9d0a837c1b/cad71ae5-f212-4951-bf82-e45dd332f2fb.mp4
         run: |
-          echo "Probing $GATEWAY_URL"
+          probe() {
+            local url="$1" label="$2"
+            local headers code origin
+            headers="$(curl --silent --show-error --head --max-time 10 "$url" || true)"
+            # The last HTTP status line is the real response (a proxy
+            # CONNECT line may precede it); the origin header is set
+            # only by the gateway itself.
+            code="$(printf '%s' "$headers" | grep -i '^HTTP/' | tail -n 1 | awk '{print $2}')"
+            origin="$(printf '%s' "$headers" | grep -i '^x-fbup-origin:' | tail -n 1 | awk '{print tolower($2)}' | tr -d '\r')"
+            if [ "$code" = "200" ] && { [ "$origin" = "b2" ] || [ "$origin" = "r2" ]; }; then
+              echo "$label OK (HTTP 200, x-fbup-origin: $origin)."
+              return 0
+            fi
+            echo "$label unexpected (HTTP ${code:-?}, x-fbup-origin: ${origin:-<missing>})."
+            return 1
+          }
+
           for attempt in 1 2 3 4 5; do
-            output="$(curl --silent --show-error --max-time 10 -w '\n%{http_code}' "$GATEWAY_URL" || true)"
-            code="$(printf '%s' "$output" | tail -n 1)"
-            body="$(printf '%s' "$output" | head -n -1)"
-            if [ "$code" = "404" ] && [ "$body" = "Unknown host" ]; then
-              echo "Media gateway smoke check passed (deployed gateway answers 404 Unknown host)."
+            echo "Attempt $attempt: probing custom domains..."
+            media_ok=0
+            adu_ok=0
+            probe "$MEDIA_URL" "media" && media_ok=1
+            if probe "$ADU_URL" "adu"; then
+              adu_ok=1
+            else
+              echo "Primary ADU key did not serve; trying backup key..."
+              probe "$ADU_BACKUP_URL" "adu (backup)" && adu_ok=1
+            fi
+            if [ "$media_ok" = "1" ] && [ "$adu_ok" = "1" ]; then
+              echo "Media gateway smoke check passed (both custom domains serve through the deployed gateway)."
               exit 0
             fi
-            echo "Attempt $attempt: unexpected response (HTTP $code, body: $body); retrying in 10s..."
+            echo "Attempt $attempt: not all probes passed; retrying in 10s..."
             sleep 10
           done
           echo "Media gateway smoke check failed after 5 attempts."
