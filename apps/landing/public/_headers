@@ -2,3 +2,20 @@
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   X-Frame-Options: DENY
+
+# Spec 266: every file under /_astro/ is content-hashed by Astro, so a
+# 1-year immutable cache is safe — a changed file gets a new name and
+# repeat visits skip revalidation entirely (was: max-age=14400, revalidated).
+/_astro/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Unhashed public assets: 1 day, revalidated after (was: max-age=14400).
+/logo.svg
+  Cache-Control: public, max-age=86400, must-revalidate
+
+/og-image.png
+  Cache-Control: public, max-age=86400, must-revalidate
+
+# HTML (/) is deliberately NOT listed here: Cloudflare Pages' default
+# (public, max-age=0, must-revalidate) stays, so marketing copy never
+# serves stale.
