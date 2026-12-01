@@ -6,13 +6,8 @@ import boto3
 from boto3.s3.transfer import TransferConfig
 from botocore.config import Config
 
-from config import (
-    R2_ACCESS_KEY_ID,
-    R2_ACCOUNT_ID,
-    R2_BUCKET,
-    R2_SECRET_ACCESS_KEY,
-    R2_UPLOAD_CHUNK_BYTES,
-)
+import config
+from config import R2_ACCOUNT_ID, R2_UPLOAD_CHUNK_BYTES
 
 
 class _HashingReader:
@@ -37,16 +32,25 @@ class _HashingReader:
 
 
 def get_s3_client():
-    if not all([R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY]):
-        raise RuntimeError("R2 credentials are required")
-    endpoint = f"https://{R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+    # Endpoint, credentials, region and bucket come from
+    # config.STORAGE_BACKEND: R2 by default, B2 when the B2 vars are
+    # set (spec 270, Part B). Read at call time so the resolved values
+    # are always the ones config selected at import.
+    backend = config.STORAGE_BACKEND
+    if backend.backend == "r2":
+        # Same guard as before: account id is part of the R2 endpoint,
+        # so a missing one must fail here, not at first upload.
+        if not all([R2_ACCOUNT_ID, backend.access_key_id, backend.secret_access_key]):
+            raise RuntimeError("R2 credentials are required")
+    elif not all([backend.access_key_id, backend.secret_access_key]):
+        raise RuntimeError("B2 credentials are required")
     return boto3.client(
         "s3",
-        endpoint_url=endpoint,
-        aws_access_key_id=R2_ACCESS_KEY_ID,
-        aws_secret_access_key=R2_SECRET_ACCESS_KEY,
+        endpoint_url=backend.endpoint_url,
+        aws_access_key_id=backend.access_key_id,
+        aws_secret_access_key=backend.secret_access_key,
         config=Config(signature_version="s3v4"),
-        region_name="auto",
+        region_name=backend.region_name,
     )
 
 
@@ -70,7 +74,7 @@ def upload_file(local_path: str, key: str) -> tuple[int, str, str]:
         reader = _HashingReader(raw_file)
         client.upload_fileobj(
             reader,
-            R2_BUCKET,
+            config.STORAGE_BACKEND.bucket,
             key,
             ExtraArgs={"ContentType": content_type},
             Config=transfer_config,
