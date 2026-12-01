@@ -18,3 +18,34 @@ export const PLATFORM_ORDER = ['instagram', 'tiktok', 'youtube', 'facebook'];
 // the TikTok browser fallback still uses the shared Puppeteer page
 // on the main loop.
 export const PENDING_PLATFORM_ORDER = ['instagram', 'youtube', 'facebook'];
+
+// Platform filter (spec 264): one scraper process can run a subset
+// of platforms — e.g. SCRAPER_PLATFORMS=facebook,instagram on a PC
+// while the server runs tiktok,youtube. Unset/empty = all platforms
+// (today's behaviour). Parsing is case-insensitive, trims
+// whitespace, dedupes; unknown names are dropped with a loud
+// warning. An all-unknown value parses to [] and index.js refuses
+// to start — it never silently idles.
+export const ALL_PLATFORMS = ['instagram', 'tiktok', 'youtube', 'facebook'];
+
+export function parseScraperPlatforms(raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return [...ALL_PLATFORMS];
+  }
+  const wanted = String(raw)
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  const unknown = [...new Set(wanted.filter((p) => !ALL_PLATFORMS.includes(p)))];
+  if (unknown.length > 0) {
+    console.warn(`⚠️ SCRAPER_PLATFORMS: ignoring unknown platform(s): ${unknown.join(', ')}`);
+  }
+  return [...new Set(wanted.filter((p) => ALL_PLATFORMS.includes(p)))];
+}
+
+// Filter a canonical rotation to the enabled platforms, preserving
+// canonical order (so the PC run claims instagram before facebook,
+// exactly as the full rotation does).
+export function filterPlatformOrder(order, enabled) {
+  return order.filter((p) => enabled.includes(p));
+}

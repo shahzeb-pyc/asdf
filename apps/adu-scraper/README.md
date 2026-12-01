@@ -75,6 +75,7 @@ Browser scrapers: TikTok `//a[contains(@href, "/video/")]` and Instagram `https:
 | `BROWSER_USER_AGENT` | Puppeteer User-Agent |
 | `MAX_REELS_PER_PLATFORM` | Cap per discovery run (default `1000`) |
 | `SKIP_STARTUP_LOGINS` | Skip interactive login prompts when `true` |
+| `SCRAPER_PLATFORMS` | Comma list of platforms this process claims (spec 264): `instagram,tiktok,youtube,facebook`. Unset/empty = all platforms. Unknown names are dropped with a warning; an all-unknown value refuses to start. The TikTok pool only starts when `tiktok` is listed. Example: `facebook,instagram` on a PC, `tiktok,youtube` on the server |
 | `YTDLP_BIN` | yt-dlp binary (default `yt-dlp`) |
 | `YTDLP_TIMEOUT_MS` | Subprocess timeout (default `600000`) |
 | `COUNTIK_PROXY_URL` | Rotating HTTP proxy for TikTok discovery: the yt-dlp profile-URL backup attempts (up to 5 per claim) go through it; downloads never use it |
@@ -94,6 +95,7 @@ Browser scrapers: TikTok `//a[contains(@href, "/video/")]` and Instagram `https:
 - `discovery/ytdlp.js` — TikTok yt-dlp discovery (`execFile`, JSON parse): TikWM-first order + partial-IDs recovery from failed attempts + profile-URL backup (up to 5 attempts)
 - `discovery/tikwm.js` — paid TikWM `/user/info` secUid lookup, the TikTok PRIMARY (keys from `TIKWMAPI_KEYS_SCRAPER` only, direct, redacted, round-robin start under concurrency)
 - `tiktok-pool.js` — TikTok `pending` worker pool (injected deps, no side effects on import, node builtins only)
+- `login.js` — first-run manual login helper (spec 264): `node login.js facebook` opens facebook.com in the shared browser profile, `node login.js instagram` opens instagram.com in the dedicated Instagram browser (via the residential proxy); log in by hand, press Enter, the session persists in the profile
 - `jobs.js` — the single implementation of `upsertReelsAndMarkSynced` / `markSyncStatus`, shared by the main loop and the pool
 - `discovery/ytdlp-args.js` — argv builder (aligned with old `video_downloader/scraper.py`)
 - `discovery/profile-urls.js` — TikTok profile URL + platform gate

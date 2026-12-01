@@ -1,5 +1,6 @@
 import dotenv from 'dotenv';
 import { INSTAGRAM_DEFAULT_USER_DATA_DIR, parseInstagramProxyPool } from './instagram-browser.js';
+import { parseScraperPlatforms } from './claim-rotation.js';
 
 dotenv.config();
 
@@ -94,3 +95,8 @@ export const INSTAGRAM_PROXY = parseInstagramProxyPool(process.env.INSTAGRAM_PRO
 export const LOGIN_CONFIG = {
   SKIP_STARTUP_LOGINS: toBoolean(process.env.SKIP_STARTUP_LOGINS),
 };
+
+// Platform filter (spec 264): which platforms this process claims.
+// Unset/empty = all platforms (today's behaviour). An all-unknown
+// value parses to [] and index.js refuses to start.
+export const SCRAPER_PLATFORMS = parseScraperPlatforms(process.env.SCRAPER_PLATFORMS);

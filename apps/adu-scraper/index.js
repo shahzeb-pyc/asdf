@@ -41,13 +41,13 @@ import { supabase } from './db.js';
 import { loginToInstagram, scrapeInstagramProfile } from './scrapers/instagram.js';
 import { loginToTikTok, scrapeTikTokProfile } from './scrapers/tiktok.js';
 import { scrapeFacebookProfile } from './scrapers/facebook.js';
-import { BROWSER_CONFIG, INSTAGRAM_PROXY, LOGIN_CONFIG, SCRAPER_CONFIG } from './config.js';
+import { BROWSER_CONFIG, INSTAGRAM_PROXY, LOGIN_CONFIG, SCRAPER_CONFIG, SCRAPER_PLATFORMS } from './config.js';
 import { supportsYtdlpDiscovery } from './discovery/profile-urls.js';
 import { discoverReelIdsWithYtdlp } from './discovery/ytdlp.js';
 import { discoverYoutubeShorts, quotaParkRetryAt, requeueDueQuotaParkedConfigs } from './discovery/youtube-api.js';
 import { logTikwmPrimaryStatus } from './discovery/tikwm.js';
 import { createTikTokPool } from './tiktok-pool.js';
-import { PLATFORM_ORDER, PENDING_PLATFORM_ORDER } from './claim-rotation.js';
+import { PLATFORM_ORDER, PENDING_PLATFORM_ORDER, filterPlatformOrder } from './claim-rotation.js';
 import { InstagramBrowserManager, buildInstagramLaunchOptions, redactInstagramProxyCredentials, runInstagramJobWithRetries } from './instagram-browser.js';
 import { acquireWorkerTab, releaseWorkerTab } from './browser-tabs.js';
 import { markSyncStatus, upsertReelsAndMarkSynced } from './jobs.js';
@@ -461,6 +461,17 @@ async function processTikTokPendingJob(job) {
 async function main() {
   console.log('🚀 Starting Multi-Platform Scraper Orchestrator (yt-dlp + browser)...');
 
+  // Platform filter (spec 264): this process claims only the enabled
+  // platforms. An all-unknown SCRAPER_PLATFORMS value exits 1 here,
+  // before any browser launch or claim — never silently idle.
+  if (SCRAPER_PLATFORMS.length === 0) {
+    console.error('❌ SCRAPER_PLATFORMS parsed to zero known platforms — refusing to start. Check the value (instagram, tiktok, youtube, facebook).');
+    process.exit(1);
+  }
+  const platformOrder = filterPlatformOrder(PLATFORM_ORDER, SCRAPER_PLATFORMS);
+  const pendingPlatformOrder = filterPlatformOrder(PENDING_PLATFORM_ORDER, SCRAPER_PLATFORMS);
+  console.log(`🎯 Platforms enabled: ${SCRAPER_PLATFORMS.join(', ')}`);
+
   // Instagram discovery runs in its own headed Puppeteer browser
   // behind ONE residential proxy — the first entry of
   // INSTAGRAM_PROXIES (spec scraper-ig-residential-proxies). A bad
@@ -477,8 +488,10 @@ async function main() {
 
   // ONE loud ERROR when TIKWMAPI_KEYS_SCRAPER is unset (TikWM
   // PRIMARY disabled, backup-only TikTok discovery); the scraper
-  // keeps running either way.
-  logTikwmPrimaryStatus();
+  // keeps running either way. Only when TikTok is enabled (spec 264).
+  if (SCRAPER_PLATFORMS.includes('tiktok')) {
+    logTikwmPrimaryStatus();
+  }
 
   let browser = null;
   let jobsProcessed = 0;
@@ -556,7 +569,10 @@ async function main() {
       if (LOGIN_CONFIG.SKIP_STARTUP_LOGINS) {
         console.log('⏭️  SKIP_STARTUP_LOGINS=true, skipping manual login prompts for all platforms.');
       } else {
-        for (const [platform, handlers] of Object.entries(PLATFORM_HANDLERS)) {
+        // Spec 264: only prompt a login for a platform this process
+        // actually scrapes — a facebook/instagram run never asks
+        // anyone to log in to TikTok.
+        for (const [platform, handlers] of Object.entries(PLATFORM_HANDLERS).filter(([p]) => SCRAPER_PLATFORMS.includes(p))) {
           // Instagram has its own browser (spec
           // scraper-ig-residential-proxies): its login happens there,
           // not in the shared browser — the owner logs in again
@@ -622,18 +638,28 @@ async function main() {
   // TikTok worker pool (spec scraper-tikwm-first-concurrency §3):
   // N parallel workers own TikTok `pending` claims. Pool jobs never
   // touch the browser page or the 500-job restart counter.
-  const tikTokConcurrency = SCRAPER_CONFIG.TIKTOK_CONCURRENCY;
-  console.log(
-    `🎵 TikTok pool: ${tikTokConcurrency} parallel worker(s) for TikTok pending jobs (main loop pending rotation excludes tiktok).`,
-  );
-  const tikTokPool = createTikTokPool({
-    concurrency: tikTokConcurrency,
-    claimTikTokJob: claimTikTokPendingJob,
-    processTikTokJob: processTikTokPendingJob,
-    sleep: interruptibleSleep,
-    isShutdown: () => shutdownRequested,
-  });
-  const tikTokPoolDone = tikTokPool.start();
+  // Spec 264: the pool never starts when tiktok is excluded — it
+  // owns TikTok `pending` claims, so starting it would claim jobs
+  // this process must not touch.
+  const tikTokEnabled = SCRAPER_PLATFORMS.includes('tiktok');
+  let tikTokPool = null;
+  let tikTokPoolDone = Promise.resolve();
+  if (tikTokEnabled) {
+    const tikTokConcurrency = SCRAPER_CONFIG.TIKTOK_CONCURRENCY;
+    console.log(
+      `🎵 TikTok pool: ${tikTokConcurrency} parallel worker(s) for TikTok pending jobs (main loop pending rotation excludes tiktok).`,
+    );
+    tikTokPool = createTikTokPool({
+      concurrency: tikTokConcurrency,
+      claimTikTokJob: claimTikTokPendingJob,
+      processTikTokJob: processTikTokPendingJob,
+      sleep: interruptibleSleep,
+      isShutdown: () => shutdownRequested,
+    });
+    tikTokPoolDone = tikTokPool.start();
+  } else {
+    console.log('⏭️ TikTok excluded by SCRAPER_PLATFORMS — TikTok pool not started.');
+  }
 
   while (!shutdownRequested) {
     if (jobsProcessed >= maxJobsPerSession) {
@@ -644,25 +670,29 @@ async function main() {
     // Quota-parked YouTube sources (spec 156): re-queue the ones whose
     // retry time passed. A failure here is logged loudly and retried
     // next iteration — it must not kill the daemon and strand every
-    // other platform's work.
-    try {
-      const requeued = await requeueDueQuotaParkedConfigs(supabase);
-      if (requeued > 0) {
-        console.log(`🔄 Re-queued ${requeued} YouTube source(s) after the daily limit reset.`);
+    // other platform's work. Only when YouTube is enabled (spec 264):
+    // re-queuing YouTube sources a process will never claim would
+    // just move them out of quota_parked for no one.
+    if (SCRAPER_PLATFORMS.includes('youtube')) {
+      try {
+        const requeued = await requeueDueQuotaParkedConfigs(supabase);
+        if (requeued > 0) {
+          console.log(`🔄 Re-queued ${requeued} YouTube source(s) after the daily limit reset.`);
+        }
+      } catch (requeueError) {
+        console.error('❌ Failed to re-queue parked YouTube sources:', requeueError);
       }
-    } catch (requeueError) {
-      console.error('❌ Failed to re-queue parked YouTube sources:', requeueError);
     }
 
     console.log('\n--------------------------------------------------');
     console.log('🔄 Checking for next scrape job (pending, then browser_pending)...');
 
     const rotationStart = nextPlatformIndex;
-    nextPlatformIndex = (nextPlatformIndex + 1) % PLATFORM_ORDER.length;
+    nextPlatformIndex = (nextPlatformIndex + 1) % platformOrder.length;
 
     let selection =
-      (await claimNextJob('pending', rotationStart, PENDING_PLATFORM_ORDER)) ||
-      (await claimNextJob('browser_pending', rotationStart));
+      (await claimNextJob('pending', rotationStart, pendingPlatformOrder)) ||
+      (await claimNextJob('browser_pending', rotationStart, platformOrder));
 
     if (!selection) {
       console.log('✅ No pending or browser_pending pages. Waiting 60s...');
@@ -737,7 +767,10 @@ async function main() {
   // Shutdown: stop the pool claiming and let in-flight jobs finish
   // their upsert/mark step before the process exits, so no claimed
   // config is stranded in `processing` on a fast shutdown.
-  tikTokPool.stop();
+  // Spec 264: no pool exists when tiktok is excluded.
+  if (tikTokPool) {
+    tikTokPool.stop();
+  }
   await tikTokPoolDone;
 }
 
