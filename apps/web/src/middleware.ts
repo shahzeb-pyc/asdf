@@ -463,7 +463,11 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
       });
       return applyNoStoreHeaders(response);
     }
-    const nonce = generateNonce();
+    // Spec 267: reuse the nonce generated at the top of middleware()
+    // — the previous code generated a second, shadowing nonce here, a
+    // wasted crypto-RNG call on this hot path. Behaviour is identical:
+    // the same nonce feeds both the request headers and the response
+    // headers below.
     const requestHeaders = stripUserHeaders(request);
     setCspRequestHeaders(requestHeaders, nonce);
     const response = NextResponse.next({
