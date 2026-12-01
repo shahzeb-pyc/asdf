@@ -1,4 +1,6 @@
 import os
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -33,6 +35,80 @@ R2_BUCKET = os.environ.get("R2_ADU_BUFFER_BUCKET", "fbuploadpro-adu-buffer").str
 # intake only picks reels with a media_url set. Same value as the web
 # app's R2_PUBLIC_URL.
 R2_PUBLIC_URL = os.environ.get("R2_PUBLIC_URL", "").strip().rstrip("/")
+
+
+@dataclass(frozen=True)
+class StorageBackend:
+    """Resolved S3-compatible buffer upload target (spec 270, Part B).
+
+    `backend` is "r2" by default and "b2" when the B2 vars are set;
+    the remaining fields are what boto3 gets (endpoint, credentials,
+    region, bucket). R2 keeps region "auto"; B2 uses B2_REGION.
+    """
+
+    backend: str
+    endpoint_url: str
+    access_key_id: str
+    secret_access_key: str
+    region_name: str
+    bucket: str
+
+
+# B2 vars for the buffer upload (spec 270, Part B). The flip sets
+# exactly these in the server .env; until then no B2 var is set and
+# the downloader behaves exactly as today (R2). B2_ADU_BUFFER_BUCKET
+# defaults to the same bucket name as the R2 buffer bucket, mirroring
+# the R2_ADU_BUFFER_BUCKET default above.
+_B2_SELECTOR_VARS = ("B2_APPLICATION_KEY_ID", "B2_APPLICATION_KEY", "B2_REGION")
+_BUFFER_BUCKET_DEFAULT = "fbuploadpro-adu-buffer"
+
+
+def resolve_storage_backend(env: Mapping[str, str] | None = None) -> StorageBackend:
+    """Select the buffer upload backend from env.
+
+    All three B2 selectors set -> B2 endpoint, region B2_REGION, bucket
+    B2_ADU_BUFFER_BUCKET (or its default). None of the four B2 vars set
+    -> today's R2 behaviour exactly. Anything in between is a partial
+    B2 config: fail loud, naming the missing selector vars, so a
+    half-configured backend can never silently upload to the wrong
+    bucket. `env` is injectable for tests; defaults to os.environ.
+    """
+    if env is None:
+        env = os.environ
+    b2_values = {name: env.get(name, "").strip() for name in _B2_SELECTOR_VARS}
+    b2_bucket_set = bool(env.get("B2_ADU_BUFFER_BUCKET", "").strip())
+    if all(b2_values.values()):
+        return StorageBackend(
+            backend="b2",
+            endpoint_url=f"https://s3.{b2_values['B2_REGION']}.backblazeb2.com",
+            access_key_id=b2_values["B2_APPLICATION_KEY_ID"],
+            secret_access_key=b2_values["B2_APPLICATION_KEY"],
+            region_name=b2_values["B2_REGION"],
+            bucket=env.get("B2_ADU_BUFFER_BUCKET", _BUFFER_BUCKET_DEFAULT).strip()
+            or _BUFFER_BUCKET_DEFAULT,
+        )
+    if any(b2_values.values()) or b2_bucket_set:
+        missing = [name for name, value in b2_values.items() if not value]
+        raise RuntimeError(
+            "Partial B2 config: set B2_APPLICATION_KEY_ID, "
+            "B2_APPLICATION_KEY and B2_REGION together (or none of them); "
+            f"missing: {', '.join(missing)}"
+        )
+    return StorageBackend(
+        backend="r2",
+        endpoint_url=f"https://{env.get('R2_ACCOUNT_ID', '').strip()}.r2.cloudflarestorage.com",
+        access_key_id=env.get("R2_ACCESS_KEY_ID", "").strip(),
+        secret_access_key=env.get("R2_SECRET_ACCESS_KEY", "").strip(),
+        region_name="auto",
+        bucket=env.get("R2_ADU_BUFFER_BUCKET", _BUFFER_BUCKET_DEFAULT).strip()
+        or _BUFFER_BUCKET_DEFAULT,
+    )
+
+
+# Resolved at import: the flip is an env change + process restart, so
+# import-time resolution matches how every other var in this module is
+# read. A partial B2 config raises here, before any upload can run.
+STORAGE_BACKEND = resolve_storage_backend()
 
 
 def public_url_for_key(key: str) -> str:
