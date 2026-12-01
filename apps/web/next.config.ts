@@ -32,6 +32,9 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  // Spec 267: drop the `x-powered-by: Next.js` response header — one
+  // less header (and no framework fingerprint) on every HTML response.
+  poweredByHeader: false,
   // Router-cache reuse for back/forward navigation (perf launch
   // pass, spec 152 O7): Next's default `dynamic: 0` re-fetches the
   // RSC payload — and re-runs every server prefetch — on EVERY client
