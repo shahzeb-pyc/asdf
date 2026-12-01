@@ -146,6 +146,10 @@ jobs:
           DOWNLOADER_EXTRACTOR_API_URL: ${{ secrets.DOWNLOADER_EXTRACTOR_API_URL }}
           DOWNLOAD_ENQUEUE_SECRET: ${{ secrets.DOWNLOAD_ENQUEUE_SECRET }}
           DOWNLOAD_CONSUMER_URL: ${{ secrets.DOWNLOAD_CONSUMER_URL }}
+          B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          B2_BUCKET_NAME: ${{ secrets.B2_BUCKET_NAME }}
+          B2_REGION: ${{ secrets.B2_REGION }}
         run: |
           {
             echo "list<<EOF"
@@ -204,6 +208,31 @@ jobs:
             else
               echo "Download consumer URL is not set yet; deploying without it." >&2
             fi
+            # B2 vars (spec 270, phase 2c): optional, same pattern as
+            # above. The web app's storage accepts R2 OR B2
+            # (apps/web/src/lib/storage.ts), so a deploy without these
+            # stays green and keeps serving from R2; when they are set
+            # the worker flips to B2 writes.
+            if [ -n "$B2_APPLICATION_KEY_ID" ]; then
+              echo "B2_APPLICATION_KEY_ID"
+            else
+              echo "B2 application key ID is not set yet; deploying without it (storage keeps serving from R2)." >&2
+            fi
+            if [ -n "$B2_APPLICATION_KEY" ]; then
+              echo "B2_APPLICATION_KEY"
+            else
+              echo "B2 application key is not set yet; deploying without it (storage keeps serving from R2)." >&2
+            fi
+            if [ -n "$B2_BUCKET_NAME" ]; then
+              echo "B2_BUCKET_NAME"
+            else
+              echo "B2 bucket name is not set yet; deploying without it (storage keeps serving from R2)." >&2
+            fi
+            if [ -n "$B2_REGION" ]; then
+              echo "B2_REGION"
+            else
+              echo "B2 region is not set yet; deploying without it (storage keeps serving from R2)." >&2
+            fi
             echo "EOF"
           } >> $GITHUB_OUTPUT
 
@@ -253,6 +282,10 @@ jobs:
           DOWNLOADER_EXTRACTOR_API_URL: ${{ secrets.DOWNLOADER_EXTRACTOR_API_URL }}
           DOWNLOAD_ENQUEUE_SECRET: ${{ secrets.DOWNLOAD_ENQUEUE_SECRET }}
           DOWNLOAD_CONSUMER_URL: ${{ secrets.DOWNLOAD_CONSUMER_URL }}
+          B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          B2_BUCKET_NAME: ${{ secrets.B2_BUCKET_NAME }}
+          B2_REGION: ${{ secrets.B2_REGION }}
 
       # Smoke-check the deployed app: /api/health answers 200 when its
       # database, auth and config checks all pass, 503 otherwise, so
