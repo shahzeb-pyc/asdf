@@ -16,14 +16,20 @@ const { title, description } = Astro.props;
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#fafaf9" />
     <link rel="icon" type="image/svg+xml" href="logo.svg" />
+    <!-- Spec 266: preconnect to the app host — the destination of every
+         Sign in / Get started link — so that navigation starts warm. -->
+    <link rel="preconnect" href="https://app.fbuploadpro.com" />
     <title>{title}</title>
     <meta name="description" content={description} />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     <meta property="og:type" content="website" />
-    <meta property="og:image" content="https://shahzeb-pyc.github.io/asdf/og-image.png" />
+    <!-- Spec 266: same-host social image (was the stale GitHub Pages
+         copy at shahzeb-pyc.github.io/asdf/og-image.png) — no extra
+         host/DNS/TLS hop for link-preview scrapers. -->
+    <meta property="og:image" content="https://fbuploadpro.com/og-image.png" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:image" content="https://shahzeb-pyc.github.io/asdf/og-image.png" />
+    <meta name="twitter:image" content="https://fbuploadpro.com/og-image.png" />
   </head>
   <body>
     <slot />
