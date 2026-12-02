@@ -1414,10 +1414,24 @@ describe('Admin approvals view', () => {
     expect(await screen.findByText(/Binance/)).toBeInTheDocument();
     // Screenshot is inline in the new admin view (loading, then
     // the preview or a load failure), not a separate
-    // 'View payment screenshot' button.
-    expect(
-      await screen.findByText(/Loading screenshot…|The screenshot could not be loaded/)
-    ).toBeInTheDocument();
+    // 'View payment screenshot' button. The screenshot fetch is
+    // unstubbed, so the loading state is transient: it can resolve
+    // — detaching the node a query just returned — between a
+    // findByText resolving and the expect across the await running,
+    // which is exactly the Sonar flake (expect at 1420 failed on a
+    // detached node, not a findByText timeout). Query and assert
+    // atomically on every poll instead, accepting whichever real
+    // state the area is in: loading, failed, missing, or the
+    // loaded preview.
+    await waitFor(() => {
+      const screenshot =
+        screen.queryByText(/Loading screenshot…/) ??
+        screen.queryByText(/The screenshot could not be loaded/) ??
+        screen.queryByText(/No screenshot/) ??
+        screen.queryByAltText('Payment screenshot') ??
+        screen.queryByText('Open full size');
+      expect(screenshot).toBeInTheDocument();
+    });
     expect(screen.getByRole('button', { name: 'Approve payment' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Reject payment' })).toBeInTheDocument();
   });
