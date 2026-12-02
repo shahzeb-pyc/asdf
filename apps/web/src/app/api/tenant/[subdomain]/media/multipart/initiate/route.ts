@@ -1,12 +1,12 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import { randomUUID } from 'node:crypto';
-import { CreateMultipartUploadCommand, PutObjectCommand } from '@aws-sdk/client-s3';
+import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { readJsonBody, enforceIpRateLimit, bodyTooLargeResponse } from '@/lib/request-body';
 import { MultipartInitiateRequestSchema } from '@fbuploadpro/contracts';
 import {
   authenticateMultipartRequest,
-  getMultipartClient,
+  getMultipartBackend,
   getMultipartPublicUrl,
   sanitizeMultipartFileName,
 } from '../multipart-lib';
@@ -92,9 +92,9 @@ export async function POST(
     }
   }
 
-  const clientOrError = getMultipartClient();
-  if (clientOrError instanceof NextResponse) return clientOrError;
-  const { client, config } = clientOrError;
+  const backendOrError = getMultipartBackend();
+  if (backendOrError instanceof NextResponse) return backendOrError;
+  const { client, transport, config } = backendOrError;
 
   const sanitizedFileName = sanitizeMultipartFileName(body.fileName, body.mimeType);
   const mediaId = randomUUID();
@@ -112,14 +112,8 @@ export async function POST(
       : `users/${session.userId}/thumbnails/${mediaId}.${thumbnailExt}`;
   const expiresInSeconds = 900;
 
-  const created = await client.send(
-    new CreateMultipartUploadCommand({
-      Bucket: config.bucketName,
-      Key: mediaKey,
-      ContentType: body.mimeType,
-    })
-  );
-  if (!created.UploadId) {
+  const uploadId = await transport.createMultipartUpload(mediaKey, body.mimeType);
+  if (!uploadId) {
     return NextResponse.json(
       { error: 'Could not start the multipart upload' },
       { status: 502 }
@@ -139,7 +133,7 @@ export async function POST(
   return NextResponse.json({
     mediaId,
     mediaKey,
-    uploadId: created.UploadId,
+    uploadId,
     publicMediaUrl: getMultipartPublicUrl(config, mediaKey),
     thumbnailKey,
     thumbnailUploadUrl,

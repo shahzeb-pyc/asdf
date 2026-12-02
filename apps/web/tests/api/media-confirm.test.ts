@@ -1,7 +1,8 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { NextRequest } from 'next/server';
 import { signSessionToken } from '@fbuploadpro/contracts';
 import {
+  createDefaultMediaStorageVerifier,
   handleConfirmUpload,
   type MediaStorageVerifier,
 } from '../../src/app/api/tenant/[subdomain]/media/confirm/route';
@@ -327,5 +328,103 @@ describe('Media Upload Confirmation (POST /api/tenant/[subdomain]/media/confirm)
     expect(data.url).toBe(
       `https://media.fbuploadpro.com/users/${userId}/media/${mediaId}/video.mp4`
     );
+  });
+});
+
+describe('createDefaultMediaStorageVerifier (spec 273)', () => {
+  // The default verifier is the production path: it resolves the
+  // active write backend from env and verifies through the
+  // signed-fetch transport — no fake verifier, no SDK. `fetch` is
+  // stubbed, so no live R2/B2 call ever leaves the test.
+  const userId = '11111111-1111-4111-a111-111111111111';
+  const mediaId = '22222222-2222-4222-a222-222222222222';
+  const key = `users/${userId}/media/${mediaId}/Screenshot_2026-11-29_183650.png`;
+  const savedEnv = { ...process.env };
+  const fetchCalls: Array<{ url: string; method: string }> = [];
+
+  function stubFetch(scripted: Array<{ status: number; headers?: Record<string, string> }>) {
+    let index = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        fetchCalls.push({ url, method: init?.method ?? 'GET' });
+        const step = scripted[Math.min(index, scripted.length - 1)];
+        index += 1;
+        return new Response('', {
+          status: step.status,
+          ...(step.headers ? { headers: step.headers } : {}),
+        });
+      })
+    );
+  }
+
+  beforeEach(() => {
+    process.env.R2_ACCOUNT_ID = 'test-account';
+    process.env.R2_ACCESS_KEY_ID = 'test-key';
+    process.env.R2_SECRET_ACCESS_KEY = 'test-secret';
+    process.env.R2_BUCKET_NAME = 'test-bucket';
+    process.env.R2_PUBLIC_URL = 'https://media.fbuploadpro.com';
+    fetchCalls.length = 0;
+  });
+
+  afterEach(() => {
+    process.env = { ...savedEnv };
+    vi.unstubAllGlobals();
+  });
+
+  it('verifies a stored object via a signed HEAD against the R2 endpoint', async () => {
+    stubFetch([
+      { status: 200, headers: { 'content-length': '51570', 'content-type': 'image/png' } },
+    ]);
+
+    const verifier = createDefaultMediaStorageVerifier();
+    const meta = await verifier.headObject(key);
+
+    expect(meta).toEqual({ contentLength: 51570, contentType: 'image/png' });
+    expect(fetchCalls).toHaveLength(1);
+    expect(fetchCalls[0].method).toBe('HEAD');
+    expect(fetchCalls[0].url).toBe(
+      `https://test-account.r2.cloudflarestorage.com/test-bucket/${key}`
+    );
+  });
+
+  it('derives the public URL from the shared public base, exactly as upload-url does', async () => {
+    const verifier = createDefaultMediaStorageVerifier();
+
+    expect(verifier.getPublicUrl(key)).toBe(`https://media.fbuploadpro.com/${key}`);
+    expect(verifier.getPublicUrl(`/${key}`)).toBe(`https://media.fbuploadpro.com/${key}`);
+    expect(fetchCalls).toHaveLength(0);
+  });
+
+  it('returns null when the object is not found (404)', async () => {
+    stubFetch([{ status: 404 }]);
+
+    const verifier = createDefaultMediaStorageVerifier();
+    const meta = await verifier.headObject(key);
+
+    expect(meta).toBeNull();
+    expect(fetchCalls).toHaveLength(1);
+  });
+
+  it('retries a 503 and succeeds on the second attempt', async () => {
+    stubFetch([
+      { status: 503 },
+      { status: 200, headers: { 'content-length': '51570', 'content-type': 'image/png' } },
+    ]);
+
+    const verifier = createDefaultMediaStorageVerifier();
+    const meta = await verifier.headObject(key);
+
+    expect(meta).toEqual({ contentLength: 51570, contentType: 'image/png' });
+    expect(fetchCalls).toHaveLength(2);
+  });
+
+  it('throws after three 503s, so the route answers 500 instead of confirming', async () => {
+    stubFetch([{ status: 503 }, { status: 503 }, { status: 503 }]);
+
+    const verifier = createDefaultMediaStorageVerifier();
+
+    await expect(verifier.headObject(key)).rejects.toThrow();
+    expect(fetchCalls).toHaveLength(3);
   });
 });

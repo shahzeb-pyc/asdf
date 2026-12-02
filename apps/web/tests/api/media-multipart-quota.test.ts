@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach, vi } from 'vitest';
+import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { signSessionToken } from '@fbuploadpro/contracts';
 import { POST as initiatePost } from '../../src/app/api/tenant/[subdomain]/media/multipart/initiate/route';
@@ -14,25 +14,23 @@ import { POST as initiatePost } from '../../src/app/api/tenant/[subdomain]/media
  * checkStorageQuota via a mocked quota-state lookup, and the admin
  * client through a minimal fake (role lookup only) — the route has
  * no provider seam, unlike the single-PUT upload-url route.
+ *
+ * The live multipart call (CreateMultipartUpload) goes through the
+ * signed-fetch transport (spec 273), so `fetch` is stubbed here
+ * instead of the S3 client: the client mock below only builds the
+ * presign client, which never makes a live call.
  */
 
-const fakeS3 = vi.hoisted(() => ({
-  sent: [] as string[],
-}));
+const CREATE_XML =
+  '<?xml version="1.0" encoding="UTF-8"?><InitiateMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><UploadId>mock-upload-id</UploadId></InitiateMultipartUploadResult>';
+
+const fetchCalls: Array<{ url: string; method: string }> = [];
 
 vi.mock('@/lib/storage', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>;
   return {
     ...actual,
-    createR2S3Client: () => ({
-      send: async (command: { constructor: { name: string } }) => {
-        fakeS3.sent.push(command.constructor.name);
-        if (command.constructor.name === 'CreateMultipartUploadCommand') {
-          return { UploadId: 'mock-upload-id' };
-        }
-        return {};
-      },
-    }),
+    createR2S3Client: () => ({ send: vi.fn() }),
   };
 });
 
@@ -85,7 +83,17 @@ describe('Multipart initiate storage quota gate (plan check)', () => {
     process.env.R2_SECRET_ACCESS_KEY = 'test-secret';
     process.env.R2_BUCKET_NAME = 'test-bucket';
     process.env.R2_PUBLIC_URL = 'https://media.fbuploadpro.com';
-    fakeS3.sent = [];
+    fetchCalls.length = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        fetchCalls.push({ url, method: init?.method ?? 'GET' });
+        return new Response(CREATE_XML, {
+          status: 200,
+          headers: { 'content-type': 'application/xml' },
+        });
+      })
+    );
     mockGetAdminClient.mockReset();
     mockGetQuotaState.mockReset();
     mockGetAdminClient.mockReturnValue(fakeAdminClient as never);
@@ -102,6 +110,10 @@ describe('Multipart initiate storage quota gate (plan check)', () => {
       TEST_SECRET
     );
     validSessionCookie = `fbup_session=${token}`;
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   function initiateRequest(purpose: 'library' | 'post-staging'): NextRequest {
@@ -132,7 +144,11 @@ describe('Multipart initiate storage quota gate (plan check)', () => {
     expect(body.mediaKey).toMatch(
       new RegExp(`^users/${userId}/post-staging/[^/]+/clip\\.mp4$`)
     );
-    expect(fakeS3.sent).toContain('CreateMultipartUploadCommand');
+    expect(fetchCalls).toHaveLength(1);
+    expect(fetchCalls[0].method).toBe('POST');
+    expect(fetchCalls[0].url).toBe(
+      `https://test-account.r2.cloudflarestorage.com/test-bucket/${body.mediaKey}?uploads=`
+    );
   });
 
   it('post-staging upload over quota succeeds', async () => {
@@ -155,7 +171,7 @@ describe('Multipart initiate storage quota gate (plan check)', () => {
     const body = await res.json();
     expect(body.error).toBe('STORAGE_QUOTA_EXCEEDED');
     expect(body.message).toBe(NO_QUOTA_MESSAGE);
-    expect(fakeS3.sent).not.toContain('CreateMultipartUploadCommand');
+    expect(fetchCalls).toHaveLength(0);
   });
 
   it('library upload over quota is still refused with 413', async () => {
@@ -166,7 +182,7 @@ describe('Multipart initiate storage quota gate (plan check)', () => {
     expect(res.status).toBe(413);
     const body = await res.json();
     expect(body.error).toBe('STORAGE_QUOTA_EXCEEDED');
-    expect(fakeS3.sent).not.toContain('CreateMultipartUploadCommand');
+    expect(fetchCalls).toHaveLength(0);
   });
 
   it('library upload with ample quota still succeeds', async () => {
@@ -178,6 +194,8 @@ describe('Multipart initiate storage quota gate (plan check)', () => {
     expect(mockGetQuotaState).toHaveBeenCalledWith(fakeAdminClient, userId);
     const body = await res.json();
     expect(body.uploadId).toBe('mock-upload-id');
-    expect(fakeS3.sent).toContain('CreateMultipartUploadCommand');
+    expect(fetchCalls).toHaveLength(1);
+    expect(fetchCalls[0].method).toBe('POST');
+    expect(fetchCalls[0].url).toContain('?uploads=');
   });
 });

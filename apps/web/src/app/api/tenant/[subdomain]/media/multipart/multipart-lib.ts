@@ -6,6 +6,10 @@ import {
   writeBackendBucket,
   type SingleBackendConfig,
 } from '@/lib/storage';
+import {
+  createS3FetchTransport,
+  type S3SignedFetchTransport,
+} from '@/lib/storage-signed-fetch';
 import { resolveTenantSession } from '@/lib/agent-auth';
 import type { S3Client } from '@aws-sdk/client-s3';
 
@@ -15,11 +19,13 @@ import type { S3Client } from '@aws-sdk/client-s3';
  * The multipart API deliberately bypasses the IStorageService
  * interface: that interface only knows single PUTs, and widening
  * it would ripple into the worker and the mock provider. These
- * routes talk to the same bucket through the same S3 client
- * instead (both backends implement the S3 multipart calls), with the same
- * session + tenant + key-ownership checks as the single-PUT
- * upload-url route. The client is built from the ACTIVE WRITE
- * backend (spec 259): B2 when configured, else R2.
+ * routes talk to the same bucket through the signed-fetch transport
+ * for the live calls (spec 273: the SDK's live calls fail from this
+ * worker) and keep the S3 client for presigning only (thumbnail /
+ * part URLs are crypto, no live call), with the same session +
+ * tenant + key-ownership checks as the single-PUT upload-url route.
+ * The transport is built from the ACTIVE WRITE backend (spec 259):
+ * B2 when configured, else R2.
  */
 
 export interface MultipartSession {
@@ -59,9 +65,15 @@ export function assertKeyOwnedBySession(
   return null;
 }
 
-/** Write-backend client + config, or a 503 when no backend is configured (dev mock). */
-export function getMultipartClient(): {
+/**
+ * Write-backend handles for the multipart routes: the S3 client for
+ * presigning only (thumbnail / part URLs — crypto, no live call),
+ * the signed-fetch transport for the live calls, and the bucket
+ * config. A 503 when no backend is configured (dev mock).
+ */
+export function getMultipartBackend(): {
   client: S3Client;
+  transport: S3SignedFetchTransport;
   config: SingleBackendConfig;
 } | NextResponse {
   const backend = getWriteBackendConfig();
@@ -77,7 +89,14 @@ export function getMultipartClient(): {
     backend.kind === 'b2'
       ? createB2S3Client(backend.config)
       : createR2S3Client(backend.config);
-  return { client, config: writeBackendBucket(backend) };
+  const resolved = createS3FetchTransport(backend);
+  if (!resolved) {
+    return NextResponse.json(
+      { error: 'Storage is not configured for multipart uploads' },
+      { status: 503 }
+    );
+  }
+  return { client, transport: resolved.transport, config: writeBackendBucket(backend) };
 }
 
 function trimTrailingSlashes(str: string): string {

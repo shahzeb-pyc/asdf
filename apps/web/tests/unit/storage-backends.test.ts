@@ -13,7 +13,7 @@ import {
   type B2Config,
   type R2Config,
 } from '../../src/lib/storage';
-import { getMultipartClient } from '../../src/app/api/tenant/[subdomain]/media/multipart/multipart-lib';
+import { getMultipartBackend } from '../../src/app/api/tenant/[subdomain]/media/multipart/multipart-lib';
 import { probeHealth } from '../../src/app/api/health/route';
 import type { DatabaseClient } from '@fbuploadpro/contracts';
 
@@ -414,33 +414,35 @@ describe('Write-backend client selection (spec 259)', () => {
     expect(getWriteBackendConfig()).toBeNull();
   });
 
-  it('multipart client uses the write backend (B2 when configured)', async () => {
+  it('multipart backend uses the write backend (B2 when configured)', async () => {
     clearStorageEnv();
     setR2Env();
     setB2Env();
 
-    const result = getMultipartClient();
+    const result = getMultipartBackend();
     expect('client' in result).toBe(true);
+    expect('transport' in result).toBe(true);
     if (!('client' in result)) return;
     expect(result.config.bucketName).toBe('fbuploadpro-media-prod');
     expect(result.config.publicUrl).toBe(PUBLIC_BASE);
     expect(await clientHostname(result.client)).toBe('s3.eu-central-003.backblazeb2.com');
   });
 
-  it('multipart client uses R2 when only R2 is configured', async () => {
+  it('multipart backend uses R2 when only R2 is configured', async () => {
     clearStorageEnv();
     setR2Env();
 
-    const result = getMultipartClient();
+    const result = getMultipartBackend();
     expect('client' in result).toBe(true);
+    expect('transport' in result).toBe(true);
     if (!('client' in result)) return;
     expect(result.config.bucketName).toBe('prod_bucket');
     expect(await clientHostname(result.client)).toBe('prod_acc.r2.cloudflarestorage.com');
   });
 
-  it('multipart client returns 503 when no backend is configured', async () => {
+  it('multipart backend returns 503 when no backend is configured', async () => {
     clearStorageEnv();
-    const result = getMultipartClient();
+    const result = getMultipartBackend();
     expect('client' in result).toBe(false);
     if ('client' in result) return;
     expect(result.status).toBe(503);

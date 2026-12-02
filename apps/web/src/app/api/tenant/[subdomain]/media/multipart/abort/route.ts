@@ -1,11 +1,10 @@
 import { type NextRequest, NextResponse } from 'next/server';
-import { AbortMultipartUploadCommand } from '@aws-sdk/client-s3';
 import { readJsonBody, enforceIpRateLimit, bodyTooLargeResponse } from '@/lib/request-body';
 import { MultipartAbortRequestSchema } from '@fbuploadpro/contracts';
 import {
   authenticateMultipartRequest,
   assertKeyOwnedBySession,
-  getMultipartClient,
+  getMultipartBackend,
 } from '../multipart-lib';
 
 /**
@@ -44,18 +43,12 @@ export async function POST(
   const forbidden = assertKeyOwnedBySession(body.key, session);
   if (forbidden) return forbidden;
 
-  const clientOrError = getMultipartClient();
-  if (clientOrError instanceof NextResponse) return clientOrError;
-  const { client, config } = clientOrError;
+  const backendOrError = getMultipartBackend();
+  if (backendOrError instanceof NextResponse) return backendOrError;
+  const { transport } = backendOrError;
 
   try {
-    await client.send(
-      new AbortMultipartUploadCommand({
-        Bucket: config.bucketName,
-        Key: body.key,
-        UploadId: body.uploadId,
-      })
-    );
+    await transport.abortMultipartUpload(body.key, body.uploadId);
   } catch (err) {
     // Best effort: already gone is fine, and the answer stays ok —
     // but the failure is logged server-side instead of swallowed,
