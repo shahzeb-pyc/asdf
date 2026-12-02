@@ -32,7 +32,10 @@ import {
   storeBillingIdempotency,
 } from '@/lib/billing/route-helpers';
 import { getR2Config, getWriteBackendConfig } from '@/lib/storage';
-import { headObjectWithR2Fallback } from '@/lib/storage-signed-fetch';
+import {
+  headObjectWithR2Fallback,
+  type S3ObjectMetadata,
+} from '@/lib/storage-signed-fetch';
 
 /**
  * POST /api/tenant/[subdomain]/billing/payments
@@ -200,7 +203,7 @@ export async function POST(
       { status: 503 }
     );
   }
-  let head: { contentLength: number; contentType?: string } | null;
+  let head: S3ObjectMetadata | null;
   try {
     head = await headObjectWithR2Fallback(screenshotStorageKey);
   } catch (err) {

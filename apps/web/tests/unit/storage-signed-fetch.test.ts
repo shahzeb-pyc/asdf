@@ -3,7 +3,10 @@ import {
   S3SignedFetchTransport,
   S3FetchError,
   resolveS3FetchBackend,
+  resolveR2FetchBackend,
   createS3FetchTransport,
+  headObjectWithR2Fallback,
+  getObjectWithR2Fallback,
 } from '../../src/lib/storage-signed-fetch';
 
 /**
@@ -399,5 +402,187 @@ describe('resolveS3FetchBackend / createS3FetchTransport', () => {
     expect(resolved?.bucketName).toBe('r2-bucket');
     expect(resolved?.publicUrl).toBe('https://media.fbuploadpro.com');
     expect(resolved?.transport).toBeInstanceOf(S3SignedFetchTransport);
+  });
+});
+
+describe('headObjectWithR2Fallback / getObjectWithR2Fallback (spec 278)', () => {
+  // The billing screenshot checks resolve the active write backend
+  // first (B2 since the flip) and fall back to R2 on 404, because
+  // pre-flip screenshots live in R2 only. Every test drives the
+  // helpers through a fake fetch — no live B2/R2 call ever leaves
+  // the test — and each test fails if the fallback is removed: the
+  // R2-fallback cases would answer null and the B2-hit case would
+  // hit the wrong endpoint.
+  const savedEnv = { ...process.env };
+  const B2_URL = `https://s3.eu-central-003.backblazeb2.com/fbuploadpro-media-prod/${KEY}`;
+  const R2_URL = `https://test-account.r2.cloudflarestorage.com/r2-bucket/${KEY}`;
+
+  function setBothBackends() {
+    process.env.R2_ACCOUNT_ID = 'test-account';
+    process.env.R2_ACCESS_KEY_ID = 'r2-key';
+    process.env.R2_SECRET_ACCESS_KEY = 'r2-secret';
+    process.env.R2_BUCKET_NAME = 'r2-bucket';
+    process.env.R2_PUBLIC_URL = 'https://media.fbuploadpro.com';
+    process.env.B2_APPLICATION_KEY_ID = 'b2-key-id';
+    process.env.B2_APPLICATION_KEY = 'b2-key';
+    process.env.B2_BUCKET_NAME = 'fbuploadpro-media-prod';
+    process.env.B2_REGION = 'eu-central-003';
+  }
+
+  function setR2Only() {
+    process.env.R2_ACCOUNT_ID = 'test-account';
+    process.env.R2_ACCESS_KEY_ID = 'r2-key';
+    process.env.R2_SECRET_ACCESS_KEY = 'r2-secret';
+    process.env.R2_BUCKET_NAME = 'r2-bucket';
+    process.env.R2_PUBLIC_URL = 'https://media.fbuploadpro.com';
+  }
+
+  beforeEach(() => {
+    for (const name of [
+      'R2_ACCOUNT_ID',
+      'R2_ACCESS_KEY_ID',
+      'R2_SECRET_ACCESS_KEY',
+      'R2_BUCKET_NAME',
+      'R2_PUBLIC_URL',
+      'B2_APPLICATION_KEY_ID',
+      'B2_APPLICATION_KEY',
+      'B2_BUCKET_NAME',
+      'B2_REGION',
+    ]) {
+      delete process.env[name];
+    }
+  });
+
+  afterEach(() => {
+    process.env = { ...savedEnv };
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('resolveR2FetchBackend returns the R2 endpoint when configured, null when not', () => {
+    expect(resolveR2FetchBackend()).toBeNull();
+    setR2Only();
+    const resolved = resolveR2FetchBackend();
+    expect(resolved?.endpoint.endpoint).toBe('https://test-account.r2.cloudflarestorage.com');
+    expect(resolved?.bucketName).toBe('r2-bucket');
+  });
+
+  it('headObject hits B2 only when the object is there (post-flip screenshot)', async () => {
+    setBothBackends();
+    const { fetchMock, calls } = makeFetchRecorder([
+      { status: 200, headers: { 'content-length': '1234', 'content-type': 'image/png' } },
+    ]);
+
+    const meta = await headObjectWithR2Fallback(KEY, fetchMock as unknown as typeof fetch);
+
+    expect(meta).toEqual({ contentLength: 1234, contentType: 'image/png' });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].method).toBe('HEAD');
+    expect(calls[0].url).toBe(B2_URL);
+  });
+
+  it('headObject falls back to R2 when B2 answers 404 (pre-flip screenshot)', async () => {
+    setBothBackends();
+    const { fetchMock, calls } = makeFetchRecorder([
+      { status: 404 },
+      { status: 200, headers: { 'content-length': '1234', 'content-type': 'image/png' } },
+    ]);
+
+    const meta = await headObjectWithR2Fallback(KEY, fetchMock as unknown as typeof fetch);
+
+    expect(meta).toEqual({ contentLength: 1234, contentType: 'image/png' });
+    expect(calls).toHaveLength(2);
+    expect(calls[0].url).toBe(B2_URL);
+    expect(calls[1].url).toBe(R2_URL);
+  });
+
+  it('headObject returns null when both backends answer 404', async () => {
+    setBothBackends();
+    const { fetchMock, calls } = makeFetchRecorder([{ status: 404 }, { status: 404 }]);
+
+    const meta = await headObjectWithR2Fallback(KEY, fetchMock as unknown as typeof fetch);
+
+    expect(meta).toBeNull();
+    expect(calls).toHaveLength(2);
+    expect(calls[0].url).toBe(B2_URL);
+    expect(calls[1].url).toBe(R2_URL);
+  });
+
+  it('headObject probes R2 exactly once when R2 is the write backend', async () => {
+    setR2Only();
+    const { fetchMock, calls } = makeFetchRecorder([{ status: 404 }]);
+
+    const meta = await headObjectWithR2Fallback(KEY, fetchMock as unknown as typeof fetch);
+
+    expect(meta).toBeNull();
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe(R2_URL);
+  });
+
+  it('headObject throws without touching R2 when B2 fails non-404', async () => {
+    setBothBackends();
+    const { fetchMock, calls } = makeFetchRecorder([
+      { status: 503 },
+      { status: 503 },
+      { status: 503 },
+    ]);
+
+    await expect(
+      headObjectWithR2Fallback(KEY, fetchMock as unknown as typeof fetch)
+    ).rejects.toThrow();
+    // Three attempts against B2 (the retry loop), none against R2.
+    expect(calls).toHaveLength(3);
+    expect(calls.every((call) => call.url === B2_URL)).toBe(true);
+  });
+
+  it('headObject returns null without any fetch when no backend is configured', async () => {
+    const { fetchMock, calls } = makeFetchRecorder([{ status: 200 }]);
+
+    const meta = await headObjectWithR2Fallback(KEY, fetchMock as unknown as typeof fetch);
+
+    expect(meta).toBeNull();
+    expect(calls).toHaveLength(0);
+  });
+
+  it('getObject returns the B2 bytes when the object is there', async () => {
+    setBothBackends();
+    const { fetchMock, calls } = makeFetchRecorder([
+      { status: 200, headers: { 'content-type': 'image/png' }, body: 'PNGDATA' },
+    ]);
+
+    const object = await getObjectWithR2Fallback(KEY, fetchMock as unknown as typeof fetch);
+
+    expect(object).not.toBeNull();
+    expect(new TextDecoder().decode(object!.body)).toBe('PNGDATA');
+    expect(object!.contentType).toBe('image/png');
+    expect(calls).toHaveLength(1);
+    expect(calls[0].method).toBe('GET');
+    expect(calls[0].url).toBe(B2_URL);
+  });
+
+  it('getObject falls back to R2 when B2 answers 404', async () => {
+    setBothBackends();
+    const { fetchMock, calls } = makeFetchRecorder([
+      { status: 404 },
+      { status: 200, headers: { 'content-type': 'image/png' }, body: 'PNGDATA' },
+    ]);
+
+    const object = await getObjectWithR2Fallback(KEY, fetchMock as unknown as typeof fetch);
+
+    expect(object).not.toBeNull();
+    expect(new TextDecoder().decode(object!.body)).toBe('PNGDATA');
+    expect(calls).toHaveLength(2);
+    expect(calls[0].url).toBe(B2_URL);
+    expect(calls[1].url).toBe(R2_URL);
+  });
+
+  it('getObject returns null when both backends answer 404', async () => {
+    setBothBackends();
+    const { fetchMock, calls } = makeFetchRecorder([{ status: 404 }, { status: 404 }]);
+
+    const object = await getObjectWithR2Fallback(KEY, fetchMock as unknown as typeof fetch);
+
+    expect(object).toBeNull();
+    expect(calls).toHaveLength(2);
   });
 });

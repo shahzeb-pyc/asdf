@@ -80,14 +80,10 @@ export async function GET(
     }
     const extension = key.split('.').pop() ?? '';
     const contentType = CONTENT_TYPES[extension] ?? 'application/octet-stream';
-    let object;
-    try {
-      object = await getObjectWithR2Fallback(key);
-    } catch (getErr) {
-      // Any failure other than a 404 throws (fail loud): the outer
-      // catch logs it and answers 500.
-      throw getErr;
-    }
+    // A 404 in either backend answers null (missing screenshot
+    // below); any other failure throws, and the outer catch logs it
+    // and answers 500.
+    const object = await getObjectWithR2Fallback(key);
     if (!object) {
       return NextResponse.json(
         { error: 'SCREENSHOT_MISSING', message: 'This screenshot file is no longer available.' },
