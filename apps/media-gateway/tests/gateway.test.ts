@@ -139,8 +139,11 @@ describe('Media gateway dual-read (spec 259)', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('B2 500 → 502, no R2 fetch attempted', async () => {
-    fetchMock.mockResolvedValueOnce(new Response('b2 down', { status: 500 }));
+  it('B2 500 x3 → 502 after retries, no R2 fetch attempted', async () => {
+    fetchMock
+      .mockResolvedValueOnce(new Response('b2 down', { status: 500 }))
+      .mockResolvedValueOnce(new Response('b2 down', { status: 500 }))
+      .mockResolvedValueOnce(new Response('b2 down', { status: 500 }));
 
     const response = await worker.fetch(
       new Request('https://media.vinsmokemedia.online/users/u1/media/a.mp4'),
@@ -149,12 +152,17 @@ describe('Media gateway dual-read (spec 259)', () => {
     );
 
     expect(response.status).toBe(502);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchCalls(fetchMock)[0]?.url).toContain('f003.backblazeb2.com');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchCalls(fetchMock).every((call) => call.url.includes('f003.backblazeb2.com'))).toBe(
+      true
+    );
   });
 
-  it('B2 fetch throwing (timeout) → 502, no R2 fetch attempted', async () => {
-    fetchMock.mockRejectedValueOnce(new Error('fetch failed'));
+  it('B2 fetch throwing (timeout) x3 → 502 after retries, no R2 fetch attempted', async () => {
+    fetchMock
+      .mockRejectedValueOnce(new Error('fetch failed'))
+      .mockRejectedValueOnce(new Error('fetch failed'))
+      .mockRejectedValueOnce(new Error('fetch failed'));
 
     const response = await worker.fetch(
       new Request('https://media.vinsmokemedia.online/users/u1/media/a.mp4'),
@@ -163,7 +171,7 @@ describe('Media gateway dual-read (spec 259)', () => {
     );
 
     expect(response.status).toBe(502);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it('B2 404 → R2 500 → 502 (fallback failure fails loud)', async () => {
@@ -288,5 +296,119 @@ describe('Media gateway dual-read (spec 259)', () => {
 
     expect(response.status).toBe(404);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('Media gateway B2 retry (spec 271)', () => {
+  const fetchMock = vi.fn();
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  const mediaUrl = 'https://media.vinsmokemedia.online/users/u1/media/a.mp4';
+  const b2Url = 'https://f003.backblazeb2.com/file/fbuploadpro-media-prod/users/u1/media/a.mp4';
+
+  it('429 then 200 → 200 b2 (retry happened)', async () => {
+    fetchMock
+      .mockResolvedValueOnce(new Response('slow down', { status: 429 }))
+      .mockResolvedValueOnce(new Response('video-bytes', { status: 200 }));
+
+    const response = await worker.fetch(new Request(mediaUrl), gatewayEnv(), ctx);
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('video-bytes');
+    expect(response.headers.get('x-fbup-origin')).toBe('b2');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchCalls(fetchMock).map((call) => call.url)).toEqual([b2Url, b2Url]);
+  });
+
+  it('429 x3 → 502 (retries exhausted, fail loud, no R2 fetch)', async () => {
+    fetchMock
+      .mockResolvedValueOnce(new Response('slow down', { status: 429 }))
+      .mockResolvedValueOnce(new Response('slow down', { status: 429 }))
+      .mockResolvedValueOnce(new Response('slow down', { status: 429 }));
+
+    const response = await worker.fetch(new Request(mediaUrl), gatewayEnv(), ctx);
+
+    expect(response.status).toBe(502);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchCalls(fetchMock).map((call) => call.url)).toEqual([b2Url, b2Url, b2Url]);
+  });
+
+  it('503 then 200 → 200 b2', async () => {
+    fetchMock
+      .mockResolvedValueOnce(new Response('unavailable', { status: 503 }))
+      .mockResolvedValueOnce(new Response('video-bytes', { status: 200 }));
+
+    const response = await worker.fetch(new Request(mediaUrl), gatewayEnv(), ctx);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('x-fbup-origin')).toBe('b2');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('fetch throw then 200 → 200 b2', async () => {
+    fetchMock
+      .mockRejectedValueOnce(new Error('fetch failed'))
+      .mockResolvedValueOnce(new Response('video-bytes', { status: 200 }));
+
+    const response = await worker.fetch(new Request(mediaUrl), gatewayEnv(), ctx);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('x-fbup-origin')).toBe('b2');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('404 → R2 fallback, B2 fetched once (no retry on 404)', async () => {
+    fetchMock
+      .mockResolvedValueOnce(new Response('not found', { status: 404 }))
+      .mockResolvedValueOnce(new Response('r2-bytes', { status: 200 }));
+
+    const response = await worker.fetch(new Request(mediaUrl), gatewayEnv(), ctx);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('x-fbup-origin')).toBe('r2');
+    expect(fetchCalls(fetchMock).map((call) => call.url)).toEqual([
+      b2Url,
+      'https://pub-media123.r2.dev/users/u1/media/a.mp4',
+    ]);
+  });
+
+  it('403 → 502 with no retry and no R2 fetch', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('forbidden', { status: 403 }));
+
+    const response = await worker.fetch(new Request(mediaUrl), gatewayEnv(), ctx);
+
+    expect(response.status).toBe(502);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchCalls(fetchMock)[0]?.url).toBe(b2Url);
+  });
+
+  it('Retry-After header honored: waits the told seconds before retrying', async () => {
+    vi.useFakeTimers();
+    fetchMock
+      .mockResolvedValueOnce(
+        new Response('slow down', { status: 429, headers: { 'retry-after': '2' } })
+      )
+      .mockResolvedValueOnce(new Response('video-bytes', { status: 200 }));
+
+    const responsePromise = worker.fetch(new Request(mediaUrl), gatewayEnv(), ctx);
+
+    // The 2s Retry-After has not elapsed yet: no retry has happened.
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    const response = await responsePromise;
+    expect(response.status).toBe(200);
+    expect(response.headers.get('x-fbup-origin')).toBe('b2');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });

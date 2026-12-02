@@ -15,6 +15,9 @@
  *   hostname: media → media bucket, adu → ADU buffer bucket).
  * - B2 2xx → streamed through, origin headers passed through.
  * - B2 404/410 → R2 fallback origin (`<R2_*_DEV_URL>/<key>`).
+ * - Transient B2 failures (429, 5xx, fetch throw) are retried up to
+ *   2 times with bounded backoff (Retry-After honored) before the
+ *   502 below — B2 rate-limits the gateway with 429s (spec 271).
  * - Any other B2 failure (5xx, timeout) → 502, NEVER the fallback: a
  *   5xx might mean the object exists but B2 is down, and falling back
  *   could serve a stale R2 copy after a newer B2 write.
@@ -71,6 +74,41 @@ const PASSTHROUGH_RESPONSE_HEADERS = [
 
 /** B2 statuses that mean "not on B2" and may fall back to R2. */
 const FALLBACK_STATUSES = [404, 410];
+
+/** B2 attempts per request: the first try plus up to 2 retries (spec 271). */
+const B2_MAX_ATTEMPTS = 3;
+/** Base delay between B2 retries (ms); doubles per retry. */
+const B2_RETRY_BASE_DELAY_MS = 100;
+/** Upper bound on any single retry wait (ms), including a honored Retry-After. */
+const B2_RETRY_MAX_DELAY_MS = 2000;
+
+/** A B2 failure worth retrying: rate-limited (429) or any server error (5xx). */
+function isTransientB2Status(status: number): boolean {
+  return status === 429 || status >= 500;
+}
+
+/** Wait for `ms` milliseconds. */
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Delay before the next B2 retry: the Retry-After header (seconds) when
+ * B2 sends one, else exponential backoff from the base delay. A
+ * non-numeric Retry-After (e.g. an HTTP date) falls back to backoff.
+ * Always bounded by B2_RETRY_MAX_DELAY_MS so a long Retry-After can
+ * never stall the worker past its edge budget.
+ */
+function retryDelayMs(response: Response | null, retryIndex: number): number {
+  const retryAfter = response?.headers.get('retry-after');
+  if (retryAfter !== null && retryAfter !== undefined) {
+    const seconds = Number.parseInt(retryAfter, 10);
+    if (Number.isFinite(seconds) && seconds >= 0) {
+      return Math.min(seconds * 1000, B2_RETRY_MAX_DELAY_MS);
+    }
+  }
+  return Math.min(B2_RETRY_BASE_DELAY_MS * 2 ** retryIndex, B2_RETRY_MAX_DELAY_MS);
+}
 
 function trimTrailingSlashes(value: string): string {
   let end = value.length;
@@ -146,11 +184,47 @@ async function handleFetch(request: Request, env: Env): Promise<Response> {
   }
 
   const b2Url = `https://${env.B2_FRIENDLY_HOST}/file/${route.bucket}${keyPath}`;
-  let b2Response: Response;
-  try {
-    b2Response = await fetch(b2Url, originInit);
-  } catch (err) {
-    console.error(`[media-gateway] B2 origin fetch failed for bucket ${route.bucket}`, err);
+  // Transient B2 failures (429, 5xx, fetch throw) are retried with
+  // bounded backoff — B2 rate-limits the gateway with 429s and a
+  // single attempt would turn each one into a 502 (spec 271). A
+  // transient failure NEVER falls back to R2: the object may exist
+  // only on B2, and the fallback would 404 instead of retry-then-200.
+  let b2Response: Response | null = null;
+  let b2FetchError: unknown = null;
+  for (let attempt = 0; attempt < B2_MAX_ATTEMPTS; attempt++) {
+    try {
+      b2Response = await fetch(b2Url, originInit);
+      b2FetchError = null;
+    } catch (err) {
+      b2Response = null;
+      b2FetchError = err;
+    }
+    // 2xx, 404/410, or any other non-transient status: settle now.
+    if (b2Response !== null && !isTransientB2Status(b2Response.status)) {
+      break;
+    }
+    if (attempt === B2_MAX_ATTEMPTS - 1) {
+      break;
+    }
+    if (b2Response !== null) {
+      console.error(
+        `[media-gateway] B2 origin returned ${b2Response.status} for bucket ${route.bucket} (attempt ${attempt + 1}/${B2_MAX_ATTEMPTS}); retrying`
+      );
+    } else {
+      console.error(
+        `[media-gateway] B2 origin fetch failed for bucket ${route.bucket} (attempt ${attempt + 1}/${B2_MAX_ATTEMPTS}); retrying`,
+        b2FetchError
+      );
+    }
+    await sleep(retryDelayMs(b2Response, attempt));
+  }
+
+  if (b2Response === null) {
+    // Every attempt threw: fail loud, never fall back.
+    console.error(
+      `[media-gateway] B2 origin fetch failed for bucket ${route.bucket} after ${B2_MAX_ATTEMPTS} attempts`,
+      b2FetchError
+    );
     return textResponse('Bad gateway', 502);
   }
 
@@ -162,7 +236,7 @@ async function handleFetch(request: Request, env: Env): Promise<Response> {
     // mean the object exists but B2 is down; serving the R2 copy
     // would mask that and could serve stale bytes after a newer B2 write.
     console.error(
-      `[media-gateway] B2 origin returned ${b2Response.status} for bucket ${route.bucket}`
+      `[media-gateway] B2 origin returned ${b2Response.status} for bucket ${route.bucket} after ${B2_MAX_ATTEMPTS} attempts`
     );
     return textResponse('Bad gateway', 502);
   }
