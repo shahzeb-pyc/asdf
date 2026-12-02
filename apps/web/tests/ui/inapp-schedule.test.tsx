@@ -661,6 +661,60 @@ describe('Facebook Pages UI Suite (Spec 032)', () => {
       expect(screen.getByText(/Session expired/)).toBeTruthy();
     });
 
+    it('Step 1 caps the account list height so a long list scrolls inside the dialog instead of stretching it full-height (Spec 277)', () => {
+      // The reported bug: with 18+ accounts the dialog grew to the full
+      // viewport height because the list had no cap. The cap is the
+      // same one the pages step already uses (max-h-85 + overflow-y-auto).
+      const accounts: FacebookAccountItem[] = Array.from(
+        { length: 20 },
+        (_, i) => ({
+          ...sampleActiveAccount,
+          id: `acc-${i + 1}`,
+          fbAccountId: `fb_user_${i + 1}`,
+          displayName: `Account ${i + 1}`,
+        })
+      );
+
+      renderBehavioural(
+        <AddPageModal
+          subdomain="acme"
+          open={true}
+          onOpenChange={vi.fn()}
+          accounts={accounts}
+        />
+      );
+
+      const list = screen.getByTestId('select-account-list');
+      expect(list.classList.contains('max-h-85')).toBe(true);
+      expect(list.classList.contains('overflow-y-auto')).toBe(true);
+      // Every account is still rendered — reachable by scrolling,
+      // not removed to fit.
+      for (let i = 1; i <= 20; i += 1) {
+        expect(screen.getByTestId(`select-account-acc-${i}`)).toBeTruthy();
+      }
+    });
+
+    it('Step 1 keeps the expired accounts list outside the capped account list (Spec 277)', () => {
+      const accounts = [sampleActiveAccount, sampleExpiredAccount];
+
+      renderBehavioural(
+        <AddPageModal
+          subdomain="acme"
+          open={true}
+          onOpenChange={vi.fn()}
+          accounts={accounts}
+        />
+      );
+
+      const list = screen.getByTestId('select-account-list');
+      expect(list.classList.contains('max-h-85')).toBe(true);
+      // The expired row stays visible without scrolling the active
+      // list — it lives in its own list below the capped one.
+      const expiredRow = screen.getByTestId('expired-account-acc-expired');
+      expect(expiredRow).toBeTruthy();
+      expect(list.contains(expiredRow)).toBe(false);
+    });
+
     it('Step 1 shows "No active Facebook accounts connected" notice only when no accounts exist at all (Spec 102)', () => {
       renderBehavioural(
         <AddPageModal
