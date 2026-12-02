@@ -14,11 +14,11 @@ Follow Conventional Commits:
 - `docs(scope): updates to specs, plans, or documentation`
 
 ## 3. Commits on the Feature Branch
-- Work happens on a dedicated feature branch in its own isolated worktree (one worktree per agent, strict file ownership). Commits on that branch — including hourly `wip:` checkpoints — need no per-commit approval; the approval gates are the mockup confirmation, the preview approval, and the merge tap.
+- Work happens on a dedicated feature branch in its own isolated worktree (one worktree per agent, strict file ownership). Commits on that branch — including hourly `wip:` checkpoints — need no per-commit approval; the approval gates are the mockup confirmation, the preview approval (when previews are active), and the merge tap.
 - **Local checks before PR (package-scoped)**: the affected packages' checks (build, lint, typecheck, test) run locally until green before the PR opens. The full-repo build/test suite is NOT run locally; it runs in remote CI upon PR creation.
 
 ## 4. Pull Request Requirements & Creation Gate
-- **PR creation**: the PR opens after preview approval and local green — no separate ask is needed once the preview is approved. (Backend-only work has no preview; its PR opens after local green.)
+- **PR creation**: the PR opens after local green (and preview approval, when previews are active) — no separate ask is needed once those are satisfied. (Backend-only work has no preview; its PR opens after local green.)
 - **Atomic Diffs**: Net pull request diffs must remain strictly under 150–200 lines of code.
 - **Traceability**: Reference the active specification ID from `specs/` and associated GitHub Issue (`Closes #X`).
 - **Local checks before PR (package-scoped)**: the affected packages' checks run locally until green before the PR opens. The full local build/test suite (`pnpm turbo run build lint typecheck test`, `cargo check`) is NOT run locally; full validation runs in GitHub Actions CI upon opening the Pull Request.
