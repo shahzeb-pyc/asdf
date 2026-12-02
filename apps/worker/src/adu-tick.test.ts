@@ -274,15 +274,16 @@ describe('runAduTick', () => {
     );
   });
 
-  it('spec 225: intake mints a job from config rows carrying only the 5 projected columns', async () => {
+  it('spec 225: intake mints a job from config rows carrying only the 6 projected columns', async () => {
     // The intake config load projects exactly the columns the loop
-    // reads (id, destination_id, timezone, posts_per_day,
-    // posting_times). The mocked rows carry ONLY those 5 columns, so
-    // a dropped needed column fails this test: the loop would skip
-    // the config (bad/missing timezone, no posting_times match) or
-    // throw, and no job would be minted.
+    // reads (id, workspace_id, destination_id, timezone,
+    // posts_per_day, posting_times). The mocked rows carry ONLY
+    // those 6 columns, so a dropped needed column fails this test:
+    // the loop would skip the config (bad/missing timezone, no
+    // posting_times match) or throw, and no job would be minted.
     const slimConfig = {
       id: 'c1',
+      workspace_id: 'ws-1',
       destination_id: 'dest-1',
       timezone: 'UTC',
       posts_per_day: 1,
@@ -318,9 +319,13 @@ describe('runAduTick', () => {
         return { error: null };
       }
       // Spec 174 3A: the intake gate reads the destination row; the
-      // fake answers it as the active ADU copy.
+      // fake answers it as the active ADU copy. Spec 276: the row
+      // also carries the platform the entitlement gate passes on.
       if (table === 'destinations' && ops.some((o) => o.kind === 'maybeSingle')) {
-        return { data: { id: 'dest-1', section: 'adu', status: 'active' }, error: null };
+        return {
+          data: { id: 'dest-1', platform: 'facebook', section: 'adu', status: 'active' },
+          error: null,
+        };
       }
       return { data: [], error: null };
     });
@@ -331,7 +336,7 @@ describe('runAduTick', () => {
       now: NOW,
     });
     expect(result.intakeJobsCreated).toBe(1);
-    // The intake load must project exactly the 5 columns the loop
+    // The intake load must project exactly the 6 columns the loop
     // reads — never `*`, never a wider list.
     const intakeCall = db.calls.find(
       (c) =>
@@ -339,7 +344,7 @@ describe('runAduTick', () => {
         c.ops.some((o) => o.kind === 'eq' && o.args[0] === 'status' && o.args[1] === 'active'),
     );
     expect(intakeCall?.ops.find((o) => o.kind === 'select')?.args[0]).toBe(
-      'id, destination_id, timezone, posts_per_day, posting_times',
+      'id, workspace_id, destination_id, timezone, posts_per_day, posting_times',
     );
   });
 
@@ -3119,5 +3124,115 @@ describe('runAduTick', () => {
     await expect(
       runAduTick({ db: db as never, registry: registryWith(null), masterKey: MASTER_KEY, now: NOW }),
     ).rejects.toThrow(/ADU intake destination load failed/);
+  });
+
+  // --- Spec 276: ADU mint entitlement gate -------------------------
+  // Intake mints jobs only for workspaces the publish gate would let
+  // publish for: the same can_publish_for RPC, same arguments
+  // (workspace, platform, external key, section 'adu'). A workspace
+  // with no active period mints nothing and claims no reel; an
+  // entitled workspace mints exactly as before.
+
+  /** One due config with a downloaded reel, through intake only. */
+  async function spec276IntakeTick(opts: {
+    rpcResult: boolean;
+    rpcCapture: Array<Record<string, unknown>>;
+  }) {
+    const config = configRow('c1', ['09:00']);
+    const db = makeDb((table, ops) => {
+      if (table === 'adu_configs') {
+        return ops.some((o) => o.kind === 'eq' && o.args[0] === 'status' && o.args[1] === 'active')
+          ? { data: [config], error: null }
+          : { data: [], error: null };
+      }
+      if (table === 'destinations' && ops.some((o) => o.kind === 'maybeSingle')) {
+        return {
+          data: {
+            id: 'dest-1',
+            platform: 'facebook',
+            external_destination_id: 'ext-dest-1',
+            section: 'adu',
+            status: 'active',
+          },
+          error: null,
+        };
+      }
+      if (
+        table === 'adu_reels' &&
+        ops.some((o) => o.kind === 'eq' && o.args[1] === 'download_failed')
+      ) {
+        return { count: 0, data: [], error: null };
+      }
+      if (table === 'adu_reels' && ops.some((o) => o.kind === 'update')) {
+        return { data: [{ id: 'reel-1' }], error: null };
+      }
+      if (table === 'adu_reels' && ops.some((o) => o.kind === 'maybeSingle')) {
+        return {
+          data: { id: 'reel-1', media_url: 'https://example.invalid/r.mp4' },
+          error: null,
+        };
+      }
+      if (table === 'adu_posting_jobs' && ops.some((o) => o.kind === 'insert')) {
+        return { error: null };
+      }
+      if (table === 'adu_posting_jobs' && ops.some((o) => o.kind === 'delete')) {
+        return { error: null };
+      }
+      return { data: [], error: null };
+    });
+    db.rpc = async (fn, args) => {
+      opts.rpcCapture.push({ fn, ...args });
+      return { data: opts.rpcResult, error: null };
+    };
+    const result = await runAduTick({
+      db: db as never,
+      registry: registryWith(null),
+      masterKey: MASTER_KEY,
+      now: NOW,
+    });
+    return { result, db };
+  }
+
+  it('spec 276: intake mints nothing for a workspace with no active period', async () => {
+    const rpcCapture: Array<Record<string, unknown>> = [];
+    const { result, db } = await spec276IntakeTick({ rpcResult: false, rpcCapture });
+    expect(result.intakeJobsCreated).toBe(0);
+    expect(result.intakeCompleted).toBe(0);
+    // No job minted: no insert into adu_posting_jobs at all.
+    expect(
+      db.calls.some((c) => c.table === 'adu_posting_jobs' && c.ops.some((o) => o.kind === 'insert')),
+    ).toBe(false);
+    // No reel claimed either: the gate runs before the claim.
+    expect(flippedTo(db, 'adu_reels', 'processing')).toBeUndefined();
+    // The config stays active — the skip is per-tick, not a flip —
+    // so renewal resumes it.
+    expect(flippedTo(db, 'adu_configs', 'completed', 'c1')).toBeUndefined();
+    // The gate is the publish gate, with its exact arguments.
+    expect(rpcCapture).toEqual([
+      {
+        fn: 'can_publish_for',
+        p_workspace_id: 'ws-1',
+        p_platform: 'facebook',
+        p_destination_key: 'ext-dest-1',
+        p_at: NOW.toISOString(),
+        p_section: 'adu',
+      },
+    ]);
+  });
+
+  it('spec 276: intake still mints when the workspace is entitled', async () => {
+    const rpcCapture: Array<Record<string, unknown>> = [];
+    const { result } = await spec276IntakeTick({ rpcResult: true, rpcCapture });
+    expect(result.intakeJobsCreated).toBe(1);
+    expect(rpcCapture).toEqual([
+      {
+        fn: 'can_publish_for',
+        p_workspace_id: 'ws-1',
+        p_platform: 'facebook',
+        p_destination_key: 'ext-dest-1',
+        p_at: NOW.toISOString(),
+        p_section: 'adu',
+      },
+    ]);
   });
 });

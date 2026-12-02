@@ -54,6 +54,9 @@ export interface AduTickResult {
 
 interface AduConfigRow {
   id: string;
+  // Spec 276: the intake entitlement gate reads the owning workspace
+  // from the config — the same workspace the publish gate uses.
+  workspace_id: string;
   destination_id: string;
   timezone: string;
   posts_per_day: number;
@@ -796,7 +799,7 @@ export async function runAduTick(options: {
     for (;;) {
       let configQuery = supabase
         .from('adu_configs')
-        .select('id, destination_id, timezone, posts_per_day, posting_times')
+        .select('id, workspace_id, destination_id, timezone, posts_per_day, posting_times')
         .eq('status', 'active')
         .eq('sync_status', 'synced')
         .order('id', { ascending: true })
@@ -860,9 +863,12 @@ export async function runAduTick(options: {
     // could never publish. A missing, wrong-section, or non-active
     // row skips the config (loud log, no job minted); the config
     // stays active so a reconnect resumes it.
+    // Spec 276: the gate also needs the destination's platform and
+    // key (external_destination_id ?? id) — the same arguments the
+    // publish gate passes to can_publish_for.
     const { data: intakeDest, error: intakeDestError } = await supabase
       .from('destinations')
-      .select('status, section')
+      .select('id, platform, external_destination_id, status, section')
       .eq('id', config.destination_id)
       .maybeSingle();
     if (intakeDestError) {
@@ -870,10 +876,49 @@ export async function runAduTick(options: {
         `ADU intake destination load failed: ${intakeDestError.code ?? 'unknown'} ${intakeDestError.message}`,
       );
     }
-    const intakeDestRow = intakeDest as { status?: string; section?: string } | null;
+    const intakeDestRow = intakeDest as {
+      id?: string;
+      platform?: string;
+      external_destination_id?: string | null;
+      status?: string;
+      section?: string;
+    } | null;
     if (!intakeDestRow || intakeDestRow.section !== 'adu' || intakeDestRow.status !== 'active') {
       console.error(
         `[adu-tick] config=${config.id} skipped: destination ${config.destination_id} is ${intakeDestRow ? `${intakeDestRow.section ?? 'unknown'}/${intakeDestRow.status}` : 'missing'}; not minting jobs`,
+      );
+      continue;
+    }
+    // Spec 276 — intake entitlement gate: the publish step already
+    // refuses unentitled workspaces, but intake used to mint jobs
+    // for them anyway, and those jobs sat pending_publish until a
+    // renewal published them. Mint nothing for a workspace the
+    // publish gate would refuse: same helper, same can_publish_for
+    // RPC, same arguments (workspace, platform, external key,
+    // section 'adu'). A missing workspace id (impossible in
+    // production — adu_configs.workspace_id is NOT NULL) skips
+    // with a loud log instead of calling the RPC with no workspace.
+    // The config stays active, so a renewal resumes minting.
+    const intakeWorkspaceId = config.workspace_id;
+    if (typeof intakeWorkspaceId !== 'string' || intakeWorkspaceId.length === 0) {
+      console.error(
+        `[adu-tick] config=${config.id} skipped: workspace_id is missing; not minting jobs`,
+      );
+      continue;
+    }
+    const intakeDestinationKey =
+      intakeDestRow.external_destination_id ?? intakeDestRow.id ?? config.destination_id;
+    const intakeEntitled = await workspaceCanPublishForDestination(
+      supabase,
+      intakeWorkspaceId,
+      intakeDestRow.platform ?? '',
+      intakeDestinationKey,
+      now,
+      'adu',
+    );
+    if (!intakeEntitled) {
+      console.error(
+        `[adu-tick] config=${config.id} skipped: workspace ${intakeWorkspaceId} is not entitled to publish to destination ${intakeDestinationKey}; not minting jobs`,
       );
       continue;
     }
