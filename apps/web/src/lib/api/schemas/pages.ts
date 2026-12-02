@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { FacebookPageStatusSchema } from '@fbuploadpro/contracts';
+
 /**
  * Pages resources.
  *
@@ -9,14 +11,15 @@ import { z } from 'zod';
  * plus fixtures in `tests/api/facebook-pages.test.ts`.
  */
 
-export const FacebookPageStatusSchema = z.enum([
-  'active',
-  'paused',
-  'fb_rate_limited',
-  'page_checkpoint',
-  'invalid_token',
-  'disconnected',
-]);
+/**
+ * The client page-status enum IS the contracts enum, re-exported
+ * (spec 280): the two drifted apart when spec 155 added the six
+ * detail statuses to contracts only, and the stale client copy then
+ * rejected whole list responses for workspaces with error pages.
+ * Deriving it here keeps them identical by construction; the parity
+ * test in `pages.test.ts` pins that.
+ */
+export { FacebookPageStatusSchema };
 export type FacebookPageStatus = z.infer<typeof FacebookPageStatusSchema>;
 
 /**

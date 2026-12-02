@@ -478,13 +478,19 @@ export function InAppScheduleShell({ subdomain }: Readonly<InAppScheduleShellPro
   // is the authoritative window, not a substitute for the count.
   const situationalSubtitle = React.useMemo(() => {
     if (total === 0 && !isFiltered) {
+      // Spec 280: a failed list read must not show the empty-account
+      // subtitle ("Connect your first Facebook Page…") under the
+      // error state — render nothing until the list loads.
+      if (pagesQuery.isError) {
+        return '';
+      }
       return computeSituationalSubtitle(0, 0, 0, false);
     }
     if (isFiltered) {
       return `${total} matching ${total === 1 ? 'page' : 'pages'}`;
     }
     return computeSituationalSubtitle(total, total, attentionTotal, false);
-  }, [total, attentionTotal, isFiltered]);
+  }, [total, attentionTotal, isFiltered, pagesQuery.isError]);
 
   const handleSelectPage = (page: FacebookPageItem) => {
     router.push(`/tenant/${subdomain}/inapp-schedule/${page.id}`);
