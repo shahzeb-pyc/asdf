@@ -1,5 +1,4 @@
 import { type NextRequest, NextResponse } from 'next/server';
-import { HeadObjectCommand } from '@aws-sdk/client-s3';
 import {
   type DatabaseMediaItemRow,
   ConfirmUploadRequestSchema,
@@ -15,14 +14,8 @@ import {
   getStorageQuotaState,
   type StorageQuotaState,
 } from '@/lib/billing/storage-quota';
-import {
-  createB2S3Client,
-  createR2S3Client,
-  getStorageService,
-  getWriteBackendConfig,
-  S3StorageProvider,
-  writeBackendBucket,
-} from '../../../../../../lib/storage';
+import { encodeStorageKey, getStorageService } from '../../../../../../lib/storage';
+import { createS3FetchTransport } from '@/lib/storage-signed-fetch';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 /** Media row as the handlers consume it (spec 137 §3.7): the contracts
@@ -38,11 +31,13 @@ type MediaItemRow = Omit<DatabaseMediaItemRow, 'workspace_id'> & {
  *
  * The shared storage service (`IStorageService`) has no head-object
  * operation, so confirmation verifies existence through this narrow
- * interface instead: the production implementation below issues a raw
- * HeadObject call against the ACTIVE WRITE backend (spec 259: B2 when
- * configured, else R2) using the client/config helpers from
- * `lib/storage`, and tests inject a fake. Only the metadata the confirm
- * step is allowed to trust is exposed.
+ * interface instead: the production implementation below issues a
+ * signed-fetch HEAD against the ACTIVE WRITE backend (spec 259: B2
+ * when configured, else R2) — the AWS SDK's live HeadObject fails
+ * from this worker (spec 273), so the transport is plain `fetch`
+ * with SigV4 signing, and tests inject a fake verifier or stub
+ * `fetch`. Only the metadata the confirm step is allowed to trust
+ * is exposed.
  */
 export interface StorageObjectMetadata {
   contentLength: number;
@@ -56,56 +51,19 @@ export interface MediaStorageVerifier {
   getPublicUrl(key: string): string;
 }
 
-function isStorageNotFoundError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') {
-    return false;
-  }
-  const candidate = err as {
-    name?: string;
-    Code?: string;
-    $metadata?: { httpStatusCode?: number };
-  };
-  return (
-    candidate.$metadata?.httpStatusCode === 404 ||
-    candidate.name === 'NotFound' ||
-    candidate.name === 'NoSuchKey' ||
-    candidate.Code === '404' ||
-    candidate.Code === 'NoSuchKey'
-  );
-}
-
 export function createDefaultMediaStorageVerifier(): MediaStorageVerifier {
-  const backend = getWriteBackendConfig();
-  if (backend) {
-    // The client is built here from the imported factory (not inside
-    // storage.ts) so tests can fake the client at the factory seam.
-    const client =
-      backend.kind === 'b2'
-        ? createB2S3Client(backend.config)
-        : createR2S3Client(backend.config);
-    const { bucketName, publicUrl } = writeBackendBucket(backend);
-    const provider = new S3StorageProvider({ bucketName, publicUrl }, client);
+  const resolved = createS3FetchTransport();
+  if (resolved) {
+    const { transport, publicUrl } = resolved;
+    // Public URL construction matches the storage providers exactly:
+    // shared public base + per-segment-encoded key.
+    const trimmedBase = publicUrl.replace(/\/+$/, '');
     return {
-      async headObject(key: string) {
-        try {
-          const result = await client.send(
-            new HeadObjectCommand({ Bucket: bucketName, Key: key })
-          );
-          if (typeof result.ContentLength !== 'number') {
-            return null;
-          }
-          return {
-            contentLength: result.ContentLength,
-            contentType: result.ContentType,
-          };
-        } catch (err) {
-          if (isStorageNotFoundError(err)) {
-            return null;
-          }
-          throw err;
-        }
+      headObject(key: string) {
+        return transport.headObject(key);
       },
-      getPublicUrl: (key: string) => provider.getPublicUrl(key),
+      getPublicUrl: (key: string) =>
+        `${trimmedBase}/${encodeStorageKey(key.replace(/^\/+/, ''))}`,
     };
   }
 

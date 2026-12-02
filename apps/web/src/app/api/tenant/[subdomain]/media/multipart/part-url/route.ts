@@ -6,7 +6,7 @@ import { MultipartPartUrlRequestSchema } from '@fbuploadpro/contracts';
 import {
   authenticateMultipartRequest,
   assertKeyOwnedBySession,
-  getMultipartClient,
+  getMultipartBackend,
   isNoSuchUploadError,
   noSuchUploadResponse,
 } from '../multipart-lib';
@@ -47,9 +47,9 @@ export async function POST(
   const forbidden = assertKeyOwnedBySession(body.key, session);
   if (forbidden) return forbidden;
 
-  const clientOrError = getMultipartClient();
-  if (clientOrError instanceof NextResponse) return clientOrError;
-  const { client, config } = clientOrError;
+  const backendOrError = getMultipartBackend();
+  if (backendOrError instanceof NextResponse) return backendOrError;
+  const { client, config } = backendOrError;
 
   try {
     const uploadUrl = await getSignedUrl(

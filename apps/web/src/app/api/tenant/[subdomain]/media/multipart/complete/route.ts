@@ -1,16 +1,11 @@
 import { type NextRequest, NextResponse } from 'next/server';
-import {
-  AbortMultipartUploadCommand,
-  CompleteMultipartUploadCommand,
-  ListPartsCommand,
-} from '@aws-sdk/client-s3';
 import { readJsonBody, enforceIpRateLimit, bodyTooLargeResponse } from '@/lib/request-body';
 import { logServerError } from '@/lib/server-analytics';
 import { MultipartCompleteRequestSchema } from '@fbuploadpro/contracts';
 import {
   authenticateMultipartRequest,
   assertKeyOwnedBySession,
-  getMultipartClient,
+  getMultipartBackend,
   isNoSuchUploadError,
   MULTIPART_MAX_FILE_SIZE_BYTES,
   noSuchUploadResponse,
@@ -53,22 +48,12 @@ export async function POST(
   const forbidden = assertKeyOwnedBySession(body.key, session);
   if (forbidden) return forbidden;
 
-  const clientOrError = getMultipartClient();
-  if (clientOrError instanceof NextResponse) return clientOrError;
-  const { client, config } = clientOrError;
+  const backendOrError = getMultipartBackend();
+  if (backendOrError instanceof NextResponse) return backendOrError;
+  const { transport } = backendOrError;
 
   try {
-    const listed = await client.send(
-      new ListPartsCommand({
-        Bucket: config.bucketName,
-        Key: body.key,
-        UploadId: body.uploadId,
-        MaxParts: 1000,
-      })
-    );
-    const parts = (listed.Parts ?? []).filter(
-      (part) => part.PartNumber !== undefined && part.ETag !== undefined
-    );
+    const parts = await transport.listParts(body.key, body.uploadId);
     if (parts.length !== body.expectedPartCount) {
       return NextResponse.json(
         {
@@ -81,16 +66,10 @@ export async function POST(
     // bytes from ListParts (never the client-declared size). A client
     // that declared a smaller size than it uploaded is rejected here
     // and the upload is aborted, so no over-cap object is assembled.
-    const totalBytes = parts.reduce((sum, part) => sum + (part.Size ?? 0), 0);
+    const totalBytes = parts.reduce((sum, part) => sum + (part.size ?? 0), 0);
     if (totalBytes > MULTIPART_MAX_FILE_SIZE_BYTES) {
       try {
-        await client.send(
-          new AbortMultipartUploadCommand({
-            Bucket: config.bucketName,
-            Key: body.key,
-            UploadId: body.uploadId,
-          })
-        );
+        await transport.abortMultipartUpload(body.key, body.uploadId);
       } catch (abortError) {
         // Best-effort cleanup only: the rejection below is the loud
         // signal, and nothing is assembled either way. An orphaned
@@ -105,18 +84,7 @@ export async function POST(
         { status: 400 }
       );
     }
-    await client.send(
-      new CompleteMultipartUploadCommand({
-        Bucket: config.bucketName,
-        Key: body.key,
-        UploadId: body.uploadId,
-        MultipartUpload: {
-          Parts: parts
-            .map((part) => ({ ETag: part.ETag as string, PartNumber: part.PartNumber as number }))
-            .sort((a, b) => a.PartNumber - b.PartNumber),
-        },
-      })
-    );
+    await transport.completeMultipartUpload(body.key, body.uploadId, parts);
     return NextResponse.json({ key: body.key });
   } catch (error) {
     if (isNoSuchUploadError(error)) return noSuchUploadResponse();

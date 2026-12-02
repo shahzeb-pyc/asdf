@@ -1,3 +1,4 @@
+import { Sha256 } from '@aws-crypto/sha256-js';
 import { SignatureV4 } from '@smithy/signature-v4';
 import { HttpRequest } from '@smithy/protocol-http';
 import {
@@ -160,13 +161,17 @@ function extractXmlBlocks(xml: string, tag: string): string[] {
   return blocks;
 }
 
+/**
+ * Escape element TEXT for the complete-multipart body. Only `&`, `<`
+ * and `>` need escaping in text nodes — ETags are quoted (`"aaa111"`)
+ * and quotes stay literal there, exactly as the SDK's serializer
+ * sends them, so B2 receives the same wire format as before.
+ */
 function escapeXml(value: string): string {
   return value
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&apos;');
+    .replaceAll('>', '&gt;');
 }
 
 /** Parse a ListParts response body into its parts. */
@@ -250,6 +255,10 @@ export class S3SignedFetchTransport {
       },
       region: endpoint.region,
       service: 's3',
+      // The signer takes the hash constructor as a required option
+      // with no default; the pure-JS Sha256 is the same one the SDK
+      // uses in this runtime.
+      sha256: Sha256,
     });
   }
 
