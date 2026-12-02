@@ -14,7 +14,7 @@ import {
   getStorageQuotaState,
   type StorageQuotaState,
 } from '@/lib/billing/storage-quota';
-import { encodeStorageKey, getStorageService } from '../../../../../../lib/storage';
+import { encodeStorageKey, getStorageService, trimTrailingSlashes } from '../../../../../../lib/storage';
 import { createS3FetchTransport } from '@/lib/storage-signed-fetch';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
@@ -55,15 +55,14 @@ export function createDefaultMediaStorageVerifier(): MediaStorageVerifier {
   const resolved = createS3FetchTransport();
   if (resolved) {
     const { transport, publicUrl } = resolved;
-    // Public URL construction matches the storage providers exactly:
-    // shared public base + per-segment-encoded key.
-    const trimmedBase = publicUrl.replace(/\/+$/, '');
+    // Public URL construction matches the storage providers exactly
+    // (same helper, same per-segment key encoding).
     return {
       headObject(key: string) {
         return transport.headObject(key);
       },
       getPublicUrl: (key: string) =>
-        `${trimmedBase}/${encodeStorageKey(key.replace(/^\/+/, ''))}`,
+        `${trimTrailingSlashes(publicUrl)}/${encodeStorageKey(key.replace(/^\/+/, ''))}`,
     };
   }
 

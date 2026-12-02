@@ -160,7 +160,7 @@ export function createB2S3Client(config: B2Config): S3Client {
   });
 }
 
-function trimTrailingSlashes(str: string): string {
+export function trimTrailingSlashes(str: string): string {
   let end = str.length;
   while (end > 0 && str.codePointAt(end - 1) === 47) {
     end--;
