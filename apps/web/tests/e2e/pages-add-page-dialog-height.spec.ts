@@ -170,7 +170,6 @@ for (const viewport of [
       ).toBeVisible({ timeout: 15_000 });
 
       const result = await measure(page);
-      // eslint-disable-next-line no-console
       console.log(`HEIGHT ${viewport.name}: ${JSON.stringify(result, null, 2)}`);
 
       expect(result.modal.found).toBe(true);
