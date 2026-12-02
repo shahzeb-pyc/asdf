@@ -98,6 +98,25 @@ vi.mock('@/components/billing/entitlement-provider', async (importOriginal) => {
   };
 });
 
+// Spec 280: the pages read fails here so the shell renders its error
+// state. Every other query is seeded in the error test, so only the
+// list fails; the seeded tests above never call api.get (their data
+// is pre-seeded with staleTime Infinity), so this mock leaves them
+// untouched.
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = (await importOriginal()) as Record<string, unknown>;
+  const api = actual.api as Record<string, unknown>;
+  return {
+    ...actual,
+    api: {
+      ...api,
+      get: async () => {
+        throw new Error('list read failed');
+      },
+    },
+  };
+});
+
 describe('paginated subtitles report full-set counts', () => {
   it('computeAccountsSubtitleFromCounts formats full-set counts exactly like the array helper', () => {
     expect(
@@ -156,6 +175,30 @@ describe('paginated subtitles report full-set counts', () => {
     const subtitle = screen.getByTestId('inapp-schedule-page-subtitle');
     expect(subtitle.textContent).toContain('65 connected pages');
     expect(subtitle.textContent).toContain('3 require reconnecting');
+  });
+
+  it('error state never shows the empty-account subtitle (spec 280)', async () => {
+    const queryClient = seedClient();
+    const tenant = queryKeys.tenant('acme');
+    // Accounts + BYOC are seeded so only the pages read fails.
+    queryClient.setQueryData(tenant.accounts.listAll, {
+      accounts: [makeAccount(1)],
+      total: 1,
+    });
+    seedByoc(queryClient);
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <InAppScheduleShell subdomain="acme" />
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByTestId('inapp-schedule-load-error')).toBeTruthy();
+    const subtitle = screen.getByTestId('inapp-schedule-page-subtitle');
+    expect(subtitle.textContent).not.toContain(
+      'Connect your first Facebook Page'
+    );
+    expect(subtitle.textContent).toBe('');
   });
 
   it('Accounts subtitle reports workspace totals, never the page slice', () => {

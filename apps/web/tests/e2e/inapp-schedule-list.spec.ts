@@ -180,6 +180,37 @@ test.describe('in-app schedule list + add page (spec 131 PR-131-2)', () => {
     await expect(firstCard).toContainText('Gamma Expired');
   });
 
+  test('spec-155 error pages render instead of failing the list (spec 280)', async ({ page }) => {
+    // Pre-fix the client schema rejected this whole response: the
+    // list errored with "Couldn't load your pages" whenever a
+    // visible page carried one of the six spec-155 statuses.
+    const ERROR_PAGES = [
+      fixturePage({ id: 'b1111111-1111-4111-8111-111111111111', pageName: 'Check Dev Page', fbPageId: '100000000000021', status: 'check_developer_app', createdAt: '2026-10-01T00:00:00.000Z' }),
+      fixturePage({ id: 'b2222222-2222-4222-8222-222222222222', pageName: 'Missing Access Page', fbPageId: '100000000000022', status: 'missing_page_access', createdAt: '2026-10-02T00:00:00.000Z' }),
+    ];
+    await installPagesFixtures(page, ERROR_PAGES);
+
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(`/tenant/${SUB}/inapp-schedule`);
+
+      await expect(page.getByTestId('inapp-schedule-grid')).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByTestId('inapp-schedule-load-error')).toHaveCount(0);
+      const grid = page.getByTestId('inapp-schedule-grid');
+      await expect(grid).toContainText('Check Dev Page');
+      await expect(grid).toContainText('Check developer app');
+      await expect(grid).toContainText('Missing Access Page');
+      await expect(grid).toContainText('Missing page access');
+      await expect(page.getByTestId('inapp-schedule-page-subtitle')).toContainText(
+        '2 connected pages'
+      );
+      await expect(page.getByTestId('inapp-schedule-page-subtitle')).toContainText(
+        '2 require reconnecting'
+      );
+      await expectNoDocumentOverflow(page);
+    }
+  });
+
   test('empty state renders with its one primary action and the always-visible toolbar', async ({ page }) => {
     await installPagesFixtures(page, []);
     await page.goto(`/tenant/${SUB}/inapp-schedule`);
