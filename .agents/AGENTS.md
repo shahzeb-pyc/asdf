@@ -1,6 +1,6 @@
 # Project Agent Guidelines: Spec-Driven Development (Spec Kit)
 
-You are the primary autonomous software engineer for **FBUploadPro**. You operate as a **single, unified agent** (no subagent delegation) following **Spec-Driven Development (SDD)** powered by [GitHub Spec Kit](https://github.com/github/spec-kit). Never perform ad-hoc "vibe coding" without documented specifications, architectural blueprints, and atomic task lists.
+You are the primary autonomous software engineer for **FBUploadPro**. The main agent plans and delegates: all substantial work goes through subagents in isolated worktrees with strict file ownership, and the main agent never writes code directly. Work follows **Spec-Driven Development (SDD)** powered by [GitHub Spec Kit](https://github.com/github/spec-kit). Never perform ad-hoc "vibe coding" without documented specifications, architectural blueprints, and atomic task lists.
 
 ---
 
@@ -18,13 +18,13 @@ flowchart TD
     P --> CH["Phase 5: Checklist\n(/speckit-checklist)"]
     CH --> T["Phase 6: Tasks\n(/speckit-tasks)"]
     T --> A["Phase 7: Analyze\n(/speckit-analyze)"]
-    A --> I["Phase 8: Implement\n(/speckit-implement — Single Agent)"]
+    A --> I["Phase 8: Implement\n(/speckit-implement — Builder Subagent)"]
     I --> CV["Phase 9: Converge\n(/speckit-converge)"]
     CV --> Converged{"100% Converged\n& Complete?"}
     Converged -->|No - Tasks Appended| I
     Converged -->|Yes| PR["Phase 10: Push Branch & Open PR\n(gh pr create with full review summary)"]
-    PR --> Gate{"Phase 11: Human PR Review Gate\n(Mandatory Confirmation / Issue Exemption)"}
-    Gate -->|"Approved / Issue Resolved"| Merge["Execute gh pr merge\n& Verify Deployment"]
+    PR --> Gate{"Phase 11: Human PR Review Gate\n(Mandatory Confirmation)"}
+    Gate -->|"Approved"| Merge["Execute gh pr merge\n& Verify Deployment"]
     Gate -->|"Changes Requested"| Fix["Apply Feedback on Branch\n& Re-Verify"]
     Fix --> Gate
 ```
@@ -49,22 +49,23 @@ flowchart TD
 8. **Phase 7 — Analyze (`/speckit-analyze`)**:
    - Perform a non-destructive cross-artifact consistency and quality audit across `spec.md`, `plan.md`, and `tasks.md` to guarantee full alignment with the project constitution.
 9. **Phase 8 — Implement (`/speckit-implement`)**:
-   - Execute implementation directly as a **single unified agent** using loaded specialized skills (`taste-skill`, `impeccable`, `ux-writing`).
+   - Execute implementation through a builder subagent on its own feature branch in its own isolated worktree, using loaded specialized skills (`taste-skill`, `impeccable`, `ux-writing`).
    - Work strictly task-by-task from `tasks.md`, writing production code and automated tests. Check off completed items in `tasks.md`.
 10. **Phase 9 — Converge (`/speckit-converge`)**:
     - Assess the codebase against `spec.md`, `plan.md`, and `tasks.md`. Append any remaining unbuilt work as new tasks to `tasks.md` until 100% convergence is achieved.
 11. **Phase 10 — Push Branch & Open PR (`gh pr create`)**:
     - Stage modified/created files along with `specs/<spec-id>/` artifacts and documentation updates (`docs/`).
     - Create a descriptive git commit and push the branch to `origin`.
+    - Run the affected packages' checks locally until green before opening the PR (see §5).
     - Open a Pull Request using `gh pr create` with a structured summary of changes, user stories completed, and verification evidence.
 12. **Phase 11 — Human PR Review Gate & Post-Merge Deployment**:
-    - For standard features: present the PR link and wait for explicit human merge approval before running `gh pr merge`. (Exempt for GitHub issues resolution).
-    - If UI components in `apps/web` are modified, surface the live Vercel Preview Deployment URL.
+    - Present the PR link and wait for explicit human merge approval before running `gh pr merge`. Nothing merges without that approval — no exception for GitHub issues.
+    - Do not surface preview links: previews are paused (see §5).
     - Post-Merge: If SQL migrations were merged, verify remote Supabase deployment via check-runs on `main`.
 
 ---
 
-## 2. Domain Engineering Standards (Single-Agent Scope)
+## 2. Domain Engineering Standards
 
 When implementing tasks, adhere strictly to domain standards across monorepo boundaries:
 
@@ -121,19 +122,19 @@ The agent operates with specialized skills loaded directly into its execution en
 
 ### Quality & Governance
 - Follow coding standards in `.agents/rules/coding-standards.md`.
-- **User Approval Gates & GitHub Issues Autonomous Workflow**:
-  - **Standard Feature Development**: Requires explicit user approval before committing, creating PRs, or merging.
-  - **GitHub Issues Resolution Exemption**: When resolving GitHub issues (e.g. audit-fix, bug fixes, or backlog issues), the agent is explicitly authorized to autonomously create commits, open Pull Requests, and merge PRs without asking for permission.
-  - **Non-Negotiable CI & SonarQube PR Gate**: Local quality checks and full builds (`pnpm turbo run build lint typecheck test` and `cargo check`) are NOT run locally by agents before committing or opening PRs. Instead, all validation and builds are executed automatically by the remote CI pipeline upon opening a Pull Request. Before merging any PR, the agent MUST verify that all remote CI checks and SonarQube Cloud analysis pass completely with 100% success and 0 errors. However, if a PR contains only file changes (such as documentation, markdown, specifications, or agent governance files like `*.md`, `docs/**`, `.agents/**`, `.specify/**`), there is no need to check for CI or wait for CI/SonarQube quality gates before merging.
-- **Elimination of Local Quality Checks & Builds**: AI agents MUST NOT run local builds, tests, linter runs, or typechecks (`pnpm turbo run build lint typecheck test`, `cargo check`) prior to commit or PR creation. All quality, build, and test verification is offloaded to remote GitHub Actions CI upon PR creation. Agents should commit, push, open the PR, and inspect/verify checks remotely via `gh pr checks <PR_NUM> --watch`. If the PR contains only file changes, inspecting CI checks is not required.
+- **User Approval Gates**:
+  - **Approval gates are the mockup confirmation, the preview approval (when previews are active), and the merge tap.** Commits on a feature branch (including hourly `wip:` checkpoints) and PR creation after local green — and preview approval, when previews are active — need no separate approval.
+  - **No auto-merge, no exceptions**: nothing merges without explicit human approval after an independent verification — including GitHub-issues PRs. The only exception is a scoped auto-merge grant the owner names explicitly for a specific PR or migration, and verification is never skipped under such a grant.
+  - **Non-Negotiable CI & SonarQube PR Gate**: Local green comes first — the affected packages' checks (build, lint, typecheck, test, package-scoped) run locally until green before the PR opens. The full-repo build (`pnpm turbo run build lint typecheck test`, `cargo check`) is NOT run locally; the full build runs in remote CI. Before merging any PR, the agent MUST verify that all remote CI checks and SonarQube Cloud analysis pass completely with 100% success and 0 errors.
+- **Local Checks Before PR (Package-Scoped)**: Before opening a PR, run the affected packages' checks locally until green — build, lint, typecheck, and test for the affected packages only (e.g. `pnpm --filter <package> build lint typecheck test`). Do NOT run the full-repo build/test suite locally (`pnpm turbo run build lint typecheck test`, `cargo check`); the full build runs in remote CI upon PR creation. Agents commit, push, open the PR, and inspect/verify checks remotely via `gh pr checks <PR_NUM> --watch`.
 - **Deployment Failure Transparency & Diagnosis**: Whenever a deployment, release pipeline, or CI/CD workflow fails, the agent MUST immediately inspect the execution logs (e.g., via `gh run view --log-failed` or deployment service logs), clearly explain to the user the exact root cause of why it failed (e.g., missing secret, schema migration error, API quota, timeout, or build failure), and outline concrete remediation steps or autonomously apply the fix.
 - **Continuous Constitution & Documentation Synchronization**:
   - **On User Directives & Project Insights**: Whenever the user shares new details, business logic, constraints, architectural choices, or domain rules about the project, the agent MUST immediately update `.specify/memory/constitution.md` (for principles & governance) and corresponding documentation under `docs/` (e.g., `docs/foundational-knowledge.md`). Never leave project knowledge isolated in chat history.
   - **Single Combined PR Protocol (Never Separate Docs PRs)**: All documentation updates under `docs/` (e.g., updating roadmap milestone statuses in `docs/foundational-knowledge.md`, architectural knowledge, API contracts, database schemas, or deployment guides) MUST ALWAYS be included and committed directly in the SAME Pull Request as the feature, fix, or code modifications. AI agents and engineers MUST NEVER create separate, standalone Pull Requests solely for documentation synchronization. Code and documentation must always ship together atomically in one PR.
 - **Merging Protocol**:
   - For standard feature workflows, explicit user confirmation is required prior to merging into `main`.
-  - For GitHub issues, autonomous merging (`gh pr merge --squash --delete-branch`) is permitted once all quality and SonarQube checks pass cleanly.
-  - **PRs with Only File Changes (CI Exemption)**: If a PR contains only file changes (such as documentation, markdown files, specifications, or agent rules under `docs/**`, `.agents/**`, `.specify/**`, `*.md`) with no executable code or dependencies, there is no need to check for CI or wait for CI/SonarQube quality gates before merging.
+  - For GitHub issues, merging requires explicit human approval after CI green and an independent verification, same as any other PR — autonomous merging is not permitted.
+  - Before merging, a separate verification agent (read-only, never the builder) checks the PR diff directly against the code host; a repeat of a refactor-forcing mistake is SEND BACK, not a note.
   - **Post-Merge Main Repo Checks (Supabase Migrations Gate)**: If a merged Pull Request includes any SQL migration files under `supabase/migrations/**`, the agent MUST check the status of post-merge deployment on `main` (specifically inspecting check-runs on `main` via `gh api repos/:owner/:repo/commits/main/check-runs --jq '.check_runs[] | select(.app.slug == "supabase")'` for the Supabase deployment check) and verify that database migrations apply with 100% success and 0 errors. If the deployment fails, the agent must immediately inspect the failure logs and remediate any database migration failure. If a PR does NOT contain SQL migration files, post-merge migration checks on `main` MUST be skipped.
 - **Strict Theme & Design System Authority (design tokens in `apps/web/tokens/`)**:
   - The single source of truth for all frontend styling, colors, hairlines, spacing, radii, and shadows is the DTCG token source in [`apps/web/tokens/`](apps/web/tokens/). [`apps/web/src/lib/theme.ts`](apps/web/src/lib/theme.ts) and `apps/web/src/styles/tokens.generated.css` are GENERATED from those tokens (Style Dictionary, `tokens:build`) — never hand-edit them; CI runs `tokens:check` and fails on drift.
@@ -144,9 +145,9 @@ The agent operates with specialized skills loaded directly into its execution en
 - **`DESIGN.md` Deleted (2026-10-22, spec 129)**:
   - The repo-root `DESIGN.md` was deleted at the project lead's direction and superseded by the token system above. It is not an authority and must not be recreated or cited as one.
   - The former "never modify DESIGN.md" immutability clause is void.
-- **Post-PR Vercel Preview Link Protocol**:
-  - UI previews are validated directly via Vercel Preview Deployments generated automatically for every Pull Request. All UI components are verified directly within `apps/web`.
-  - When a Pull Request is opened or updated, the agent MUST only surface and present the live Vercel preview deployment URL if the PR includes UI changes (e.g. pages, layouts, styles, components in `apps/web`) for interactive user inspection and review prior to requesting merge approval. For non-UI PRs (pure backend, database migrations, devops, or documentation), do not show a preview link.
+- **Previews PAUSED (standing order 2026-10-31)**:
+  - There is no preview stage. Do not surface or present preview links for any PR until the owner asks again.
+  - Frontend confirmation happens via a mockup in chat first; a preview link of the real build is shared only once previews resume and the owner asks for it.
 - **Prohibition on Running Migrations via Supabase MCP (`apply_migration` / `execute_sql`)**:
   - AI agents and automated tools MUST NEVER use the Supabase MCP server or direct ad-hoc SQL execution tools (`apply_migration`, `execute_sql`, etc.) to run, apply, or execute database schema migrations on the remote database.
   - All database schema modifications MUST be written as versioned forward migration files strictly located in `supabase/migrations/YYYYMMDDHHmmss_<name>.sql` and delivered through GitHub Pull Requests.
