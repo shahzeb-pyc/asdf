@@ -147,7 +147,7 @@ function backoffDelayMs(response: Response | null, attempt: number): number {
 /** Extract the text of the first `<Tag>...</Tag>` in an S3 XML body. */
 function extractXmlTag(xml: string, tag: string): string | null {
   const match = new RegExp(`<${tag}>([^<]*)</${tag}>`).exec(xml);
-  return match ? match[1] ?? null : null;
+  return match ? match[1] : null;
 }
 
 /** Extract the inner XML of every `<Tag>...</Tag>` block, in order. */
@@ -156,7 +156,7 @@ function extractXmlBlocks(xml: string, tag: string): string[] {
   const pattern = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'g');
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(xml)) !== null) {
-    blocks.push(match[1] ?? '');
+    blocks.push(match[1]);
   }
   return blocks;
 }

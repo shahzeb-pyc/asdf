@@ -26,9 +26,9 @@ function stubFetch(scripted: Array<{ status: number; body?: string }>) {
       fetchCalls.push({ url, method: init?.method ?? 'GET' });
       const step = scripted[Math.min(index, scripted.length - 1)];
       index += 1;
-      const body = step?.status === 204 ? null : (step?.body ?? '');
+      const body = step.status === 204 ? null : (step.body ?? '');
       return new Response(body, {
-        status: step?.status ?? 200,
+        status: step.status,
         headers: { 'content-type': 'application/xml' },
       });
     })

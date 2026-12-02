@@ -47,7 +47,7 @@ function makeFetchRecorder(scripted: Array<{ status: number; headers?: Record<st
     index += 1;
     const headers = new Headers();
     headers.set('content-type', 'application/xml');
-    for (const [name, value] of Object.entries(step?.headers ?? {})) {
+    for (const [name, value] of Object.entries(step.headers ?? {})) {
       headers.set(name, value);
     }
     calls.push({
@@ -59,8 +59,8 @@ function makeFetchRecorder(scripted: Array<{ status: number; headers?: Record<st
     // 204/304 are null-body statuses: the Response constructor
     // rejects a body with them, so pass null explicitly.
     const body =
-      step?.status === 204 || step?.status === 304 ? null : (step?.body ?? '');
-    return new Response(body, { status: step?.status ?? 200, headers });
+      step.status === 204 || step.status === 304 ? null : (step.body ?? '');
+    return new Response(body, { status: step.status, headers });
   });
   return { fetchMock, calls };
 }

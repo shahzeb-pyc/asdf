@@ -351,8 +351,8 @@ describe('createDefaultMediaStorageVerifier (spec 273)', () => {
         const step = scripted[Math.min(index, scripted.length - 1)];
         index += 1;
         return new Response('', {
-          status: step?.status ?? 200,
-          headers: step?.headers,
+          status: step.status,
+          ...(step.headers ? { headers: step.headers } : {}),
         });
       })
     );
