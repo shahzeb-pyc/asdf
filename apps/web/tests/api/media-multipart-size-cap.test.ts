@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach, vi } from 'vitest';
+import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { signSessionToken } from '@fbuploadpro/contracts';
 import { POST as initiatePost } from '../../src/app/api/tenant/[subdomain]/media/multipart/initiate/route';
@@ -7,33 +7,36 @@ import { POST as completePost } from '../../src/app/api/tenant/[subdomain]/media
 /**
  * Server-side 500 MB cap for multipart uploads.
  *
- * The S3 client is faked at the storage-module seam (createR2S3Client),
- * so no R2 call ever leaves the test: initiate mints an upload id,
- * complete lists whatever parts the test configures. The thumbnail
- * presign is faked at the presigner seam.
+ * The live multipart calls go through the signed-fetch transport
+ * (spec 273), so `fetch` is stubbed here instead of the S3 client:
+ * initiate mints an upload id, complete lists whatever parts the
+ * test configures. The thumbnail presign is faked at the presigner
+ * seam, and the client mock only builds the presign client.
  */
 
-const fakeS3 = vi.hoisted(() => ({
-  sent: [] as string[],
-  parts: [] as Array<{ PartNumber: number; ETag: string; Size?: number }>,
-}));
+const listedParts: Array<{ PartNumber: number; ETag: string; Size?: number }> = [];
+
+const fetchCalls: Array<{ url: string; method: string; body: unknown }> = [];
+
+function listPartsXml(): string {
+  const inner = listedParts
+    .map(
+      (p) =>
+        `<Part><PartNumber>${p.PartNumber}</PartNumber><ETag>${p.ETag}</ETag><Size>${p.Size ?? 0}</Size></Part>`
+    )
+    .join('');
+  return `<?xml version="1.0" encoding="UTF-8"?><ListPartsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IsTruncated>false</IsTruncated>${inner}</ListPartsResult>`;
+}
+
+function called(method: string, marker: string): boolean {
+  return fetchCalls.some((c) => c.method === method && c.url.includes(marker));
+}
 
 vi.mock('@/lib/storage', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>;
   return {
     ...actual,
-    createR2S3Client: () => ({
-      send: async (command: { constructor: { name: string } }) => {
-        fakeS3.sent.push(command.constructor.name);
-        if (command.constructor.name === 'CreateMultipartUploadCommand') {
-          return { UploadId: 'mock-upload-id' };
-        }
-        if (command.constructor.name === 'ListPartsCommand') {
-          return { Parts: fakeS3.parts };
-        }
-        return {};
-      },
-    }),
+    createR2S3Client: () => ({ send: vi.fn() }),
   };
 });
 
@@ -55,8 +58,37 @@ describe('Multipart 500 MB server-side cap', () => {
     process.env.R2_SECRET_ACCESS_KEY = 'test-secret';
     process.env.R2_BUCKET_NAME = 'test-bucket';
     process.env.R2_PUBLIC_URL = 'https://media.fbuploadpro.com';
-    fakeS3.sent = [];
-    fakeS3.parts = [];
+    listedParts.length = 0;
+    fetchCalls.length = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        fetchCalls.push({ url, method: init?.method ?? 'GET', body: init?.body });
+        const method = init?.method ?? 'GET';
+        if (method === 'POST' && url.includes('uploads=')) {
+          return new Response(
+            '<?xml version="1.0" encoding="UTF-8"?><InitiateMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><UploadId>mock-upload-id</UploadId></InitiateMultipartUploadResult>',
+            { status: 200, headers: { 'content-type': 'application/xml' } }
+          );
+        }
+        if (method === 'GET' && url.includes('uploadId=')) {
+          return new Response(listPartsXml(), {
+            status: 200,
+            headers: { 'content-type': 'application/xml' },
+          });
+        }
+        if (method === 'POST' && url.includes('uploadId=')) {
+          return new Response(
+            '<?xml version="1.0" encoding="UTF-8"?><CompleteMultipartUploadResult><ETag>"final"</ETag></CompleteMultipartUploadResult>',
+            { status: 200, headers: { 'content-type': 'application/xml' } }
+          );
+        }
+        if (method === 'DELETE' && url.includes('uploadId=')) {
+          return new Response(null, { status: 204 });
+        }
+        return new Response('', { status: 500 });
+      })
+    );
 
     const token = await signSessionToken(
       {
@@ -70,6 +102,10 @@ describe('Multipart 500 MB server-side cap', () => {
       TEST_SECRET
     );
     validSessionCookie = `fbup_session=${token}`;
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   function initiateRequest(body: Record<string, unknown>): NextRequest {
@@ -103,7 +139,7 @@ describe('Multipart 500 MB server-side cap', () => {
     expect(res.status).toBe(400);
     const body = await res.json();
     expect(body.error).toBe('INVALID_REQUEST');
-    expect(fakeS3.sent).not.toContain('CreateMultipartUploadCommand');
+    expect(called('POST', 'uploads=')).toBe(false);
   });
 
   it('accepts a declared fileSize of exactly 500 MB at initiate', async () => {
@@ -119,7 +155,7 @@ describe('Multipart 500 MB server-side cap', () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.uploadId).toBe('mock-upload-id');
-    expect(fakeS3.sent).toContain('CreateMultipartUploadCommand');
+    expect(called('POST', 'uploads=')).toBe(true);
   });
 
   it('mints post-staging keys for purpose post-staging and library keys by default', async () => {
@@ -157,10 +193,10 @@ describe('Multipart 500 MB server-side cap', () => {
   });
 
   it('rejects actual uploaded bytes over 500 MB at complete and aborts instead of assembling', async () => {
-    fakeS3.parts = [
+    listedParts.push(
       { PartNumber: 1, ETag: 'etag-1', Size: MAX_BYTES },
-      { PartNumber: 2, ETag: 'etag-2', Size: 1 },
-    ];
+      { PartNumber: 2, ETag: 'etag-2', Size: 1 }
+    );
     const res = await completePost(
       completeRequest({
         key: `users/${userId}/media/some-id/big.mp4`,
@@ -173,12 +209,12 @@ describe('Multipart 500 MB server-side cap', () => {
     expect(res.status).toBe(400);
     const body = await res.json();
     expect(body.error).toBe('Multipart upload exceeds the 500 MB limit');
-    expect(fakeS3.sent).toContain('AbortMultipartUploadCommand');
-    expect(fakeS3.sent).not.toContain('CompleteMultipartUploadCommand');
+    expect(called('DELETE', 'uploadId=')).toBe(true);
+    expect(called('POST', 'uploadId=')).toBe(false);
   });
 
   it('assembles actual uploaded bytes of exactly 500 MB at complete', async () => {
-    fakeS3.parts = [{ PartNumber: 1, ETag: 'etag-1', Size: MAX_BYTES }];
+    listedParts.push({ PartNumber: 1, ETag: 'etag-1', Size: MAX_BYTES });
     const res = await completePost(
       completeRequest({
         key: `users/${userId}/media/some-id/big.mp4`,
@@ -191,15 +227,15 @@ describe('Multipart 500 MB server-side cap', () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.key).toBe(`users/${userId}/media/some-id/big.mp4`);
-    expect(fakeS3.sent).toContain('CompleteMultipartUploadCommand');
-    expect(fakeS3.sent).not.toContain('AbortMultipartUploadCommand');
+    expect(called('POST', 'uploadId=')).toBe(true);
+    expect(called('DELETE', 'uploadId=')).toBe(false);
   });
 
   it('rejects a declared size under the cap when the actual bytes exceed it (declared size is not trusted)', async () => {
-    fakeS3.parts = [
+    listedParts.push(
       { PartNumber: 1, ETag: 'etag-1', Size: 300 * 1024 * 1024 },
-      { PartNumber: 2, ETag: 'etag-2', Size: 300 * 1024 * 1024 },
-    ];
+      { PartNumber: 2, ETag: 'etag-2', Size: 300 * 1024 * 1024 }
+    );
     const res = await completePost(
       completeRequest({
         key: `users/${userId}/media/some-id/sneaky.mp4`,
@@ -210,7 +246,7 @@ describe('Multipart 500 MB server-side cap', () => {
     );
 
     expect(res.status).toBe(400);
-    expect(fakeS3.sent).toContain('AbortMultipartUploadCommand');
-    expect(fakeS3.sent).not.toContain('CompleteMultipartUploadCommand');
+    expect(called('DELETE', 'uploadId=')).toBe(true);
+    expect(called('POST', 'uploadId=')).toBe(false);
   });
 });
