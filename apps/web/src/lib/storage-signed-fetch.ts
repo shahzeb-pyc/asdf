@@ -4,6 +4,7 @@ import { HttpRequest } from '@smithy/protocol-http';
 import {
   encodeStorageKey,
   getB2Endpoint,
+  getR2Config,
   getWriteBackendConfig,
   writeBackendBucket,
   type WriteBackendConfig,
@@ -94,6 +95,12 @@ export interface S3MultipartPart {
 /** Object metadata as HeadObject reports it. */
 export interface S3ObjectMetadata {
   contentLength: number;
+  contentType?: string | undefined;
+}
+
+/** Object bytes as GetObject reports them. */
+export interface S3ObjectBytes {
+  body: Uint8Array;
   contentType?: string | undefined;
 }
 
@@ -369,6 +376,28 @@ export class S3SignedFetchTransport {
   }
 
   /**
+   * GetObject via fetch. Returns null when the object does not exist
+   * (404); any other failure throws after retries. The body is read
+   * fully into memory — the callers of this method serve objects
+   * capped at 10 MB at upload (billing screenshots), so this never
+   * buffers a large object.
+   */
+  async getObject(key: string): Promise<S3ObjectBytes | null> {
+    const response = await this.sendSigned('GET', key);
+    if (response.status === 404) {
+      return null;
+    }
+    if (!response.ok) {
+      throw await toS3FetchError(response, 'GetObject');
+    }
+    const buffer = await response.arrayBuffer();
+    return {
+      body: new Uint8Array(buffer),
+      contentType: response.headers.get('content-type') ?? undefined,
+    };
+  }
+
+  /**
    * CreateMultipartUpload via fetch. Returns the upload id, or null
    * when a 200 arrived without one (the caller turns that into its
    * own loud failure, as the SDK path did).
@@ -460,4 +489,69 @@ export function createS3FetchTransport(
     bucketName: resolved.bucketName,
     publicUrl: resolved.publicUrl,
   };
+}
+
+/**
+ * Resolve the R2 backend as a signed-fetch endpoint, or null when R2
+ * is not configured. The write backend is B2 since the spec 259 flip;
+ * pre-flip objects live in R2 only, so read paths that must still
+ * find them probe R2 as the fallback.
+ */
+export function resolveR2FetchBackend(): ResolvedS3FetchBackend | null {
+  const r2Config = getR2Config();
+  if (!r2Config) {
+    return null;
+  }
+  return resolveS3FetchBackend({ kind: 'r2', config: r2Config });
+}
+
+/**
+ * Probe one key against the active write backend first, falling back
+ * to R2 on a 404 when the write backend is B2 (spec 278). Returns
+ * null when the object exists in neither backend, or when no backend
+ * is configured at all. Any failure other than a 404 throws (fail
+ * loud) — the caller maps it to its own unverified/500 response.
+ * When the write backend already IS R2 there is nowhere else to
+ * look, so it is probed exactly once.
+ */
+async function probeAcrossBackends<T>(
+  probe: (transport: S3SignedFetchTransport) => Promise<T | null>,
+  fetchImpl?: typeof fetch
+): Promise<T | null> {
+  const writeBackend = getWriteBackendConfig();
+  if (writeBackend) {
+    const write = createS3FetchTransport(writeBackend, fetchImpl);
+    if (write) {
+      const found = await probe(write.transport);
+      if (found !== null) {
+        return found;
+      }
+      if (writeBackend.kind === 'r2') {
+        return null;
+      }
+    }
+  }
+  const r2 = resolveR2FetchBackend();
+  if (!r2) {
+    return null;
+  }
+  return probe(
+    new S3SignedFetchTransport(r2.endpoint, r2.bucketName, fetchImpl ?? globalThis.fetch)
+  );
+}
+
+/** HeadObject against the write backend first, R2 on 404 (see above). */
+export function headObjectWithR2Fallback(
+  key: string,
+  fetchImpl?: typeof fetch
+): Promise<S3ObjectMetadata | null> {
+  return probeAcrossBackends((transport) => transport.headObject(key), fetchImpl);
+}
+
+/** GetObject against the write backend first, R2 on 404 (see above). */
+export function getObjectWithR2Fallback(
+  key: string,
+  fetchImpl?: typeof fetch
+): Promise<S3ObjectBytes | null> {
+  return probeAcrossBackends((transport) => transport.getObject(key), fetchImpl);
 }

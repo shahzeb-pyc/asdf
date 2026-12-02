@@ -1,14 +1,17 @@
 import { type NextRequest, NextResponse } from 'next/server';
-import { GetObjectCommand } from '@aws-sdk/client-s3';
 import { authenticateAdminRoute } from '@/lib/route-auth';
 import { logServerError } from '@/lib/server-analytics';
-import { createR2S3Client, getR2Config } from '@/lib/storage';
+import { getR2Config, getWriteBackendConfig } from '@/lib/storage';
+import { getObjectWithR2Fallback } from '@/lib/storage-signed-fetch';
 import { getBillingAdminClient } from '@/lib/billing/route-helpers';
 
 /**
  * GET .../admin/payments/[paymentId]/screenshot
- * Admin only. Streams the payment screenshot from R2 — the
- * screenshot is never given a public URL, and non-admins get
+ * Admin only. Streams the payment screenshot from storage — the
+ * active write backend first (B2 since the spec 259 flip), falling
+ * back to R2 on 404 for pre-flip screenshots (spec 278) — via the
+ * signed-fetch transport (spec 273), never the AWS SDK's live calls.
+ * The screenshot is never given a public URL, and non-admins get
  * 403 before any storage access. The content type comes from
  * the stored key's extension, because the payment row stores
  * only the key.
@@ -39,8 +42,7 @@ export async function GET(
     );
   }
 
-  const config = getR2Config();
-  if (!config) {
+  if (!getWriteBackendConfig() && !getR2Config()) {
     return NextResponse.json(
       { error: 'Screenshots are not available right now. Please try again.' },
       { status: 503 }
@@ -78,40 +80,24 @@ export async function GET(
     }
     const extension = key.split('.').pop() ?? '';
     const contentType = CONTENT_TYPES[extension] ?? 'application/octet-stream';
-    const s3 = createR2S3Client(config);
-    let object;
-    try {
-      object = await s3.send(
-        new GetObjectCommand({ Bucket: config.bucketName, Key: key })
-      );
-    } catch (getErr) {
-      const name = (getErr as { name?: string }).name;
-      if (name === 'NoSuchKey' || name === 'NotFound') {
-        return NextResponse.json(
-          { error: 'SCREENSHOT_MISSING', message: 'This screenshot file is no longer available.' },
-          { status: 404 }
-        );
-      }
-      throw getErr;
-    }
-    const body = object.Body as
-      | { transformToByteArray: () => Promise<Uint8Array> }
-      | undefined;
-    if (!body || typeof body.transformToByteArray !== 'function') {
+    // A 404 in either backend answers null (missing screenshot
+    // below); any other failure throws, and the outer catch logs it
+    // and answers 500.
+    const object = await getObjectWithR2Fallback(key);
+    if (!object) {
       return NextResponse.json(
-        { error: 'Screenshot could not be read. Please try again.' },
-        { status: 502 }
+        { error: 'SCREENSHOT_MISSING', message: 'This screenshot file is no longer available.' },
+        { status: 404 }
       );
     }
-    const bytes = await body.transformToByteArray();
-    return new NextResponse(bytes as unknown as BodyInit, {
+    return new NextResponse(object.body as unknown as BodyInit, {
       headers: {
         'Content-Type': contentType,
         'Cache-Control': 'private, no-store',
       },
     });
   } catch (err) {
-    logServerError('[billing] screenshot stream failed', err, { source: 'billing', bucket: config.bucketName });
+    logServerError('[billing] screenshot stream failed', err, { source: 'billing', paymentId });
     return NextResponse.json(
       { error: 'Screenshot could not be loaded. Please try again.' },
       { status: 500 }

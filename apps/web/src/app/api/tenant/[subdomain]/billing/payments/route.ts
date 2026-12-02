@@ -31,8 +31,11 @@ import {
   mapPaymentToItem,
   storeBillingIdempotency,
 } from '@/lib/billing/route-helpers';
-import { createR2S3Client, getR2Config } from '@/lib/storage';
-import { HeadObjectCommand } from '@aws-sdk/client-s3';
+import { getR2Config, getWriteBackendConfig } from '@/lib/storage';
+import {
+  headObjectWithR2Fallback,
+  type S3ObjectMetadata,
+} from '@/lib/storage-signed-fetch';
 
 /**
  * POST /api/tenant/[subdomain]/billing/payments
@@ -41,7 +44,7 @@ import { HeadObjectCommand } from '@aws-sdk/client-s3';
  * code (submit rewrite 2026-11-01).
  *
  * The screenshot no longer rides this request. The browser uploads
- * it straight to R2 first (see the screenshot-upload route), so a
+ * it straight to storage first (see the screenshot-upload route), so a
  * multi-MB image is never bundled with the coupon hold, the DB
  * insert, and the idempotency store into one long request — that
  * bundling is what made submissions fail "randomly" with the
@@ -189,49 +192,21 @@ export async function POST(
   // Screenshot existence verification (owner correction 2026-11-02):
   // a key that points at nothing must be refused HERE, with a
   // re-upload action, not discovered at admin review days later.
-  const r2Config = getR2Config();
-  if (!r2Config) {
+  // The screenshot is verified against the ACTIVE WRITE backend
+  // first (B2 since the spec 259 flip), falling back to R2 on 404
+  // for pre-flip screenshots (spec 278) — the AWS SDK's live S3
+  // calls fail from this worker (spec 273), so the check runs on
+  // the signed-fetch transport instead of the SDK.
+  if (!getWriteBackendConfig() && !getR2Config()) {
     return NextResponse.json(
       { error: 'SCREENSHOTS_UNAVAILABLE', message: 'Screenshots are not available right now. Please try again.' },
       { status: 503 }
     );
   }
+  let head: S3ObjectMetadata | null;
   try {
-    const head = await createR2S3Client(r2Config).send(
-      new HeadObjectCommand({ Bucket: r2Config.bucketName, Key: screenshotStorageKey })
-    );
-    const size = typeof head.ContentLength === 'number' ? head.ContentLength : null;
-    if (size !== null && size > 10 * 1024 * 1024) {
-      return NextResponse.json(
-        {
-          error: 'SCREENSHOT_TOO_LARGE',
-          message: 'Screenshot missing, re-upload: the screenshot must be under 10 MB. Please re-upload it and try again.',
-        },
-        { status: 400 }
-      );
-    }
-    const contentType = typeof head.ContentType === 'string' ? head.ContentType : '';
-    if (contentType && !contentType.startsWith('image/')) {
-      return NextResponse.json(
-        {
-          error: 'SCREENSHOT_INVALID',
-          message: 'Screenshot missing, re-upload: the screenshot must be a PNG, JPG, WebP, or GIF image. Please re-upload it and try again.',
-        },
-        { status: 400 }
-      );
-    }
+    head = await headObjectWithR2Fallback(screenshotStorageKey);
   } catch (err) {
-    const name = (err as { name?: string; $metadata?: { httpStatusCode?: number } }).name;
-    const statusCode = (err as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
-    if (name === 'NoSuchKey' || name === 'NotFound' || statusCode === 404) {
-      return NextResponse.json(
-        {
-          error: 'SCREENSHOT_MISSING',
-          message: 'Screenshot missing, re-upload: we could not find your uploaded screenshot. Please re-upload it and try again.',
-        },
-        { status: 400 }
-      );
-    }
     logServerError('[billing] screenshot verification failed', err, { source: 'billing' });
     return NextResponse.json(
       {
@@ -239,6 +214,34 @@ export async function POST(
         message: 'Your screenshot could not be verified right now. Please try again.',
       },
       { status: 502 }
+    );
+  }
+  if (!head) {
+    return NextResponse.json(
+      {
+        error: 'SCREENSHOT_MISSING',
+        message: 'Screenshot missing, re-upload: we could not find your uploaded screenshot. Please re-upload it and try again.',
+      },
+      { status: 400 }
+    );
+  }
+  if (head.contentLength > 10 * 1024 * 1024) {
+    return NextResponse.json(
+      {
+        error: 'SCREENSHOT_TOO_LARGE',
+        message: 'Screenshot missing, re-upload: the screenshot must be under 10 MB. Please re-upload it and try again.',
+      },
+      { status: 400 }
+    );
+  }
+  const contentType = typeof head.contentType === 'string' ? head.contentType : '';
+  if (contentType && !contentType.startsWith('image/')) {
+    return NextResponse.json(
+      {
+        error: 'SCREENSHOT_INVALID',
+        message: 'Screenshot missing, re-upload: the screenshot must be a PNG, JPG, WebP, or GIF image. Please re-upload it and try again.',
+      },
+      { status: 400 }
     );
   }
 
