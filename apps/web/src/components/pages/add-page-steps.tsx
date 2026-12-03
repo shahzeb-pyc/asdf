@@ -241,7 +241,10 @@ export function SelectAccountStep({
       )}
 
       {!isLoadingAccounts && activeAccounts.length > 0 && (
-        <div data-testid="select-account-list" className="flex flex-col gap-1">
+        <div
+          data-testid="select-account-list"
+          className="flex max-h-85 flex-col gap-1 overflow-y-auto"
+        >
           {activeAccounts.map((account) => (
             <button
               key={account.id}
