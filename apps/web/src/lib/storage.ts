@@ -2,8 +2,6 @@ import { z } from 'zod';
 import {
   S3Client,
   PutObjectCommand,
-  GetObjectCommand,
-  DeleteObjectCommand,
   CopyObjectCommand,
   ListObjectsV2Command,
 } from '@aws-sdk/client-s3';
@@ -21,38 +19,7 @@ import type {
 // Test-only mock. Only used by the non-production fallback in getStorageService()
 // below; never instantiated in production (a storage backend is always configured there).
 import { getMockStorageProvider } from '../../tests/helpers/mock-storage';
-
-export const R2ConfigSchema = z.object({
-  accountId: z.string().min(1, 'R2_ACCOUNT_ID is required'),
-  accessKeyId: z.string().min(1, 'R2_ACCESS_KEY_ID is required'),
-  secretAccessKey: z.string().min(1, 'R2_SECRET_ACCESS_KEY is required'),
-  bucketName: z.string().min(1, 'R2_BUCKET_NAME is required'),
-  publicUrl: z.string().url('R2_PUBLIC_URL must be a valid URL'),
-});
-
-export type R2Config = z.infer<typeof R2ConfigSchema>;
-
-export function getR2Config(): R2Config | null {
-  const accountId = process.env.R2_ACCOUNT_ID;
-  const accessKeyId = process.env.R2_ACCESS_KEY_ID;
-  const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY;
-  const bucketName = process.env.R2_BUCKET_NAME;
-  const publicUrl = process.env.R2_PUBLIC_URL;
-
-  if (!accountId || !accessKeyId || !secretAccessKey || !bucketName || !publicUrl) {
-    return null;
-  }
-
-  const result = R2ConfigSchema.safeParse({
-    accountId,
-    accessKeyId,
-    secretAccessKey,
-    bucketName,
-    publicUrl,
-  });
-
-  return result.success ? result.data : null;
-}
+import type { S3SignedFetchTransport } from './storage-signed-fetch';
 
 /**
  * Backblaze B2 configuration (spec 259). The web app touches only the
@@ -65,6 +32,11 @@ export function getR2Config(): R2Config | null {
  * The region is the account's single B2 region (verified live:
  * `eu-central-003`); the S3 endpoint and the signing region must match
  * the bucket's region exactly or requests fail with signature errors.
+ *
+ * R2 is retired (spec 281): there is no R2 config, no R2 client and
+ * no fallback anywhere in this module. The only R2-named variable
+ * left is `R2_PUBLIC_URL` — the shared public base (§6.4 of the
+ * spec), not a credential.
  */
 export const B2ConfigSchema = z.object({
   applicationKeyId: z.string().min(1, 'B2_APPLICATION_KEY_ID is required'),
@@ -101,40 +73,20 @@ export function getB2Endpoint(region: string): string {
 }
 
 /**
- * Explicit network bounds for the S3 clients (spec 139). Without
+ * Explicit network bounds for the S3 client (spec 139). Without
  * these, the AWS SDK v3 defaults leave request/connection timeouts
  * disabled (a hung storage connection can stall a serverless invocation
  * indefinitely) and the retry count implicit. `requestHandler` is
  * passed as plain NodeHttpHandler options — the SDK instantiates the
  * handler from them — so no extra handler package is needed.
  *
- * R2 and B2 share the same bounds (spec 259): 3 attempts, 15s request,
- * 5s connection.
+ * The client is presigning-only (spec 273): every live S3 call the
+ * provider makes goes through the signed-fetch transport, because
+ * the SDK's live calls fail from the web worker.
  */
-export const R2_MAX_ATTEMPTS = 3;
-export const R2_REQUEST_TIMEOUT_MS = 15_000;
-export const R2_CONNECTION_TIMEOUT_MS = 5_000;
-
-export const B2_MAX_ATTEMPTS = R2_MAX_ATTEMPTS;
-export const B2_REQUEST_TIMEOUT_MS = R2_REQUEST_TIMEOUT_MS;
-export const B2_CONNECTION_TIMEOUT_MS = R2_CONNECTION_TIMEOUT_MS;
-
-export function createR2S3Client(config: R2Config): S3Client {
-  return new S3Client({
-    region: 'auto',
-    endpoint: `https://${config.accountId}.r2.cloudflarestorage.com`,
-    credentials: {
-      accessKeyId: config.accessKeyId,
-      secretAccessKey: config.secretAccessKey,
-    },
-    maxAttempts: R2_MAX_ATTEMPTS,
-    requestHandler: {
-      connectionTimeout: R2_CONNECTION_TIMEOUT_MS,
-      requestTimeout: R2_REQUEST_TIMEOUT_MS,
-      throwOnRequestTimeout: true,
-    },
-  });
-}
+export const B2_MAX_ATTEMPTS = 3;
+export const B2_REQUEST_TIMEOUT_MS = 15_000;
+export const B2_CONNECTION_TIMEOUT_MS = 5_000;
 
 /**
  * B2 S3 client (spec 259): real region (NOT `'auto'`), endpoint
@@ -170,10 +122,11 @@ export function trimTrailingSlashes(str: string): string {
 
 /**
  * Percent-encode each path segment of a storage key, preserving `/`
- * separators (spec 257). R2 keys are raw strings — a Devanagari or
- * space-containing filename must reach Meta as a percent-encoded URL
- * or its fetcher cannot fetch the media — but encoding the slashes
- * would break the key. ASCII keys are byte-identical through this.
+ * separators (spec 257). Storage keys are raw strings — a Devanagari
+ * or space-containing filename must reach Meta as a percent-encoded
+ * URL or its fetcher cannot fetch the media — but encoding the
+ * slashes would break the key. ASCII keys are byte-identical through
+ * this.
  */
 export function encodeStorageKey(key: string): string {
   return key
@@ -185,10 +138,11 @@ export function encodeStorageKey(key: string): string {
 /**
  * The shared public base for media URLs (`R2_PUBLIC_URL`, value
  * `https://media.vinsmokemedia.online`). The variable names the public
- * base, NOT the backend: the domain is repointed at B2 in phase 2 while
- * the keys stay identical, so the same base serves objects from either
- * backend during the transition and no stored URL ever changes.
- * Returns null when the variable is absent or not a valid URL.
+ * base, NOT the backend: the domain was repointed at B2 in phase 2f
+ * (spec 281) while the keys stay identical, so no stored URL ever
+ * changes. The name is historical (spec 279 C4 rename deferred) —
+ * do not remove or rename it. Returns null when the variable is
+ * absent or not a valid URL.
  */
 export function getPublicBaseUrl(): string | null {
   const publicUrl = process.env.R2_PUBLIC_URL;
@@ -239,27 +193,28 @@ export interface SingleBackendConfig {
   publicUrl: string;
 }
 
-/** Bytes read back from a single backend, with the stored content type when known. */
-export interface StorageObjectBytes {
-  body: Uint8Array;
-  contentType?: string | undefined;
-}
-
 /**
- * One S3-compatible backend (one bucket behind one endpoint). R2 and
- * B2 are the same operations against different endpoints/buckets, so
- * both providers share this implementation; only their construction
- * (config shape + client) differs.
+ * One S3-compatible backend (one bucket behind one endpoint). The
+ * client is presigning-only; live deletes go through the signed-fetch
+ * transport (spec 273/281) because the SDK's live calls fail from
+ * the web worker, and live put/list/copy are proven working on the
+ * SDK under workerd (spec 279 B1 probe).
  */
 export class S3StorageProvider implements IStorageServiceWithCopy {
   protected readonly client: S3Client;
   protected readonly bucketName: string;
   protected readonly publicUrl: string;
+  private readonly transport: S3SignedFetchTransport | null;
 
-  constructor(config: SingleBackendConfig, client: S3Client) {
+  constructor(
+    config: SingleBackendConfig,
+    client: S3Client,
+    transport?: S3SignedFetchTransport | null
+  ) {
     this.bucketName = config.bucketName;
     this.publicUrl = config.publicUrl;
     this.client = client;
+    this.transport = transport ?? null;
   }
 
   async getPresignedUploadUrl(params: PresignedUploadParams): Promise<PresignedUploadResult> {
@@ -294,21 +249,36 @@ export class S3StorageProvider implements IStorageServiceWithCopy {
     };
   }
 
+  /**
+   * Delete via the signed-fetch transport (spec 281 §7.2): the live
+   * SDK delete is unreliable from this worker, and the transport's
+   * 404-means-success rule makes retries idempotent. The transport
+   * is built lazily here (dynamic import) on purpose: a static
+   * import would cycle storage.ts <-> storage-signed-fetch.ts, and
+   * that cycle hands the transport the partially-initialized real
+   * module — which broke the mocked-backend tests (the transport
+   * saw no backend at all). Throws when no transport can be built
+   * — a provider without one cannot delete, and failing loud beats
+   * silently keeping the object.
+   */
   async deleteObject(key: string): Promise<void> {
-    const command = new DeleteObjectCommand({
-      Bucket: this.bucketName,
-      Key: key,
-    });
-    await this.client.send(command);
+    if (this.transport) {
+      await this.transport.deleteObject(key);
+      return;
+    }
+    const { createS3FetchTransport } = await import('./storage-signed-fetch');
+    const fetched = createS3FetchTransport();
+    if (!fetched) {
+      throw new Error('Storage delete is not configured: no signed-fetch transport');
+    }
+    await fetched.transport.deleteObject(key);
   }
 
   /**
-   * Server-side copy (media/posting separation): the bytes never
-   * travel through the app server. CopySource carries the bucket
-   * plus the key with each path segment URL-encoded (slashes stay
-   * literal — encoding them breaks the copy). Same-endpoint only:
-   * the dual provider falls back to a streamed Get → Put when the
-   * source lives on the other backend.
+   * Server-side copy: the bytes never travel through the app
+   * server. CopySource carries the bucket plus the key with each
+   * path segment URL-encoded (slashes stay literal — encoding them
+   * breaks the copy).
    */
   async copyObject(params: CopyObjectParams): Promise<void> {
     const encodedKey = encodeStorageKey(params.sourceKey);
@@ -340,196 +310,115 @@ export class S3StorageProvider implements IStorageServiceWithCopy {
     const trimmedKey = key.replace(/^\/+/, '');
     return `${trimmedBase}/${encodeStorageKey(trimmedKey)}`;
   }
-
-  /**
-   * Read an object's bytes back from this backend. Returns null when
-   * the key does not exist; any other failure throws (fail loud).
-   * Used by the dual provider's cross-backend copy only.
-   */
-  async readObject(key: string): Promise<StorageObjectBytes | null> {
-    try {
-      const result = await this.client.send(
-        new GetObjectCommand({ Bucket: this.bucketName, Key: key })
-      );
-      const body = result.Body;
-      if (!body || typeof body.transformToByteArray !== 'function') {
-        throw new Error(`Storage read failed: empty body for key ${key}`);
-      }
-      return {
-        body: await body.transformToByteArray(),
-        contentType: result.ContentType,
-      };
-    } catch (err) {
-      if (isStorageNotFoundError(err)) {
-        return null;
-      }
-      throw err;
-    }
-  }
-}
-
-export class R2StorageProvider extends S3StorageProvider {
-  constructor(config: R2Config, client?: S3Client) {
-    super(
-      { bucketName: config.bucketName, publicUrl: config.publicUrl },
-      client ?? createR2S3Client(config)
-    );
-  }
 }
 
 export class B2StorageProvider extends S3StorageProvider {
-  constructor(config: B2Config, publicUrl: string, client?: S3Client) {
+  constructor(
+    config: B2Config,
+    publicUrl: string,
+    client?: S3Client,
+    transport?: S3SignedFetchTransport
+  ) {
     super(
       { bucketName: config.bucketName, publicUrl },
-      client ?? createB2S3Client(config)
+      client ?? createB2S3Client(config),
+      // No eager transport build here: deleteObject builds it
+      // lazily (see above) so this module never statically imports
+      // storage-signed-fetch, which would cycle back here.
+      transport
     );
   }
 }
 
 /**
- * Transition provider (spec 259): B2 is the write backend, R2 is the
- * read fallback while the backfill runs. Writes (putObject, presigned
- * upload URLs) go to B2 only. `getPublicUrl` is a pure string from the
- * shared public base — identical for both backends. Deletes go to BOTH
- * backends (S3 delete is idempotent; a missing key returns success).
- * Listings are the union of both backends, deduplicated by key (the
- * write backend wins on a collision). Copies try the server-side copy
- * on the write backend first; when the source lives only on R2, the
- * bytes stream Get (R2) → Put (B2) through the app server, and any
- * failure other than a missing source throws — never silently skipped.
+ * Default cap on in-flight storage deletes in one request
+ * (spec 281 §7.3). The Dec 3–5 bulk deletes fired ~1,800
+ * simultaneous SDK deletes; the bound caps the burst without
+ * serializing the whole operation. Per-request, not global.
  */
-export class DualStorageProvider implements IStorageServiceWithCopy {
-  private readonly write: S3StorageProvider;
-  private readonly read: S3StorageProvider;
+export const DELETE_CONCURRENCY = 10;
 
-  constructor(write: S3StorageProvider, read: S3StorageProvider) {
-    this.write = write;
-    this.read = read;
-  }
+/** Per-key outcome of a bounded bulk delete. */
+export interface BulkDeleteResult {
+  succeeded: string[];
+  failed: string[];
+}
 
-  async getPresignedUploadUrl(params: PresignedUploadParams): Promise<PresignedUploadResult> {
-    return this.write.getPresignedUploadUrl(params);
-  }
-
-  async putObject(params: PutObjectParams): Promise<PutObjectResult> {
-    return this.write.putObject(params);
-  }
-
-  async deleteObject(key: string): Promise<void> {
-    const results = await Promise.allSettled([
-      this.write.deleteObject(key),
-      this.read.deleteObject(key),
-    ]);
-    const failed = results.find(
-      (result): result is PromiseRejectedResult => result.status === 'rejected'
-    );
-    if (failed) {
-      throw failed.reason;
-    }
-  }
-
-  async copyObject(params: CopyObjectParams): Promise<void> {
-    try {
-      await this.write.copyObject(params);
-      return;
-    } catch (err) {
-      if (!isStorageNotFoundError(err)) {
-        throw err;
+/**
+ * Delete keys with bounded concurrency, collecting per-key outcomes
+ * instead of failing fast: one flaky key must not lose the error
+ * for the rest, and the caller decides per key whether its row may
+ * be deleted (fail-safe deletes, spec 281 §7.4). Failures are
+ * logged loudly here; the caller maps them to its 500 + failedKeys
+ * response. The transport's 3 attempts are the retry budget —
+ * routes do not add a second retry loop.
+ */
+export async function deleteStorageKeysBounded(
+  storage: Pick<IStorageService, 'deleteObject'>,
+  keys: string[],
+  concurrency: number = DELETE_CONCURRENCY
+): Promise<BulkDeleteResult> {
+  const succeeded: string[] = [];
+  const failed: string[] = [];
+  const limit = Math.max(1, Math.floor(concurrency));
+  for (let i = 0; i < keys.length; i += limit) {
+    const chunk = keys.slice(i, i + limit);
+    const results = await Promise.allSettled(chunk.map((key) => storage.deleteObject(key)));
+    results.forEach((result, index) => {
+      const key = chunk[index] as string;
+      if (result.status === 'fulfilled') {
+        succeeded.push(key);
+      } else {
+        failed.push(key);
+        console.error(`Failed to delete storage key ${key}:`, result.reason);
       }
-    }
-    // Source is not on the write backend — it may still live on R2.
-    // Stream it across (Get from R2, Put to the write backend).
-    const source = await this.read.readObject(params.sourceKey);
-    if (!source) {
-      throw new Error(
-        `Storage copy failed: source object not found on either backend: ${params.sourceKey}`
-      );
-    }
-    await this.write.putObject({
-      key: params.destinationKey,
-      body: source.body,
-      contentType: source.contentType ?? 'application/octet-stream',
     });
   }
-
-  async listObjects(params: ListObjectsParams): Promise<ListedObject[]> {
-    const [writeListed, readListed] = await Promise.all([
-      this.write.listObjects(params),
-      this.read.listObjects(params),
-    ]);
-    const byKey = new Map<string, ListedObject>();
-    // Read backend first so the write backend wins on a collision.
-    for (const entry of readListed) {
-      byKey.set(entry.key, entry);
-    }
-    for (const entry of writeListed) {
-      byKey.set(entry.key, entry);
-    }
-    return [...byKey.values()];
-  }
-
-  getPublicUrl(key: string): string {
-    return this.write.getPublicUrl(key);
-  }
+  return { succeeded, failed };
 }
 
 /**
- * The active WRITE backend's config, or null when no backend is
- * configured. B2 wins when configured; otherwise R2.
+ * The B2 backend's config, or null when B2 is not configured.
+ * There is exactly one backend now (spec 281): callers that used
+ * to branch on the backend kind now take the B2 path directly.
  *
- * Deliberately a CONFIG, not a built client: the multipart routes and
- * the confirm verifier build their S3 client from the config with the
- * imported `createR2S3Client` / `createB2S3Client` factories, and
- * tests fake the client at that factory seam. Building the client
- * inside storage.ts would bypass those fakes and hit the real network.
+ * Deliberately a CONFIG, not a built client: the multipart routes
+ * build their S3 client from the config with the imported
+ * `createB2S3Client` factory, and tests fake the client at that
+ * factory seam. Building the client inside storage.ts would bypass
+ * those fakes and hit the real network.
  */
-export type WriteBackendConfig =
-  | { kind: 'r2'; config: R2Config }
-  | { kind: 'b2'; config: B2Config; publicUrl: string };
+export type WriteBackendConfig = { config: B2Config; publicUrl: string };
 
 export function getWriteBackendConfig(): WriteBackendConfig | null {
   const b2Config = getB2Config();
-  if (b2Config) {
-    const publicBase = getPublicBaseUrl();
-    if (!publicBase) {
-      // B2 without the shared public base is a misconfiguration, not
-      // a reason to silently write to R2 instead: fail the lookup and
-      // let getStorageService() throw in production.
-      return null;
-    }
-    return { kind: 'b2', config: b2Config, publicUrl: publicBase };
+  if (!b2Config) {
+    return null;
   }
-  const r2Config = getR2Config();
-  if (r2Config) {
-    return { kind: 'r2', config: r2Config };
+  const publicBase = getPublicBaseUrl();
+  if (!publicBase) {
+    // B2 without the shared public base is a misconfiguration, not
+    // a reason to silently fall back: fail the lookup and let
+    // getStorageService() throw in production.
+    return null;
   }
-  return null;
+  return { config: b2Config, publicUrl: publicBase };
 }
 
-/** Bucket + public base for a write-backend config, whichever backend it is. */
+/** Bucket + public base for the write-backend config. */
 export function writeBackendBucket(backend: WriteBackendConfig): SingleBackendConfig {
-  return backend.kind === 'b2'
-    ? { bucketName: backend.config.bucketName, publicUrl: backend.publicUrl }
-    : { bucketName: backend.config.bucketName, publicUrl: backend.config.publicUrl };
-}
-
-/** Build the S3 client for a write-backend config (B2 or R2 factory). */
-export function createWriteBackendClient(backend: WriteBackendConfig): S3Client {
-  return backend.kind === 'b2'
-    ? createB2S3Client(backend.config)
-    : createR2S3Client(backend.config);
+  return { bucketName: backend.config.bucketName, publicUrl: backend.publicUrl };
 }
 
 /**
- * Backend selection (spec 259):
- * - B2 + R2 configured → dual provider (write B2, read fallback R2).
- * - B2 only → B2 provider.
- * - R2 only → R2 provider, byte-identical behaviour to today.
- * - Neither → production throws (naming BOTH backends); dev/test fall
- *   back to the mock as today.
+ * Backend selection (spec 281): B2 is the only backend. R2 is
+ * retired — R2 vars set alongside B2 are ignored, never silently
+ * fallen back to.
+ * - B2 configured → B2 provider.
+ * - Neither → production throws (naming the B2 vars); dev/test
+ *   fall back to the mock as today.
  */
 export function getStorageService(): IStorageServiceWithCopy {
-  const r2Config = getR2Config();
   const b2Config = getB2Config();
   if (b2Config) {
     const publicBase = getPublicBaseUrl();
@@ -540,19 +429,12 @@ export function getStorageService(): IStorageServiceWithCopy {
         );
       }
     } else {
-      const write = new B2StorageProvider(b2Config, publicBase);
-      if (r2Config) {
-        return new DualStorageProvider(write, new R2StorageProvider(r2Config));
-      }
-      return write;
+      return new B2StorageProvider(b2Config, publicBase);
     }
-  }
-  if (r2Config) {
-    return new R2StorageProvider(r2Config);
   }
   if (process.env.NODE_ENV === 'production') {
     throw new Error(
-      'No storage backend is configured in production: Cloudflare R2 storage credentials (R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME) or Backblaze B2 storage credentials (B2_APPLICATION_KEY_ID, B2_APPLICATION_KEY, B2_BUCKET_NAME, B2_REGION) are strictly required'
+      'No storage backend is configured in production: Backblaze B2 storage credentials (B2_APPLICATION_KEY_ID, B2_APPLICATION_KEY, B2_BUCKET_NAME, B2_REGION) are strictly required'
     );
   }
   // Development/test fallback only. The mock lives in tests/helpers/ and is

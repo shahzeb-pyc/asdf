@@ -82,7 +82,7 @@ export class MockStorageProvider implements IStorageServiceWithCopy {
   getPublicUrl(key: string): string {
     const trimmedBase = trimTrailingSlashes(this.publicUrlBase);
     const trimmedKey = key.replace(/^\/+/, '');
-    // Mirrors R2StorageProvider.getPublicUrl (spec 257): encode each
+    // Mirrors B2StorageProvider.getPublicUrl (spec 257): encode each
     // path segment so a non-ASCII filename reaches Meta encoded.
     // Kept inline here because storage.ts imports this mock for its
     // dev fallback — importing the helper back would be circular.

@@ -41,10 +41,10 @@ describe('Multipart abort', () => {
 
   beforeEach(async () => {
     process.env.SESSION_SECRET = TEST_SECRET;
-    process.env.R2_ACCOUNT_ID = 'test-account';
-    process.env.R2_ACCESS_KEY_ID = 'test-key';
-    process.env.R2_SECRET_ACCESS_KEY = 'test-secret';
-    process.env.R2_BUCKET_NAME = 'test-bucket';
+    process.env.B2_APPLICATION_KEY_ID = 'b2-key-id';
+    process.env.B2_APPLICATION_KEY = 'b2-key';
+    process.env.B2_BUCKET_NAME = 'test-bucket';
+    process.env.B2_REGION = 'eu-central-003';
     process.env.R2_PUBLIC_URL = 'https://media.fbuploadpro.com';
     fetchCalls.length = 0;
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -92,7 +92,7 @@ describe('Multipart abort', () => {
     expect(fetchCalls[0].method).toBe('DELETE');
     expect(fetchCalls[0].url).toContain('uploadId=mock-upload-id');
     expect(fetchCalls[0].url).toBe(
-      `https://test-account.r2.cloudflarestorage.com/test-bucket/users/${userId}/media/some-id/clip.mp4?uploadId=mock-upload-id`
+      `https://s3.eu-central-003.backblazeb2.com/test-bucket/users/${userId}/media/some-id/clip.mp4?uploadId=mock-upload-id`
     );
   });
 
@@ -118,10 +118,10 @@ describe('Multipart abort', () => {
   });
 
   it('returns 503 when no storage backend is configured', async () => {
-    delete process.env.R2_ACCOUNT_ID;
-    delete process.env.R2_ACCESS_KEY_ID;
-    delete process.env.R2_SECRET_ACCESS_KEY;
-    delete process.env.R2_BUCKET_NAME;
+    delete process.env.B2_APPLICATION_KEY_ID;
+    delete process.env.B2_APPLICATION_KEY;
+    delete process.env.B2_BUCKET_NAME;
+    delete process.env.B2_REGION;
     delete process.env.R2_PUBLIC_URL;
     stubFetch([{ status: 204 }]);
 

@@ -23,22 +23,14 @@ const authRole = vi.hoisted(() => ({ role: 'user' }));
 
 const storageState = vi.hoisted(() => ({
   writeBackend: {
-    kind: 'r2',
     config: {
-      accountId: 'test-account',
-      accessKeyId: 'test-key',
-      secretAccessKey: 'test-secret',
-      bucketName: 'r2-bucket',
-      publicUrl: 'https://media.example.com',
+      applicationKeyId: 'b2-key-id',
+      applicationKey: 'b2-key',
+      bucketName: 'fbuploadpro-media-prod',
+      region: 'eu-central-003',
     },
-  } as { kind: string; config: Record<string, string>; publicUrl?: string } | null,
-  r2Config: {
-    accountId: 'test-account',
-    accessKeyId: 'test-key',
-    secretAccessKey: 'test-secret',
-    bucketName: 'r2-bucket',
     publicUrl: 'https://media.example.com',
-  } as Record<string, string> | null,
+  } as { config: Record<string, string>; publicUrl?: string } | null,
   fetchScript: [
     { status: 200, headers: { 'content-length': '1234', 'content-type': 'image/png' } },
   ] as Array<{ status: number; headers?: Record<string, string>; body?: string }>,
@@ -266,14 +258,13 @@ vi.mock('@/lib/storage', async (importOriginal) => {
         db.putObjectCalls += 1;
       }),
     }),
-    // The payments route verifies a bank screenshot against the active
-    // write backend first, falling back to R2 on 404 (spec 278), via
-    // the real signed-fetch transport — the stubbed global fetch below
+    // The payments route verifies a bank screenshot against B2
+    // (spec 281: R2 is retired, there is no fallback), via the
+    // real signed-fetch transport — the stubbed global fetch below
     // answers the HEAD, so no live storage call ever leaves the test.
     // The rest of the module stays real: the transport needs
     // writeBackendBucket / encodeStorageKey / getB2Endpoint from it.
     getWriteBackendConfig: () => storageState.writeBackend,
-    getR2Config: () => storageState.r2Config,
   };
 });
 
@@ -296,20 +287,12 @@ function installScreenshotFetchStub() {
 
 function resetScreenshotStorageState() {
   storageState.writeBackend = {
-    kind: 'r2',
     config: {
-      accountId: 'test-account',
-      accessKeyId: 'test-key',
-      secretAccessKey: 'test-secret',
-      bucketName: 'r2-bucket',
-      publicUrl: 'https://media.example.com',
+      applicationKeyId: 'b2-key-id',
+      applicationKey: 'b2-key',
+      bucketName: 'fbuploadpro-media-prod',
+      region: 'eu-central-003',
     },
-  };
-  storageState.r2Config = {
-    accountId: 'test-account',
-    accessKeyId: 'test-key',
-    secretAccessKey: 'test-secret',
-    bucketName: 'r2-bucket',
     publicUrl: 'https://media.example.com',
   };
   storageState.fetchScript = [
@@ -682,12 +665,10 @@ describe('billing submission release-failure logging', () => {
 });
 
 describe('billing screenshot verification (spec 278)', () => {
-  // The submit check resolves the screenshot against the active
-  // write backend first (B2 since the flip), falling back to R2 on
-  // 404 for pre-flip screenshots — via the signed-fetch transport,
-  // never the AWS SDK. Each test fails if the fallback is removed:
-  // the R2-fallback case would answer SCREENSHOT_MISSING and the
-  // B2-hit case would hit the wrong endpoint.
+  // The submit check resolves the screenshot against B2 (spec 281:
+  // R2 is retired, there is no fallback) via the signed-fetch
+  // transport, never the AWS SDK. Each test fails if the transport
+  // is removed: the B2-hit case would hit the wrong endpoint.
   beforeEach(() => {
     process.env.NEXT_PUBLIC_APP_URL = 'https://app.example.com';
     db = { payments: [], coupons: [couponRow()], redemptions: [], insertViolation: false, insertError: false, linkError: false, putObjectCalls: 0, failReleaseOnce: false };
@@ -696,11 +677,9 @@ describe('billing screenshot verification (spec 278)', () => {
   });
 
   const B2_HEAD_URL = `https://s3.eu-central-003.backblazeb2.com/fbuploadpro-media-prod/${SCREENSHOT_KEY}`;
-  const R2_HEAD_URL = `https://test-account.r2.cloudflarestorage.com/r2-bucket/${SCREENSHOT_KEY}`;
 
   function useB2WriteBackend() {
     storageState.writeBackend = {
-      kind: 'b2',
       config: {
         applicationKeyId: 'b2-key-id',
         applicationKey: 'b2-key',
@@ -711,7 +690,7 @@ describe('billing screenshot verification (spec 278)', () => {
     };
   }
 
-  it('a post-flip screenshot found on B2 submits (B2 hit, R2 never called)', async () => {
+  it('a post-flip screenshot found on B2 submits (B2 hit)', async () => {
     useB2WriteBackend();
     const res = await postBank(bankRequest(), ctx);
     expect(res.status).toBe(201);
@@ -720,23 +699,9 @@ describe('billing screenshot verification (spec 278)', () => {
     expect(storageState.fetchCalls[0]).toEqual({ url: B2_HEAD_URL, method: 'HEAD' });
   });
 
-  it('a pre-flip screenshot missing on B2 but present on R2 submits (R2 fallback)', async () => {
+  it('a key pointing at nothing on B2 → 400 SCREENSHOT_MISSING, no row', async () => {
     useB2WriteBackend();
-    storageState.fetchScript = [
-      { status: 404 },
-      { status: 200, headers: { 'content-length': '1234', 'content-type': 'image/png' } },
-    ];
-    const res = await postBank(bankRequest(), ctx);
-    expect(res.status).toBe(201);
-    expect(db.payments).toHaveLength(1);
-    expect(storageState.fetchCalls).toHaveLength(2);
-    expect(storageState.fetchCalls[0]?.url).toBe(B2_HEAD_URL);
-    expect(storageState.fetchCalls[1]?.url).toBe(R2_HEAD_URL);
-  });
-
-  it('a key pointing at nothing in both backends → 400 SCREENSHOT_MISSING, no row', async () => {
-    useB2WriteBackend();
-    storageState.fetchScript = [{ status: 404 }, { status: 404 }];
+    storageState.fetchScript = [{ status: 404 }];
     const res = await postBank(bankRequest(), ctx);
     expect(res.status).toBe(400);
     const body = await res.json();
@@ -745,10 +710,9 @@ describe('billing screenshot verification (spec 278)', () => {
     expect(db.payments).toHaveLength(0);
   });
 
-  it('a screenshot over 10 MB on R2 → 400 SCREENSHOT_TOO_LARGE, no row', async () => {
+  it('a screenshot over 10 MB on B2 → 400 SCREENSHOT_TOO_LARGE, no row', async () => {
     useB2WriteBackend();
     storageState.fetchScript = [
-      { status: 404 },
       {
         status: 200,
         headers: { 'content-length': String(11 * 1024 * 1024), 'content-type': 'image/png' },
@@ -777,13 +741,12 @@ describe('billing screenshot verification (spec 278)', () => {
     expect(res.status).toBe(502);
     expect((await res.json()).error).toBe('SCREENSHOT_UNVERIFIED');
     expect(db.payments).toHaveLength(0);
-    // Three attempts against B2 (the retry loop), none against R2.
+    // Three attempts against B2 (the retry loop).
     expect(storageState.fetchCalls).toHaveLength(3);
   });
 
   it('no storage backend configured → 503 SCREENSHOTS_UNAVAILABLE, no row', async () => {
     storageState.writeBackend = null;
-    storageState.r2Config = null;
     const res = await postBank(bankRequest(), ctx);
     expect(res.status).toBe(503);
     expect((await res.json()).error).toBe('SCREENSHOTS_UNAVAILABLE');

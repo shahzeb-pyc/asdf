@@ -12,7 +12,7 @@ import { defineConfig, devices } from '@playwright/test';
  *   fixture mints real signed session cookies against it), the localhost
  *   root domain, and dummy values for the full required env set — spec
  *   139's boot-time validation fails a production boot that is missing
- *   any of them. The values are non-functional (no real Supabase/R2/
+ *   any of them. The values are non-functional (no real Supabase/B2/
  *   Upstash/PostHog backends behind them), and every backend or
  *   third-party call the flows make is intercepted at the browser
  *   boundary (see tests/e2e/fixtures/). No production data, no real
@@ -134,10 +134,10 @@ export default defineConfig({
       SUPABASE_SERVICE_ROLE_KEY: 'placeholder-service-role-key',
       UPSTASH_REDIS_REST_URL: 'http://localhost:8079',
       UPSTASH_REDIS_REST_TOKEN: 'e2e-test-upstash-token',
-      R2_ACCOUNT_ID: 'e2e-test-r2-account',
-      R2_ACCESS_KEY_ID: 'e2e-test-r2-access-key',
-      R2_SECRET_ACCESS_KEY: 'e2e-test-r2-secret-key',
-      R2_BUCKET_NAME: 'e2e-test-bucket',
+      B2_APPLICATION_KEY_ID: 'e2e-test-b2-key-id',
+      B2_APPLICATION_KEY: 'e2e-test-b2-key',
+      B2_BUCKET_NAME: 'e2e-test-bucket',
+      B2_REGION: 'eu-central-003',
       POSTHOG_KEY: 'e2e-test-posthog-key',
     },
   },

@@ -26,7 +26,7 @@ import {
   LARGE_JSON_BODY_LIMIT_BYTES,
   readJsonBody,
 } from '@/lib/request-body';
-import { getR2Config, getStorageService, encodeStorageKey } from '@/lib/storage';
+import { getPublicBaseUrl, getStorageService, encodeStorageKey } from '@/lib/storage';
 import { logServerError } from '@/lib/server-analytics';
 import {
   deletePostOwnedBytesBestEffort,
@@ -660,10 +660,14 @@ export async function POST(
     postOwnedKey = media.postOwnedKey;
     mediaUrl = storage.getPublicUrl(media.postOwnedKey);
   } else if (media.source === 'temp' && media.tempKey) {
-    const config = getR2Config();
+    // The shared public base (spec 281): the public URL is built
+    // from it, so the key is recovered by stripping it. Stored
+    // with a trailing slash in some environments — strip it so
+    // the prefix check below sees the bare base.
+    const publicBaseRaw = getPublicBaseUrl();
     let publicBase: string | null = null;
-    if (config) {
-      let stripped = config.publicUrl;
+    if (publicBaseRaw) {
+      let stripped = publicBaseRaw;
       while (stripped.endsWith('/')) {
         stripped = stripped.slice(0, -1);
       }

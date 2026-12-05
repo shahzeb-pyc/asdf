@@ -31,9 +31,9 @@ import {
   mapPaymentToItem,
   storeBillingIdempotency,
 } from '@/lib/billing/route-helpers';
-import { getR2Config, getWriteBackendConfig } from '@/lib/storage';
+import { getWriteBackendConfig } from '@/lib/storage';
 import {
-  headObjectWithR2Fallback,
+  createS3FetchTransport,
   type S3ObjectMetadata,
 } from '@/lib/storage-signed-fetch';
 
@@ -192,12 +192,11 @@ export async function POST(
   // Screenshot existence verification (owner correction 2026-11-02):
   // a key that points at nothing must be refused HERE, with a
   // re-upload action, not discovered at admin review days later.
-  // The screenshot is verified against the ACTIVE WRITE backend
-  // first (B2 since the spec 259 flip), falling back to R2 on 404
-  // for pre-flip screenshots (spec 278) — the AWS SDK's live S3
+  // The screenshot is verified against the B2 backend (spec 281:
+  // R2 is retired, there is no fallback) — the AWS SDK's live S3
   // calls fail from this worker (spec 273), so the check runs on
   // the signed-fetch transport instead of the SDK.
-  if (!getWriteBackendConfig() && !getR2Config()) {
+  if (!getWriteBackendConfig()) {
     return NextResponse.json(
       { error: 'SCREENSHOTS_UNAVAILABLE', message: 'Screenshots are not available right now. Please try again.' },
       { status: 503 }
@@ -205,7 +204,8 @@ export async function POST(
   }
   let head: S3ObjectMetadata | null;
   try {
-    head = await headObjectWithR2Fallback(screenshotStorageKey);
+    const fetched = createS3FetchTransport();
+    head = fetched ? await fetched.transport.headObject(screenshotStorageKey) : null;
   } catch (err) {
     logServerError('[billing] screenshot verification failed', err, { source: 'billing' });
     return NextResponse.json(

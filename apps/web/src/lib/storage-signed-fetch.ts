@@ -4,7 +4,6 @@ import { HttpRequest } from '@smithy/protocol-http';
 import {
   encodeStorageKey,
   getB2Endpoint,
-  getR2Config,
   getWriteBackendConfig,
   writeBackendBucket,
   type WriteBackendConfig,
@@ -25,9 +24,10 @@ import {
  * internally) and executes the request with the platform `fetch`
  * instead of the SDK's Node HTTP handler.
  *
- * Only the upload paths use this transport (confirm HeadObject and
- * the multipart live calls). Presigning stays on the SDK (it works),
- * and every other live S3 use is untouched by this change.
+ * Only the upload and delete paths use this transport (confirm
+ * HeadObject, the multipart live calls, and object deletes).
+ * Presigning stays on the SDK (it works), and every other live S3
+ * use is untouched by this change.
  */
 
 /** One S3-compatible endpoint: its URL, signing region and credentials. */
@@ -46,12 +46,9 @@ export interface ResolvedS3FetchBackend {
 }
 
 /**
- * Resolve the ACTIVE WRITE backend (B2 when configured, else R2 —
- * the same `getWriteBackendConfig()` decision the SDK paths used)
- * into a signed-fetch endpoint. Path-style URLs for both backends:
- * B2 `https://s3.<region>.backblazeb2.com/<bucket>/<key>`,
- * R2 `https://<accountId>.r2.cloudflarestorage.com/<bucket>/<key>`.
- * Returns null when no backend is configured.
+ * Resolve the B2 backend into a signed-fetch endpoint. Path-style
+ * URL: B2 `https://s3.<region>.backblazeb2.com/<bucket>/<key>`.
+ * Returns null when B2 is not configured.
  */
 export function resolveS3FetchBackend(
   backend?: WriteBackendConfig
@@ -61,24 +58,12 @@ export function resolveS3FetchBackend(
     return null;
   }
   const { bucketName, publicUrl } = writeBackendBucket(resolved);
-  if (resolved.kind === 'b2') {
-    return {
-      endpoint: {
-        endpoint: getB2Endpoint(resolved.config.region),
-        region: resolved.config.region,
-        accessKeyId: resolved.config.applicationKeyId,
-        secretAccessKey: resolved.config.applicationKey,
-      },
-      bucketName,
-      publicUrl,
-    };
-  }
   return {
     endpoint: {
-      endpoint: `https://${resolved.config.accountId}.r2.cloudflarestorage.com`,
-      region: 'auto',
-      accessKeyId: resolved.config.accessKeyId,
-      secretAccessKey: resolved.config.secretAccessKey,
+      endpoint: getB2Endpoint(resolved.config.region),
+      region: resolved.config.region,
+      accessKeyId: resolved.config.applicationKeyId,
+      secretAccessKey: resolved.config.applicationKey,
     },
     bucketName,
     publicUrl,
@@ -463,14 +448,32 @@ export class S3SignedFetchTransport {
       throw await toS3FetchError(response, 'AbortMultipartUpload');
     }
   }
+
+  /**
+   * DeleteObject via fetch (spec 281 §7.1). 404 resolves — S3
+   * deletes are idempotent, so a missing object is already in the
+   * desired end state. Any other non-2xx after retries throws via
+   * toS3FetchError, same as the other operations. Retries follow
+   * sendSigned's policy (429 + any 5xx + fetch throws, up to 2
+   * retries, Retry-After honoured capped at 2 s).
+   */
+  async deleteObject(key: string): Promise<void> {
+    const response = await this.sendSigned('DELETE', key);
+    if (response.status === 404) {
+      return;
+    }
+    if (!response.ok) {
+      throw await toS3FetchError(response, 'DeleteObject');
+    }
+  }
 }
 
 /**
- * Build a signed-fetch transport for the ACTIVE WRITE backend, or
- * null when no backend is configured. `backend` lets a caller that
- * already resolved the backend (the multipart routes) reuse it
- * instead of resolving twice; `fetchImpl` exists so tests can
- * inject a fake fetch.
+ * Build a signed-fetch transport for the B2 backend, or null when
+ * B2 is not configured. `backend` lets a caller that already
+ * resolved the backend (the multipart routes) reuse it instead of
+ * resolving twice; `fetchImpl` exists so tests can inject a fake
+ * fetch.
  */
 export function createS3FetchTransport(
   backend?: WriteBackendConfig,
@@ -489,69 +492,4 @@ export function createS3FetchTransport(
     bucketName: resolved.bucketName,
     publicUrl: resolved.publicUrl,
   };
-}
-
-/**
- * Resolve the R2 backend as a signed-fetch endpoint, or null when R2
- * is not configured. The write backend is B2 since the spec 259 flip;
- * pre-flip objects live in R2 only, so read paths that must still
- * find them probe R2 as the fallback.
- */
-export function resolveR2FetchBackend(): ResolvedS3FetchBackend | null {
-  const r2Config = getR2Config();
-  if (!r2Config) {
-    return null;
-  }
-  return resolveS3FetchBackend({ kind: 'r2', config: r2Config });
-}
-
-/**
- * Probe one key against the active write backend first, falling back
- * to R2 on a 404 when the write backend is B2 (spec 278). Returns
- * null when the object exists in neither backend, or when no backend
- * is configured at all. Any failure other than a 404 throws (fail
- * loud) — the caller maps it to its own unverified/500 response.
- * When the write backend already IS R2 there is nowhere else to
- * look, so it is probed exactly once.
- */
-async function probeAcrossBackends<T>(
-  probe: (transport: S3SignedFetchTransport) => Promise<T | null>,
-  fetchImpl?: typeof fetch
-): Promise<T | null> {
-  const writeBackend = getWriteBackendConfig();
-  if (writeBackend) {
-    const write = createS3FetchTransport(writeBackend, fetchImpl);
-    if (write) {
-      const found = await probe(write.transport);
-      if (found !== null) {
-        return found;
-      }
-      if (writeBackend.kind === 'r2') {
-        return null;
-      }
-    }
-  }
-  const r2 = resolveR2FetchBackend();
-  if (!r2) {
-    return null;
-  }
-  return probe(
-    new S3SignedFetchTransport(r2.endpoint, r2.bucketName, fetchImpl ?? globalThis.fetch)
-  );
-}
-
-/** HeadObject against the write backend first, R2 on 404 (see above). */
-export function headObjectWithR2Fallback(
-  key: string,
-  fetchImpl?: typeof fetch
-): Promise<S3ObjectMetadata | null> {
-  return probeAcrossBackends((transport) => transport.headObject(key), fetchImpl);
-}
-
-/** GetObject against the write backend first, R2 on 404 (see above). */
-export function getObjectWithR2Fallback(
-  key: string,
-  fetchImpl?: typeof fetch
-): Promise<S3ObjectBytes | null> {
-  return probeAcrossBackends((transport) => transport.getObject(key), fetchImpl);
 }

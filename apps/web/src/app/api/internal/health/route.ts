@@ -7,7 +7,7 @@ import {
 } from '@fbuploadpro/contracts';
 import { getSupabaseAdminClient } from '@/lib/auth/clients';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { createR2S3Client, getR2Config } from '@/lib/storage';
+import { createB2S3Client, getB2Config } from '@/lib/storage';
 
 /**
  * Internal health tier (spec 116). Authenticated only — never public.
@@ -28,7 +28,7 @@ export const HEARTBEAT_STALE_SECONDS = 180; // ~3 missed 1-minute ticks
  */
 export const POLL_GATE_STALE_SECONDS = 300;
 export const STUCK_PUBLISHING_MINUTES = 10; // matches the worker recovery threshold
-const R2_PROBE_TIMEOUT_MS = 1000;
+const B2_PROBE_TIMEOUT_MS = 1000;
 
 // Unified status vocabularies (Phase 7: the health tier measures the
 // unified world only — destinations + social_accounts, platform
@@ -133,12 +133,12 @@ export async function authorizeInternalRequest(
 }
 
 async function defaultCheckStorage(): Promise<boolean> {
-  const config = getR2Config();
+  const config = getB2Config();
   if (!config) return false;
   try {
-    const client = createR2S3Client(config);
+    const client = createB2S3Client(config);
     await client.send(new HeadBucketCommand({ Bucket: config.bucketName }), {
-      abortSignal: AbortSignal.timeout(R2_PROBE_TIMEOUT_MS),
+      abortSignal: AbortSignal.timeout(B2_PROBE_TIMEOUT_MS),
     });
     return true;
   } catch {

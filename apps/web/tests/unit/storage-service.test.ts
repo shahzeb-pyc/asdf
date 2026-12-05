@@ -1,12 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { MockStorageProvider, getMockStorageProvider } from '../helpers/mock-storage';
 import {
-  R2StorageProvider,
   B2StorageProvider,
-  DualStorageProvider,
   getStorageService,
   type B2Config,
-  type R2Config,
 } from '../../src/lib/storage';
 
 describe('Storage Service Providers', () => {
@@ -92,23 +89,23 @@ describe('Storage Service Providers', () => {
     });
   });
 
-  describe('R2StorageProvider', () => {
-    const fakeConfig: R2Config = {
-      accountId: 'fake_account',
-      accessKeyId: 'fake_key',
-      secretAccessKey: 'fake_secret',
-      bucketName: 'fake_bucket',
-      publicUrl: 'https://media.customdomain.com',
+  describe('B2StorageProvider', () => {
+    const fakeConfig: B2Config = {
+      applicationKeyId: 'b2_key_id',
+      applicationKey: 'b2_application_key',
+      bucketName: 'fbuploadpro-media-prod',
+      region: 'eu-central-003',
     };
+    const publicBase = 'https://media.customdomain.com';
 
-    it('computes public URLs correctly using config publicUrl', () => {
-      const provider = new R2StorageProvider(fakeConfig);
+    it('computes public URLs correctly using the shared public base', () => {
+      const provider = new B2StorageProvider(fakeConfig, publicBase);
       const url = provider.getPublicUrl('users/tenant-1/media/file.mp4');
       expect(url).toBe('https://media.customdomain.com/users/tenant-1/media/file.mp4');
     });
 
     it('percent-encodes non-ASCII path segments and preserves slashes (spec 257)', () => {
-      const provider = new R2StorageProvider(fakeConfig);
+      const provider = new B2StorageProvider(fakeConfig, publicBase);
       const url = provider.getPublicUrl(
         'users/tenant-1/publish-now-temp/aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa/कलयुग_का_महासंग्राम.mp4'
       );
@@ -118,7 +115,7 @@ describe('Storage Service Providers', () => {
     });
 
     it('percent-encodes spaces while leaving ASCII keys byte-identical', () => {
-      const provider = new R2StorageProvider(fakeConfig);
+      const provider = new B2StorageProvider(fakeConfig, publicBase);
       expect(provider.getPublicUrl('users/tenant-1/media/My Photo (1).jpg')).toBe(
         'https://media.customdomain.com/users/tenant-1/media/My%20Photo%20(1).jpg'
       );
@@ -132,7 +129,7 @@ describe('Storage Service Providers', () => {
       const fakeS3Client = { send: mockSend } as any;
       const body = new Uint8Array([10, 20, 30, 40]);
 
-      const provider = new R2StorageProvider(fakeConfig, fakeS3Client);
+      const provider = new B2StorageProvider(fakeConfig, publicBase, fakeS3Client);
       const res = await provider.putObject({
         key: 'users/tenant-1/media/file.mp4',
         body,
@@ -147,21 +144,37 @@ describe('Storage Service Providers', () => {
       });
     });
 
-    it('invokes client delete command upon deleteObject', async () => {
+    it('deletes via the signed-fetch transport, never the SDK (spec 281 §7.2)', async () => {
       const mockSend = vi.fn().mockResolvedValue({});
       const fakeS3Client = { send: mockSend } as any;
+      const transportDelete = vi.fn().mockResolvedValue(undefined);
+      const fakeTransport = { deleteObject: transportDelete } as any;
 
-      const provider = new R2StorageProvider(fakeConfig, fakeS3Client);
+      const provider = new B2StorageProvider(fakeConfig, publicBase, fakeS3Client, fakeTransport);
       await provider.deleteObject('users/tenant-1/media/file.mp4');
 
-      expect(mockSend).toHaveBeenCalledTimes(1);
+      expect(transportDelete).toHaveBeenCalledTimes(1);
+      expect(transportDelete).toHaveBeenCalledWith('users/tenant-1/media/file.mp4');
+      expect(mockSend).not.toHaveBeenCalled();
+    });
+
+    it('a transport delete failure fails loud', async () => {
+      const fakeS3Client = { send: vi.fn() } as any;
+      const fakeTransport = {
+        deleteObject: vi.fn().mockRejectedValue(new Error('InternalError')),
+      } as any;
+
+      const provider = new B2StorageProvider(fakeConfig, publicBase, fakeS3Client, fakeTransport);
+      await expect(provider.deleteObject('users/tenant-1/media/file.mp4')).rejects.toThrow(
+        'InternalError'
+      );
     });
 
     it('copies server-side with segments encoded and slashes literal', async () => {
       const mockSend = vi.fn().mockResolvedValue({});
       const fakeS3Client = { send: mockSend } as any;
 
-      const provider = new R2StorageProvider(fakeConfig, fakeS3Client);
+      const provider = new B2StorageProvider(fakeConfig, publicBase, fakeS3Client);
       await provider.copyObject({
         sourceKey: 'users/tenant-1/media/1/My Photo (1).jpg',
         destinationKey: 'users/tenant-1/post-media/uuid/My_Photo__1_.jpg',
@@ -172,8 +185,8 @@ describe('Storage Service Providers', () => {
         input: Record<string, unknown>;
       };
       expect(command.input).toEqual({
-        Bucket: 'fake_bucket',
-        CopySource: 'fake_bucket/users/tenant-1/media/1/My%20Photo%20(1).jpg',
+        Bucket: 'fbuploadpro-media-prod',
+        CopySource: 'fbuploadpro-media-prod/users/tenant-1/media/1/My%20Photo%20(1).jpg',
         Key: 'users/tenant-1/post-media/uuid/My_Photo__1_.jpg',
       });
     });
@@ -192,7 +205,7 @@ describe('Storage Service Providers', () => {
         .mockResolvedValueOnce({ Contents: [] });
       const fakeS3Client = { send: mockSend } as any;
 
-      const provider = new R2StorageProvider(fakeConfig, fakeS3Client);
+      const provider = new B2StorageProvider(fakeConfig, publicBase, fakeS3Client);
       const listed = await provider.listObjects({
         prefix: 'users/tenant-1/post-staging/',
       });
@@ -203,7 +216,7 @@ describe('Storage Service Providers', () => {
       ]);
       const first = mockSend.mock.calls[0][0] as { input: Record<string, unknown> };
       expect(first.input).toEqual({
-        Bucket: 'fake_bucket',
+        Bucket: 'fbuploadpro-media-prod',
         Prefix: 'users/tenant-1/post-staging/',
         MaxKeys: 1000,
       });
@@ -219,20 +232,22 @@ describe('Storage Service Providers', () => {
   });
 
   describe('getStorageService Factory', () => {
-    const setR2Env = () => {
-      process.env.R2_ACCOUNT_ID = 'prod_acc';
-      process.env.R2_ACCESS_KEY_ID = 'prod_key';
-      process.env.R2_SECRET_ACCESS_KEY = 'prod_secret';
-      process.env.R2_BUCKET_NAME = 'prod_bucket';
-      process.env.R2_PUBLIC_URL = 'https://cdn.example.com';
-    };
-
     const setB2Env = () => {
       process.env.B2_APPLICATION_KEY_ID = 'b2_key_id';
       process.env.B2_APPLICATION_KEY = 'b2_application_key';
       process.env.B2_BUCKET_NAME = 'fbuploadpro-media-prod';
       process.env.B2_REGION = 'eu-central-003';
       process.env.R2_PUBLIC_URL = 'https://media.vinsmokemedia.online';
+    };
+
+    // R2 credential vars are retired (spec 281): setting them must
+    // change nothing — there is no R2 provider left to select.
+    const setR2Env = () => {
+      process.env.R2_ACCOUNT_ID = 'prod_acc';
+      process.env.R2_ACCESS_KEY_ID = 'prod_key';
+      process.env.R2_SECRET_ACCESS_KEY = 'prod_secret';
+      process.env.R2_BUCKET_NAME = 'prod_bucket';
+      process.env.R2_PUBLIC_URL = 'https://cdn.example.com';
     };
 
     const clearStorageEnv = () => {
@@ -255,52 +270,61 @@ describe('Storage Service Providers', () => {
       expect(service).toBeInstanceOf(MockStorageProvider);
     });
 
-    it('throws in production when neither backend is configured, naming both backends', () => {
+    it('throws in production when no backend is configured, naming the B2 vars', () => {
       clearStorageEnv();
       (process.env as any).NODE_ENV = 'production';
 
       expect(() => getStorageService()).toThrow(
-        /No storage backend is configured in production.*Cloudflare R2.*Backblaze B2/
+        /No storage backend is configured in production.*Backblaze B2/
       );
     });
 
-    it('returns R2StorageProvider when valid R2 environment is configured', () => {
+    it('throws in production when B2 is configured but the public base is missing', () => {
       clearStorageEnv();
       (process.env as any).NODE_ENV = 'production';
-      setR2Env();
+      setB2Env();
+      delete process.env.R2_PUBLIC_URL;
 
-      const service = getStorageService();
-      expect(service).toBeInstanceOf(R2StorageProvider);
+      expect(() => getStorageService()).toThrow(/R2_PUBLIC_URL is missing/);
     });
 
-    it('returns B2StorageProvider when only B2 is configured (spec 259)', () => {
+    it('returns B2StorageProvider when B2 is configured (spec 259)', () => {
       clearStorageEnv();
       (process.env as any).NODE_ENV = 'production';
       setB2Env();
 
       const service = getStorageService();
       expect(service).toBeInstanceOf(B2StorageProvider);
-      expect(service).not.toBeInstanceOf(DualStorageProvider);
     });
 
-    it('returns DualStorageProvider when both B2 and R2 are configured (spec 259)', () => {
+    it('returns B2StorageProvider in development when B2 is configured', () => {
+      clearStorageEnv();
+      (process.env as any).NODE_ENV = 'test';
+      setB2Env();
+
+      const service = getStorageService();
+      expect(service).toBeInstanceOf(B2StorageProvider);
+    });
+
+    it('ignores R2 vars set alongside B2 (spec 281: no fallback)', () => {
       clearStorageEnv();
       (process.env as any).NODE_ENV = 'production';
       setR2Env();
       setB2Env();
 
       const service = getStorageService();
-      expect(service).toBeInstanceOf(DualStorageProvider);
+      expect(service).toBeInstanceOf(B2StorageProvider);
     });
 
-    it('returns the R2 provider in development when B2 is absent (byte-identical to today)', () => {
+    it('R2 vars alone select nothing — mock in test, throw in production', () => {
       clearStorageEnv();
       (process.env as any).NODE_ENV = 'test';
       setR2Env();
 
-      const service = getStorageService();
-      expect(service).toBeInstanceOf(R2StorageProvider);
-      expect(service).not.toBeInstanceOf(DualStorageProvider);
+      expect(getStorageService()).toBeInstanceOf(MockStorageProvider);
+
+      (process.env as any).NODE_ENV = 'production';
+      expect(() => getStorageService()).toThrow(/Backblaze B2/);
     });
   });
 });

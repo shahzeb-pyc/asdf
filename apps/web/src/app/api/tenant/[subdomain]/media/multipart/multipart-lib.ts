@@ -1,7 +1,6 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import {
   createB2S3Client,
-  createR2S3Client,
   getWriteBackendConfig,
   writeBackendBucket,
   type SingleBackendConfig,
@@ -24,8 +23,8 @@ import type { S3Client } from '@aws-sdk/client-s3';
  * worker) and keep the S3 client for presigning only (thumbnail /
  * part URLs are crypto, no live call), with the same session +
  * tenant + key-ownership checks as the single-PUT upload-url route.
- * The transport is built from the ACTIVE WRITE backend (spec 259):
- * B2 when configured, else R2.
+ * The transport is built from the B2 backend (spec 281: R2 is
+ * retired, there is no fallback).
  */
 
 export interface MultipartSession {
@@ -85,10 +84,7 @@ export function getMultipartBackend(): {
   }
   // The client is built here from the imported factory (not inside
   // storage.ts) so tests can fake the client at the factory seam.
-  const client =
-    backend.kind === 'b2'
-      ? createB2S3Client(backend.config)
-      : createR2S3Client(backend.config);
+  const client = createB2S3Client(backend.config);
   const resolved = createS3FetchTransport(backend);
   if (!resolved) {
     return NextResponse.json(

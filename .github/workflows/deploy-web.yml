@@ -108,17 +108,17 @@ jobs:
           INTERNAL_HEALTH_TOKEN: ${{ secrets.INTERNAL_HEALTH_TOKEN }}
           COOKIE_DOMAIN: ${{ secrets.COOKIE_DOMAIN }}
           R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
-          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
+          B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          B2_BUCKET_NAME: ${{ secrets.B2_BUCKET_NAME }}
+          B2_REGION: ${{ secrets.B2_REGION }}
           UPSTASH_REDIS_REST_URL: ${{ secrets.UPSTASH_REDIS_REST_URL }}
           UPSTASH_REDIS_REST_TOKEN: ${{ secrets.UPSTASH_REDIS_REST_TOKEN }}
           SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
           MAINTENANCE_MODE: ${{ secrets.MAINTENANCE_MODE }}
         run: |
           missing=""
-          for name in NEXT_PUBLIC_SUPABASE_URL NEXT_PUBLIC_SUPABASE_ANON_KEY NEXT_PUBLIC_APP_URL NEXT_PUBLIC_ROOT_DOMAIN NEXT_PUBLIC_SIGNUPS_ENABLED SUPABASE_SERVICE_ROLE_KEY TOKEN_ENCRYPTION_KEY POSTHOG_KEY POSTHOG_HOST INTERNAL_HEALTH_TOKEN COOKIE_DOMAIN R2_PUBLIC_URL R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_BUCKET_NAME UPSTASH_REDIS_REST_URL UPSTASH_REDIS_REST_TOKEN SESSION_SECRET MAINTENANCE_MODE; do
+          for name in NEXT_PUBLIC_SUPABASE_URL NEXT_PUBLIC_SUPABASE_ANON_KEY NEXT_PUBLIC_APP_URL NEXT_PUBLIC_ROOT_DOMAIN NEXT_PUBLIC_SIGNUPS_ENABLED SUPABASE_SERVICE_ROLE_KEY TOKEN_ENCRYPTION_KEY POSTHOG_KEY POSTHOG_HOST INTERNAL_HEALTH_TOKEN COOKIE_DOMAIN R2_PUBLIC_URL B2_APPLICATION_KEY_ID B2_APPLICATION_KEY B2_BUCKET_NAME B2_REGION UPSTASH_REDIS_REST_URL UPSTASH_REDIS_REST_TOKEN SESSION_SECRET MAINTENANCE_MODE; do
             if [ -z "${!name}" ]; then
               missing="$missing $name"
             fi
@@ -146,10 +146,6 @@ jobs:
           DOWNLOADER_EXTRACTOR_API_URL: ${{ secrets.DOWNLOADER_EXTRACTOR_API_URL }}
           DOWNLOAD_ENQUEUE_SECRET: ${{ secrets.DOWNLOAD_ENQUEUE_SECRET }}
           DOWNLOAD_CONSUMER_URL: ${{ secrets.DOWNLOAD_CONSUMER_URL }}
-          B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
-          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
-          B2_BUCKET_NAME: ${{ secrets.B2_BUCKET_NAME }}
-          B2_REGION: ${{ secrets.B2_REGION }}
         run: |
           {
             echo "list<<EOF"
@@ -161,10 +157,10 @@ jobs:
             echo "INTERNAL_HEALTH_TOKEN"
             echo "COOKIE_DOMAIN"
             echo "R2_PUBLIC_URL"
-            echo "R2_ACCOUNT_ID"
-            echo "R2_ACCESS_KEY_ID"
-            echo "R2_SECRET_ACCESS_KEY"
-            echo "R2_BUCKET_NAME"
+            echo "B2_APPLICATION_KEY_ID"
+            echo "B2_APPLICATION_KEY"
+            echo "B2_BUCKET_NAME"
+            echo "B2_REGION"
             echo "UPSTASH_REDIS_REST_URL"
             echo "UPSTASH_REDIS_REST_TOKEN"
             echo "SESSION_SECRET"
@@ -208,31 +204,15 @@ jobs:
             else
               echo "Download consumer URL is not set yet; deploying without it." >&2
             fi
-            # B2 vars (spec 270, phase 2c): optional, same pattern as
-            # above. The web app's storage accepts R2 OR B2
-            # (apps/web/src/lib/storage.ts), so a deploy without these
-            # stays green and keeps serving from R2; when they are set
-            # the worker flips to B2 writes.
-            if [ -n "$B2_APPLICATION_KEY_ID" ]; then
-              echo "B2_APPLICATION_KEY_ID"
-            else
-              echo "B2 application key ID is not set yet; deploying without it (storage keeps serving from R2)." >&2
-            fi
-            if [ -n "$B2_APPLICATION_KEY" ]; then
-              echo "B2_APPLICATION_KEY"
-            else
-              echo "B2 application key is not set yet; deploying without it (storage keeps serving from R2)." >&2
-            fi
-            if [ -n "$B2_BUCKET_NAME" ]; then
-              echo "B2_BUCKET_NAME"
-            else
-              echo "B2 bucket name is not set yet; deploying without it (storage keeps serving from R2)." >&2
-            fi
-            if [ -n "$B2_REGION" ]; then
-              echo "B2_REGION"
-            else
-              echo "B2 region is not set yet; deploying without it (storage keeps serving from R2)." >&2
-            fi
+            # B2 vars (spec 281): required now — R2 is retired and
+            # B2 is the only backend, so the check step above already
+            # fails the deploy when any of these is missing. They
+            # are echoed unconditionally, like the other required
+            # secrets.
+            echo "B2_APPLICATION_KEY_ID"
+            echo "B2_APPLICATION_KEY"
+            echo "B2_BUCKET_NAME"
+            echo "B2_REGION"
             echo "EOF"
           } >> $GITHUB_OUTPUT
 
@@ -269,10 +249,6 @@ jobs:
           INTERNAL_HEALTH_TOKEN: ${{ secrets.INTERNAL_HEALTH_TOKEN }}
           COOKIE_DOMAIN: ${{ secrets.COOKIE_DOMAIN }}
           R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
-          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
           UPSTASH_REDIS_REST_URL: ${{ secrets.UPSTASH_REDIS_REST_URL }}
           UPSTASH_REDIS_REST_TOKEN: ${{ secrets.UPSTASH_REDIS_REST_TOKEN }}
           SESSION_SECRET: ${{ secrets.SESSION_SECRET }}

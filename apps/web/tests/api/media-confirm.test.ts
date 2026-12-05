@@ -359,10 +359,10 @@ describe('createDefaultMediaStorageVerifier (spec 273)', () => {
   }
 
   beforeEach(() => {
-    process.env.R2_ACCOUNT_ID = 'test-account';
-    process.env.R2_ACCESS_KEY_ID = 'test-key';
-    process.env.R2_SECRET_ACCESS_KEY = 'test-secret';
-    process.env.R2_BUCKET_NAME = 'test-bucket';
+    process.env.B2_APPLICATION_KEY_ID = 'b2-key-id';
+    process.env.B2_APPLICATION_KEY = 'b2-key';
+    process.env.B2_BUCKET_NAME = 'test-bucket';
+    process.env.B2_REGION = 'eu-central-003';
     process.env.R2_PUBLIC_URL = 'https://media.fbuploadpro.com';
     fetchCalls.length = 0;
   });
@@ -372,7 +372,7 @@ describe('createDefaultMediaStorageVerifier (spec 273)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('verifies a stored object via a signed HEAD against the R2 endpoint', async () => {
+  it('verifies a stored object via a signed HEAD against the B2 endpoint', async () => {
     stubFetch([
       { status: 200, headers: { 'content-length': '51570', 'content-type': 'image/png' } },
     ]);
@@ -384,7 +384,7 @@ describe('createDefaultMediaStorageVerifier (spec 273)', () => {
     expect(fetchCalls).toHaveLength(1);
     expect(fetchCalls[0].method).toBe('HEAD');
     expect(fetchCalls[0].url).toBe(
-      `https://test-account.r2.cloudflarestorage.com/test-bucket/${key}`
+      `https://s3.eu-central-003.backblazeb2.com/test-bucket/${key}`
     );
   });
 

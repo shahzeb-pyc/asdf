@@ -1,16 +1,15 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import { authenticateAdminRoute } from '@/lib/route-auth';
 import { logServerError } from '@/lib/server-analytics';
-import { getR2Config, getWriteBackendConfig } from '@/lib/storage';
-import { getObjectWithR2Fallback } from '@/lib/storage-signed-fetch';
+import { getWriteBackendConfig } from '@/lib/storage';
+import { createS3FetchTransport } from '@/lib/storage-signed-fetch';
 import { getBillingAdminClient } from '@/lib/billing/route-helpers';
 
 /**
  * GET .../admin/payments/[paymentId]/screenshot
- * Admin only. Streams the payment screenshot from storage — the
- * active write backend first (B2 since the spec 259 flip), falling
- * back to R2 on 404 for pre-flip screenshots (spec 278) — via the
- * signed-fetch transport (spec 273), never the AWS SDK's live calls.
+ * Admin only. Streams the payment screenshot from B2 (spec 281:
+ * R2 is retired, there is no fallback) via the signed-fetch
+ * transport (spec 273), never the AWS SDK's live calls.
  * The screenshot is never given a public URL, and non-admins get
  * 403 before any storage access. The content type comes from
  * the stored key's extension, because the payment row stores
@@ -42,7 +41,7 @@ export async function GET(
     );
   }
 
-  if (!getWriteBackendConfig() && !getR2Config()) {
+  if (!getWriteBackendConfig()) {
     return NextResponse.json(
       { error: 'Screenshots are not available right now. Please try again.' },
       { status: 503 }
@@ -80,10 +79,10 @@ export async function GET(
     }
     const extension = key.split('.').pop() ?? '';
     const contentType = CONTENT_TYPES[extension] ?? 'application/octet-stream';
-    // A 404 in either backend answers null (missing screenshot
-    // below); any other failure throws, and the outer catch logs it
-    // and answers 500.
-    const object = await getObjectWithR2Fallback(key);
+    // A 404 answers null (missing screenshot below); any other
+    // failure throws, and the outer catch logs it and answers 500.
+    const fetched = createS3FetchTransport();
+    const object = fetched ? await fetched.transport.getObject(key) : null;
     if (!object) {
       return NextResponse.json(
         { error: 'SCREENSHOT_MISSING', message: 'This screenshot file is no longer available.' },

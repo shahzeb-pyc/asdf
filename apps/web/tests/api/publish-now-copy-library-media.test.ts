@@ -6,7 +6,7 @@ import { POST } from '@/app/api/tenant/[subdomain]/publishing/publish-now/copy-l
 /**
  * Publish Now library-copy endpoint (media/posting separation),
  * tested with mocked session, Supabase reads, and object storage —
- * no real database or R2 call. Covers: a library pick is copied
+ * no real database or storage call. Covers: a library pick is copied
  * server-side to a post-owned key (never served from the library
  * row at publish time), a copy failure fails loud with no
  * post-owned key, and a foreign library row is rejected.
@@ -30,13 +30,7 @@ let copiedPairs: Array<{ sourceKey: string; destinationKey: string }> = [];
 let copyShouldFail = false;
 
 vi.mock('@/lib/storage', () => ({
-  getR2Config: () => ({
-    accountId: 'acct',
-    accessKeyId: 'key',
-    secretAccessKey: 'secret',
-    bucket: 'bucket',
-    publicUrl: 'https://media.example.com',
-  }),
+  getPublicBaseUrl: () => 'https://media.example.com',
   getStorageService: () => ({
     copyObject: async ({
       sourceKey,
@@ -45,7 +39,7 @@ vi.mock('@/lib/storage', () => ({
       sourceKey: string;
       destinationKey: string;
     }) => {
-      if (copyShouldFail) throw new Error('R2 down');
+      if (copyShouldFail) throw new Error('storage down');
       copiedPairs.push({ sourceKey, destinationKey });
     },
     getPublicUrl: (key: string) => `https://media.example.com/${key}`,

@@ -3,6 +3,7 @@ import {
   DeleteMediaItemResponseSchema,
   type IStorageService,
   MediaItemResponseSchema,
+  type StorageDeleteFailure,
   UpdateMediaItemRequestSchema,
   type DatabaseClient,
   type DatabaseMediaItemRow,
@@ -15,7 +16,7 @@ import {
   MEDIA_STORAGE_READ_ONLY_MESSAGE,
   isMediaStorageReadOnly,
 } from '@/lib/billing/storage-quota';
-import { getStorageService } from '../../../../../../lib/storage';
+import { getStorageService, deleteStorageKeysBounded } from '../../../../../../lib/storage';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 const UUID_REGEX =
@@ -176,7 +177,7 @@ export async function handleUpdateMedia(
     logServerError('[media] storage read-only check failed', err, { source: 'media' });
   }
 
-  // Eliminate base64 data-URL bloat: upload to R2 if storageService is available
+  // Eliminate base64 data-URL bloat: upload to storage if storageService is available
   let resolvedThumbnailUrl = parsed.data.thumbnailUrl;
   let resolvedThumbnailKey = parsed.data.thumbnailKey;
 
@@ -199,7 +200,7 @@ export async function handleUpdateMedia(
         resolvedThumbnailUrl = putResult.publicUrl || storage.getPublicUrl(key);
       }
     } catch (_e) {
-      // Keep data: URL fallback in test environments without R2 credentials
+      // Keep data: URL fallback in test environments without storage credentials
     }
 
     if (process.env.NODE_ENV === 'production' && resolvedThumbnailUrl?.startsWith('data:')) {
@@ -294,8 +295,13 @@ export async function handleUpdateMedia(
       const storage = storageService ?? getStorageService();
       try {
         await storage.deleteObject(previousThumbnailKey);
-      } catch (_e) {
-        // Continue even if old R2 thumbnail cleanup fails
+      } catch (err) {
+        // Best-effort cleanup of the superseded thumbnail: the row
+        // update already succeeded, so log loudly and continue.
+        logServerError('[media] failed to delete superseded thumbnail', err, {
+          source: 'media',
+          key: previousThumbnailKey,
+        });
       }
     }
 
@@ -369,8 +375,13 @@ export async function handleUpdateMedia(
     const storage = storageService ?? getStorageService();
     try {
       await storage.deleteObject(previousThumbnailKey);
-    } catch (_e) {
-      // Continue even if old R2 thumbnail cleanup fails
+    } catch (err) {
+      // Best-effort cleanup of the superseded thumbnail: the row
+      // update already succeeded, so log loudly and continue.
+      logServerError('[media] failed to delete superseded thumbnail', err, {
+        source: 'media',
+        key: previousThumbnailKey,
+      });
     }
   }
 
@@ -409,13 +420,21 @@ export async function handleDeleteMedia(
     const item = rows[0];
     const storage = storageService ?? getStorageService();
     const storageKeys = [item.storage_key, item.thumbnail_key].filter(Boolean) as string[];
-    await Promise.all(
-      storageKeys.map((key) =>
-        storage.deleteObject(key).catch((err) => {
-          console.error(`Failed to delete storage key ${key}:`, err);
-        })
-      )
-    );
+    // Fail-safe delete (spec 281 §7.4) — a failed storage delete
+    // keeps the row and answers 500 with the failed keys. The old
+    // code swallowed storage errors and deleted the row anyway (the
+    // Dec 3–5 bug). A retry is idempotent: the transport treats
+    // 404 as success.
+    const { failed } = await deleteStorageKeysBounded(storage, storageKeys);
+    if (failed.length > 0) {
+      const failureBody: StorageDeleteFailure = {
+        error: 'STORAGE_DELETE_FAILED',
+        message: `Could not delete ${failed.length} storage object${failed.length === 1 ? '' : 's'}; the media row was kept. Please try again.`,
+        failedKeys: failed,
+        affectedCount: 0,
+      };
+      return NextResponse.json(failureBody, { status: 500 });
+    }
 
     await dbClient.query(
       `DELETE FROM media_items WHERE id = $1 AND user_id = $2`,
@@ -448,13 +467,17 @@ export async function handleDeleteMedia(
 
   const storage = storageService ?? getStorageService();
   const storageKeys = [(item as Record<string, unknown>).storage_key, (item as Record<string, unknown>).thumbnail_key].filter(Boolean) as string[];
-  await Promise.all(
-    storageKeys.map((key) =>
-      storage.deleteObject(key).catch((err) => {
-        console.error(`Failed to delete storage key ${key}:`, err);
-      })
-    )
-  );
+  // Fail-safe delete (spec 281 §7.4): see the legacy path above.
+  const { failed } = await deleteStorageKeysBounded(storage, storageKeys);
+  if (failed.length > 0) {
+    const failureBody: StorageDeleteFailure = {
+      error: 'STORAGE_DELETE_FAILED',
+      message: `Could not delete ${failed.length} storage object${failed.length === 1 ? '' : 's'}; the media row was kept. Please try again.`,
+      failedKeys: failed,
+      affectedCount: 0,
+    };
+    return NextResponse.json(failureBody, { status: 500 });
+  }
 
   await supabase
     .from('media_items')

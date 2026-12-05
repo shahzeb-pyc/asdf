@@ -95,11 +95,10 @@ describe('Web Application Health Probe (/api/health)', () => {
       NEXT_PUBLIC_SUPABASE_URL: 'https://example.supabase.co',
       NEXT_PUBLIC_SUPABASE_ANON_KEY: 'anon-key-value',
       SUPABASE_SERVICE_ROLE_KEY: 'service-role-key-value',
-      R2_ACCOUNT_ID: 'r2-account',
-      R2_ACCESS_KEY_ID: 'r2-access',
-      R2_SECRET_ACCESS_KEY: 'r2-secret',
-      R2_BUCKET_NAME: 'media-bucket',
-      R2_PUBLIC_URL: 'https://cdn.example.com',
+      B2_APPLICATION_KEY_ID: 'b2-key-id',
+      B2_APPLICATION_KEY: 'b2-key',
+      B2_BUCKET_NAME: 'fbuploadpro-media-prod',
+      B2_REGION: 'eu-central-003',
     };
 
     it('probes the Supabase Auth health endpoint with the anon key', async () => {
@@ -165,13 +164,13 @@ describe('Web Application Health Probe (/api/health)', () => {
       expect(res.payload.checks.config).toBe(false);
     });
 
-    it('flips to unhealthy when R2 is not configured', async () => {
+    it('flips to unhealthy when B2 is not configured', async () => {
       const fetchFn = vi.fn().mockResolvedValue({ ok: true });
       const env: Record<string, string | undefined> = {
         ...baseEnv,
         TOKEN_ENCRYPTION_KEY: VALID_TOKEN_KEY,
       };
-      delete env.R2_BUCKET_NAME;
+      delete env.B2_BUCKET_NAME;
       const res = await probeHealth(healthyDb() as DatabaseClient, 2000, {
         env,
         fetchFn: fetchFn as unknown as typeof fetch,

@@ -1,25 +1,26 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { S3Client } from '@aws-sdk/client-s3';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import {
-  R2StorageProvider,
   B2StorageProvider,
-  DualStorageProvider,
+  S3StorageProvider,
   createB2S3Client,
-  createR2S3Client,
-  createWriteBackendClient,
+  deleteStorageKeysBounded,
   getWriteBackendConfig,
   isStorageNotFoundError,
   writeBackendBucket,
   type B2Config,
-  type R2Config,
 } from '../../src/lib/storage';
 import { getMultipartBackend } from '../../src/app/api/tenant/[subdomain]/media/multipart/multipart-lib';
 import { probeHealth } from '../../src/app/api/health/route';
 import type { DatabaseClient } from '@fbuploadpro/contracts';
 
 /**
- * Dual-backend behaviour (spec 259). Every test runs against in-memory
- * fake S3 clients — no live B2 (or R2) is ever touched.
+ * Single-backend behaviour (spec 281): B2 is the only provider.
+ * Every test runs against in-memory fake S3 clients and a fake
+ * signed-fetch transport — no live B2 is ever touched.
  */
 
 const B2_REGION = 'eu-central-003';
@@ -30,14 +31,6 @@ const b2Config: B2Config = {
   applicationKey: 'b2_application_key',
   bucketName: 'fbuploadpro-media-prod',
   region: B2_REGION,
-};
-
-const r2Config: R2Config = {
-  accountId: 'fake_account',
-  accessKeyId: 'fake_key',
-  secretAccessKey: 'fake_secret',
-  bucketName: 'fake_bucket',
-  publicUrl: PUBLIC_BASE,
 };
 
 function notFoundError(): Error {
@@ -74,7 +67,6 @@ class FakeS3Client {
   readonly store = new Map<string, StoredObject>();
   readonly calls: FakeCall[] = [];
   failGetWith: Error | null = null;
-  failDeleteWith: Error | null = null;
 
   constructor(readonly bucketName: string) {}
 
@@ -103,11 +95,6 @@ class FakeS3Client {
           Body: { transformToByteArray: async () => entry.body },
           ContentType: entry.contentType,
         };
-      }
-      case 'DeleteObjectCommand': {
-        if (this.failDeleteWith) throw this.failDeleteWith;
-        this.store.delete(input.Key as string);
-        return {};
       }
       case 'CopyObjectCommand': {
         const copySource = input.CopySource as string;
@@ -140,16 +127,31 @@ class FakeS3Client {
   }
 }
 
-function buildDual(): {
-  dual: DualStorageProvider;
-  b2Client: FakeS3Client;
-  r2Client: FakeS3Client;
+/** Fake signed-fetch transport: records deletes, never touches a network. */
+class FakeTransport {
+  readonly deletedKeys: string[] = [];
+  failWith: Error | null = null;
+
+  async deleteObject(key: string): Promise<void> {
+    if (this.failWith) throw this.failWith;
+    this.deletedKeys.push(key);
+  }
+}
+
+function buildB2(): {
+  provider: B2StorageProvider;
+  client: FakeS3Client;
+  transport: FakeTransport;
 } {
-  const b2Client = new FakeS3Client(b2Config.bucketName);
-  const r2Client = new FakeS3Client(r2Config.bucketName);
-  const write = new B2StorageProvider(b2Config, PUBLIC_BASE, b2Client as never);
-  const read = new R2StorageProvider(r2Config, r2Client as never);
-  return { dual: new DualStorageProvider(write, read), b2Client, r2Client };
+  const client = new FakeS3Client(b2Config.bucketName);
+  const transport = new FakeTransport();
+  const provider = new B2StorageProvider(
+    b2Config,
+    PUBLIC_BASE,
+    client as never,
+    transport as never
+  );
+  return { provider, client, transport };
 }
 
 async function clientHostname(client: S3Client): Promise<string> {
@@ -158,148 +160,103 @@ async function clientHostname(client: S3Client): Promise<string> {
   return endpoint.hostname;
 }
 
-describe('DualStorageProvider (spec 259)', () => {
-  it('writes go to the write backend only', async () => {
-    const { dual, b2Client, r2Client } = buildDual();
+describe('B2StorageProvider (spec 281)', () => {
+  it('writes go to the B2 bucket', async () => {
+    const { provider, client } = buildB2();
     const body = new Uint8Array([1, 2, 3]);
 
-    const result = await dual.putObject({ key: 'users/u1/media/a.mp4', body, contentType: 'video/mp4' });
+    const result = await provider.putObject({ key: 'users/u1/media/a.mp4', body, contentType: 'video/mp4' });
 
     expect(result.key).toBe('users/u1/media/a.mp4');
     expect(result.publicUrl).toBe(`${PUBLIC_BASE}/users/u1/media/a.mp4`);
-    expect(b2Client.store.get('users/u1/media/a.mp4')?.body).toEqual(body);
-    expect(r2Client.store.size).toBe(0);
-    expect(r2Client.calls).toEqual([]);
+    expect(client.store.get('users/u1/media/a.mp4')?.body).toEqual(body);
   });
 
-  it('presigned upload URL host is the write backend endpoint', async () => {
-    const b2Provider = new B2StorageProvider(b2Config, PUBLIC_BASE);
-    const b2Result = await b2Provider.getPresignedUploadUrl({
+  it('presigned upload URL host is the B2 endpoint', async () => {
+    // Real client (not the fake): presigning reads the client's
+    // endpoint config, which the in-memory fake does not carry.
+    const provider = new B2StorageProvider(b2Config, PUBLIC_BASE);
+    const result = await provider.getPresignedUploadUrl({
       key: 'users/u1/media/a.mp4',
       contentType: 'video/mp4',
     });
     // B2 presigns virtual-hosted style: the bucket is a subdomain of
     // the S3 endpoint host.
-    expect(new URL(b2Result.uploadUrl).hostname).toBe(
+    expect(new URL(result.uploadUrl).hostname).toBe(
       'fbuploadpro-media-prod.s3.eu-central-003.backblazeb2.com'
     );
-    expect(b2Result.publicUrl).toBe(`${PUBLIC_BASE}/users/u1/media/a.mp4`);
-
-    const r2Provider = new R2StorageProvider(r2Config);
-    const r2Result = await r2Provider.getPresignedUploadUrl({
-      key: 'users/u1/media/a.mp4',
-      contentType: 'video/mp4',
-    });
-    expect(new URL(r2Result.uploadUrl).hostname).toBe('fake_account.r2.cloudflarestorage.com');
+    expect(result.publicUrl).toBe(`${PUBLIC_BASE}/users/u1/media/a.mp4`);
   });
 
-  it('getPublicUrl is the shared public base for both backends', () => {
-    const { dual } = buildDual();
-    expect(dual.getPublicUrl('users/u1/media/a.mp4')).toBe(
+  it('getPublicUrl is the shared public base', () => {
+    const { provider } = buildB2();
+    expect(provider.getPublicUrl('users/u1/media/a.mp4')).toBe(
       `${PUBLIC_BASE}/users/u1/media/a.mp4`
     );
   });
 
-  it('cross-backend copy: source only on R2 lands on B2 with the same bytes', async () => {
-    const { dual, b2Client, r2Client } = buildDual();
-    const bytes = new Uint8Array([9, 8, 7, 6]);
-    r2Client.seed('users/u1/media/old.mp4', bytes, 'video/mp4');
-
-    await dual.copyObject({
-      sourceKey: 'users/u1/media/old.mp4',
-      destinationKey: 'users/u1/post-media/x/old.mp4',
-    });
-
-    const copied = b2Client.store.get('users/u1/post-media/x/old.mp4');
-    expect(copied?.body).toEqual(bytes);
-    expect(copied?.contentType).toBe('video/mp4');
-    // The write backend tried its server-side copy first (missed),
-    // then streamed the bytes across from R2.
-    expect(b2Client.calls.map((call) => call.name)).toContain('CopyObjectCommand');
-    expect(b2Client.calls.map((call) => call.name)).toContain('PutObjectCommand');
-    expect(r2Client.calls.map((call) => call.name)).toContain('GetObjectCommand');
-    // The R2 original is untouched — the backfill owns the R2 copy.
-    expect(r2Client.store.get('users/u1/media/old.mp4')?.body).toEqual(bytes);
-  });
-
-  it('copy: source on the write backend takes the server-side path, R2 untouched', async () => {
-    const { dual, b2Client, r2Client } = buildDual();
+  it('copy: source on B2 takes the server-side path', async () => {
+    const { provider, client } = buildB2();
     const bytes = new Uint8Array([4, 5, 6]);
-    b2Client.seed('users/u1/media/new.mp4', bytes, 'video/mp4');
+    client.seed('users/u1/media/new.mp4', bytes, 'video/mp4');
 
-    await dual.copyObject({
+    await provider.copyObject({
       sourceKey: 'users/u1/media/new.mp4',
       destinationKey: 'users/u1/post-media/x/new.mp4',
     });
 
-    expect(b2Client.store.get('users/u1/post-media/x/new.mp4')?.body).toEqual(bytes);
-    expect(r2Client.calls).toEqual([]);
-    expect(b2Client.calls.map((call) => call.name)).toEqual(['CopyObjectCommand']);
+    expect(client.store.get('users/u1/post-media/x/new.mp4')?.body).toEqual(bytes);
+    expect(client.calls.map((call) => call.name)).toEqual(['CopyObjectCommand']);
   });
 
   it('copy: source on neither backend fails loud', async () => {
-    const { dual } = buildDual();
+    const { provider } = buildB2();
     await expect(
-      dual.copyObject({ sourceKey: 'users/u1/media/gone.mp4', destinationKey: 'users/u1/post-media/x/gone.mp4' })
-    ).rejects.toThrow(/source object not found on either backend/);
+      provider.copyObject({ sourceKey: 'users/u1/media/gone.mp4', destinationKey: 'users/u1/post-media/x/gone.mp4' })
+    ).rejects.toThrow('NoSuchKey');
   });
 
-  it('copy: a non-NotFound read failure fails loud instead of falling back silently', async () => {
-    const { dual, r2Client } = buildDual();
-    r2Client.failGetWith = serverError();
-    await expect(
-      dual.copyObject({ sourceKey: 'users/u1/media/old.mp4', destinationKey: 'users/u1/post-media/x/old.mp4' })
-    ).rejects.toThrow('InternalError');
+  it('delete goes through the signed-fetch transport, never the SDK', async () => {
+    const { provider, client, transport } = buildB2();
+    client.seed('users/u1/media/a.mp4', new Uint8Array([1]));
+
+    await provider.deleteObject('users/u1/media/a.mp4');
+
+    expect(transport.deletedKeys).toEqual(['users/u1/media/a.mp4']);
+    expect(client.calls.map((call) => call.name)).not.toContain('DeleteObjectCommand');
   });
 
-  it('dual delete: object on R2 only is deleted from R2', async () => {
-    const { dual, b2Client, r2Client } = buildDual();
-    r2Client.seed('users/u1/media/old.mp4', new Uint8Array([1]));
-
-    await dual.deleteObject('users/u1/media/old.mp4');
-
-    expect(r2Client.store.has('users/u1/media/old.mp4')).toBe(false);
-    expect(b2Client.calls.map((call) => call.name)).toEqual(['DeleteObjectCommand']);
-    expect(r2Client.calls.map((call) => call.name)).toEqual(['DeleteObjectCommand']);
+  it('delete: a transport failure fails loud', async () => {
+    const { provider, transport } = buildB2();
+    transport.failWith = serverError();
+    await expect(provider.deleteObject('users/u1/media/a.mp4')).rejects.toThrow('InternalError');
   });
 
-  it('dual delete: object on B2 is deleted from B2', async () => {
-    const { dual, b2Client, r2Client } = buildDual();
-    b2Client.seed('users/u1/media/new.mp4', new Uint8Array([1]));
-
-    await dual.deleteObject('users/u1/media/new.mp4');
-
-    expect(b2Client.store.has('users/u1/media/new.mp4')).toBe(false);
-    expect(r2Client.store.has('users/u1/media/new.mp4')).toBe(false);
+  it('delete: a provider built without a transport throws instead of silently keeping the object', async () => {
+    const client = new FakeS3Client(b2Config.bucketName);
+    const provider = new S3StorageProvider(
+      { bucketName: b2Config.bucketName, publicUrl: PUBLIC_BASE },
+      client as never
+    );
+    await expect(provider.deleteObject('users/u1/media/a.mp4')).rejects.toThrow(
+      /no signed-fetch transport/
+    );
   });
 
-  it('dual delete: a failure on either backend fails loud', async () => {
-    const { dual, r2Client } = buildDual();
-    r2Client.failDeleteWith = serverError();
-    await expect(dual.deleteObject('users/u1/media/old.mp4')).rejects.toThrow('InternalError');
-  });
+  it('listObjects returns the B2 entries for the prefix', async () => {
+    const { provider, client } = buildB2();
+    const date = new Date('2026-11-26T00:00:00.000Z');
+    client.seed('users/u1/post-staging/a.mp4', new Uint8Array([1]), 'video/mp4', date);
+    client.seed('users/u1/post-staging/b.mp4', new Uint8Array([2]), 'video/mp4', date);
+    client.seed('users/u1/other/c.mp4', new Uint8Array([3]), 'video/mp4', date);
 
-  it('listObjects returns the union of both backends, deduplicated by key', async () => {
-    const { dual, b2Client, r2Client } = buildDual();
-    const b2Date = new Date('2026-11-26T00:00:00.000Z');
-    const r2Date = new Date('2026-11-20T00:00:00.000Z');
-    b2Client.seed('users/u1/post-staging/b2-only.mp4', new Uint8Array([1]), 'video/mp4', b2Date);
-    b2Client.seed('users/u1/post-staging/shared.mp4', new Uint8Array([2]), 'video/mp4', b2Date);
-    r2Client.seed('users/u1/post-staging/r2-only.mp4', new Uint8Array([3]), 'video/mp4', r2Date);
-    r2Client.seed('users/u1/post-staging/shared.mp4', new Uint8Array([4]), 'video/mp4', r2Date);
-
-    const listed = await dual.listObjects({ prefix: 'users/u1/post-staging/' });
+    const listed = await provider.listObjects({ prefix: 'users/u1/post-staging/' });
 
     expect(listed.map((entry) => entry.key).sort()).toEqual([
-      'users/u1/post-staging/b2-only.mp4',
-      'users/u1/post-staging/r2-only.mp4',
-      'users/u1/post-staging/shared.mp4',
+      'users/u1/post-staging/a.mp4',
+      'users/u1/post-staging/b.mp4',
     ]);
-    // On a collision the write backend's entry wins.
-    expect(listed.find((entry) => entry.key === 'users/u1/post-staging/shared.mp4')).toEqual({
-      key: 'users/u1/post-staging/shared.mp4',
-      lastModified: b2Date,
-    });
+    expect(listed[0]).toEqual({ key: 'users/u1/post-staging/a.mp4', lastModified: date });
   });
 
   it('isStorageNotFoundError recognises every NotFound spelling', () => {
@@ -313,7 +270,62 @@ describe('DualStorageProvider (spec 259)', () => {
   });
 });
 
-describe('Write-backend client selection (spec 259)', () => {
+describe('deleteStorageKeysBounded (spec 281 §7.3)', () => {
+  it('caps in-flight deletes at 10', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const storage = {
+      deleteObject: async (_key: string) => {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        inFlight--;
+      },
+    };
+    const keys = Array.from({ length: 25 }, (_, i) => `users/u1/media/${i}.mp4`);
+
+    const result = await deleteStorageKeysBounded(storage, keys);
+
+    expect(result.succeeded).toHaveLength(25);
+    expect(result.failed).toEqual([]);
+    expect(maxInFlight).toBeLessThanOrEqual(10);
+    // Parallelism is real, not serial: more than one in flight.
+    expect(maxInFlight).toBeGreaterThan(1);
+  });
+
+  it('reports per-key failures without failing fast', async () => {
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const deleted: string[] = [];
+      const storage = {
+        deleteObject: async (key: string) => {
+          if (key === 'users/u1/media/bad.mp4') throw new Error('boom');
+          deleted.push(key);
+        },
+      };
+      const result = await deleteStorageKeysBounded(storage, [
+        'users/u1/media/a.mp4',
+        'users/u1/media/bad.mp4',
+        'users/u1/media/c.mp4',
+      ]);
+      expect(result.succeeded).toEqual(['users/u1/media/a.mp4', 'users/u1/media/c.mp4']);
+      expect(result.failed).toEqual(['users/u1/media/bad.mp4']);
+      expect(deleted).toEqual(['users/u1/media/a.mp4', 'users/u1/media/c.mp4']);
+      expect(consoleSpy).toHaveBeenCalled();
+    } finally {
+      consoleSpy.mockRestore();
+    }
+  });
+
+  it('an empty key list deletes nothing and succeeds', async () => {
+    const storage = { deleteObject: vi.fn() };
+    const result = await deleteStorageKeysBounded(storage, []);
+    expect(result).toEqual({ succeeded: [], failed: [] });
+    expect(storage.deleteObject).not.toHaveBeenCalled();
+  });
+});
+
+describe('Write-backend config (spec 281)', () => {
   const originalEnv = process.env;
 
   beforeEach(() => {
@@ -324,14 +336,6 @@ describe('Write-backend client selection (spec 259)', () => {
     process.env = originalEnv;
   });
 
-  const setR2Env = () => {
-    process.env.R2_ACCOUNT_ID = 'prod_acc';
-    process.env.R2_ACCESS_KEY_ID = 'prod_key';
-    process.env.R2_SECRET_ACCESS_KEY = 'prod_secret';
-    process.env.R2_BUCKET_NAME = 'prod_bucket';
-    process.env.R2_PUBLIC_URL = PUBLIC_BASE;
-  };
-
   const setB2Env = () => {
     process.env.B2_APPLICATION_KEY_ID = 'b2_key_id';
     process.env.B2_APPLICATION_KEY = 'b2_application_key';
@@ -341,10 +345,6 @@ describe('Write-backend client selection (spec 259)', () => {
   };
 
   const clearStorageEnv = () => {
-    delete process.env.R2_ACCOUNT_ID;
-    delete process.env.R2_ACCESS_KEY_ID;
-    delete process.env.R2_SECRET_ACCESS_KEY;
-    delete process.env.R2_BUCKET_NAME;
     delete process.env.R2_PUBLIC_URL;
     delete process.env.B2_APPLICATION_KEY_ID;
     delete process.env.B2_APPLICATION_KEY;
@@ -352,57 +352,24 @@ describe('Write-backend client selection (spec 259)', () => {
     delete process.env.B2_REGION;
   };
 
-  it('getWriteBackendConfig returns the B2 config when both backends are configured', async () => {
+  it('getWriteBackendConfig returns the B2 config when B2 is configured', async () => {
     clearStorageEnv();
-    setR2Env();
     setB2Env();
 
     const backend = getWriteBackendConfig();
     expect(backend).not.toBeNull();
-    expect(backend?.kind).toBe('b2');
-    if (backend?.kind !== 'b2') return;
-    expect(backend.config.bucketName).toBe('fbuploadpro-media-prod');
-    expect(backend.publicUrl).toBe(PUBLIC_BASE);
-    expect(writeBackendBucket(backend)).toEqual({
+    expect(backend?.config.bucketName).toBe('fbuploadpro-media-prod');
+    expect(backend?.publicUrl).toBe(PUBLIC_BASE);
+    expect(writeBackendBucket(backend!)).toEqual({
       bucketName: 'fbuploadpro-media-prod',
       publicUrl: PUBLIC_BASE,
     });
-    const client = createWriteBackendClient(backend);
+    const client = createB2S3Client(backend!.config);
     expect(await clientHostname(client)).toBe('s3.eu-central-003.backblazeb2.com');
     client.destroy();
   });
 
-  it('getWriteBackendConfig returns the B2 config when only B2 is configured', async () => {
-    clearStorageEnv();
-    setB2Env();
-
-    const backend = getWriteBackendConfig();
-    expect(backend?.kind).toBe('b2');
-    if (backend?.kind !== 'b2') return;
-    expect(backend.config.bucketName).toBe('fbuploadpro-media-prod');
-    const client = createB2S3Client(backend.config);
-    expect(await clientHostname(client)).toBe('s3.eu-central-003.backblazeb2.com');
-    client.destroy();
-  });
-
-  it('getWriteBackendConfig returns the R2 config when only R2 is configured', async () => {
-    clearStorageEnv();
-    setR2Env();
-
-    const backend = getWriteBackendConfig();
-    expect(backend?.kind).toBe('r2');
-    if (backend?.kind !== 'r2') return;
-    expect(backend.config.bucketName).toBe('prod_bucket');
-    expect(writeBackendBucket(backend)).toEqual({
-      bucketName: 'prod_bucket',
-      publicUrl: PUBLIC_BASE,
-    });
-    const client = createR2S3Client(backend.config);
-    expect(await clientHostname(client)).toBe('prod_acc.r2.cloudflarestorage.com');
-    client.destroy();
-  });
-
-  it('getWriteBackendConfig returns null when neither backend is configured', () => {
+  it('getWriteBackendConfig returns null when no backend is configured', () => {
     clearStorageEnv();
     expect(getWriteBackendConfig()).toBeNull();
   });
@@ -414,9 +381,8 @@ describe('Write-backend client selection (spec 259)', () => {
     expect(getWriteBackendConfig()).toBeNull();
   });
 
-  it('multipart backend uses the write backend (B2 when configured)', async () => {
+  it('multipart backend uses B2 when configured', async () => {
     clearStorageEnv();
-    setR2Env();
     setB2Env();
 
     const result = getMultipartBackend();
@@ -426,18 +392,6 @@ describe('Write-backend client selection (spec 259)', () => {
     expect(result.config.bucketName).toBe('fbuploadpro-media-prod');
     expect(result.config.publicUrl).toBe(PUBLIC_BASE);
     expect(await clientHostname(result.client)).toBe('s3.eu-central-003.backblazeb2.com');
-  });
-
-  it('multipart backend uses R2 when only R2 is configured', async () => {
-    clearStorageEnv();
-    setR2Env();
-
-    const result = getMultipartBackend();
-    expect('client' in result).toBe(true);
-    expect('transport' in result).toBe(true);
-    if (!('client' in result)) return;
-    expect(result.config.bucketName).toBe('prod_bucket');
-    expect(await clientHostname(result.client)).toBe('prod_acc.r2.cloudflarestorage.com');
   });
 
   it('multipart backend returns 503 when no backend is configured', async () => {
@@ -488,5 +442,58 @@ describe('Health storage check with B2 only (spec 259)', () => {
     });
     expect(res.statusCode).toBe(503);
     expect(res.payload.checks.config).toBe(false);
+  });
+});
+
+describe('R2-removal regression (spec 281 §10)', () => {
+  // Banned identifiers: every R2 integration point the spec removes.
+  // R2_PUBLIC_URL is deliberately NOT in this list — it is the shared
+  // public base (spec §6.4), not a credential, and it stays.
+  const BANNED = [
+    'getR2Config',
+    'createR2S3Client',
+    'R2StorageProvider',
+    'DualStorageProvider',
+    'R2ConfigSchema',
+    'R2Config',
+    'resolveR2FetchBackend',
+    'headObjectWithR2Fallback',
+    'getObjectWithR2Fallback',
+    'R2_ACCOUNT_ID',
+    'R2_ACCESS_KEY_ID',
+    'R2_SECRET_ACCESS_KEY',
+    'R2_BUCKET_NAME',
+    'R2_MEDIA_DEV_URL',
+    'R2_BUFFER_DEV_URL',
+    'createWriteBackendClient',
+  ];
+
+  function readFilesRecursively(dir: string): string[] {
+    const out: string[] = [];
+    for (const entry of readdirSync(dir)) {
+      const full = join(dir, entry);
+      if (statSync(full).isDirectory()) {
+        out.push(...readFilesRecursively(full));
+      } else if (/\.(ts|tsx)$/.test(entry)) {
+        out.push(full);
+      }
+    }
+    return out;
+  }
+
+  it('no banned R2 identifier remains in apps/web/src', () => {
+    const srcDir = fileURLToPath(new URL('../../src', import.meta.url));
+    const files = readFilesRecursively(srcDir);
+    expect(files.length).toBeGreaterThan(0);
+    const hits: string[] = [];
+    for (const file of files) {
+      const content = readFileSync(file, 'utf8');
+      for (const banned of BANNED) {
+        if (content.includes(banned)) {
+          hits.push(`${file}: ${banned}`);
+        }
+      }
+    }
+    expect(hits).toEqual([]);
   });
 });
