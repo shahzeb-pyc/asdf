@@ -149,7 +149,8 @@ describe('sidebar section configs (structural)', () => {
     // Spec 237: Instagram and Threads keep only the Accounts leaf —
     // their Schedule / Auto Repost / Auto Download Upload sections
     // are deleted. Spec 251 restores Publish Now for Instagram
-    // only. This list fails on the old code.
+    // only. Spec 282 reorders the Facebook leaves, Analytics first.
+    // This list fails on the old code.
     expect(labels).toEqual([
       'Home',
       'Muse Assistant',
@@ -157,13 +158,13 @@ describe('sidebar section configs (structural)', () => {
       'Fdola Studio',
       'Prompt Library',
       'Creator Finder',
-      'Accounts',
-      'In-App Schedule',
-      'Publish Now',
-      'Auto Repost',
-      'Auto Download/Upload',
-      'Bulk Delete Posts',
       'Analytics',
+      'Accounts',
+      'Publish Now',
+      'In-App Schedule',
+      'Auto Download/Upload',
+      'Auto Repost',
+      'Bulk Delete Posts',
       'Accounts',
       'Publish Now',
       'Accounts',
