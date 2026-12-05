@@ -319,8 +319,19 @@ async function fetchInsightsEntries(
   return insightsEntries(await res.json());
 }
 
-function endTimeDate(entry: InsightsValue): string | null {
-  return typeof entry.end_time === 'string' ? entry.end_time.slice(0, 10) : null;
+/**
+ * The calendar day a Facebook insights value holds data for.
+ * Facebook's end_time is the END of the period: a day value with
+ * end_time 2026-12-05T08:00:00+0000 covers 2026-12-04. Deriving the
+ * date from end_time directly labels every stored day one day ahead
+ * (spec 288). Subtract one UTC day; null when end_time is missing.
+ */
+function dataDate(entry: InsightsValue): string | null {
+  if (typeof entry.end_time !== 'string') return null;
+  const d = new Date(entry.end_time);
+  if (Number.isNaN(d.getTime())) return null;
+  d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
 }
 
 /** The 28 calendar dates ending on `lastDay` (UTC), oldest first. */
@@ -401,7 +412,7 @@ export async function fetchPageAnalyticsFromGraph(
     if (entry.period !== 'day' || typeof entry.name !== 'string') continue;
     const perDay = new Map<string, number>();
     for (const value of entry.values ?? []) {
-      const date = endTimeDate(value);
+      const date = dataDate(value);
       if (date !== null && typeof value.value === 'number' && Number.isFinite(value.value)) {
         perDay.set(date, value.value);
       }
@@ -467,7 +478,7 @@ export async function fetchPageAnalyticsFromGraph(
  * Calls B/C — one deduplicated unique-viewer value for the window ending
  * `lastDay`. The call passes since/until for its own window (without them
  * Facebook's default window ends one day early — spec 252). Takes the
- * latest value whose end_time is on or before that date; a missing value
+ * latest value whose data date is on or before that date; a missing value
  * is a loud failure (the column cannot be completed without it).
  */
 async function fetchDeduplicatedUniqueViewers(
@@ -495,7 +506,7 @@ async function fetchDeduplicatedUniqueViewers(
   for (const entry of entries) {
     if (entry.name !== 'page_total_media_view_unique' || entry.period !== period) continue;
     for (const value of entry.values ?? []) {
-      const date = endTimeDate(value);
+      const date = dataDate(value);
       if (date === null || date > lastDay) continue;
       if (typeof value.value !== 'number' || !Number.isFinite(value.value)) continue;
       if (best === null || date > best.date) best = { date, value: value.value };
