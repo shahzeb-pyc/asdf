@@ -17,6 +17,14 @@
     "binding": "ASSETS",
     "directory": "./.open-next/assets"
   },
+  // Spec 284: Cloudflare Images binding for next/image optimisation.
+  // OpenNext reads env.IMAGES for /_next/image; without this binding
+  // every such request logs "env.IMAGES binding is not defined" and is
+  // served unoptimised. Note: Images optimisation can incur additional
+  // Cloudflare Images costs (owner-approved 2026-12-05).
+  "images": {
+    "binding": "IMAGES"
+  },
   // Spec 214: Cloudflare observability for the web worker. Owner-requested
   // 2026-11-29 (logs + traces at 100% sampling, persisted; real-time
   // Issues on). Note the key is `issues`, not `issue_detection` — the
