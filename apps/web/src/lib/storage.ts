@@ -19,7 +19,7 @@ import type {
 // Test-only mock. Only used by the non-production fallback in getStorageService()
 // below; never instantiated in production (a storage backend is always configured there).
 import { getMockStorageProvider } from '../../tests/helpers/mock-storage';
-import { S3SignedFetchTransport } from './storage-signed-fetch';
+import type { S3SignedFetchTransport } from './storage-signed-fetch';
 
 /**
  * Backblaze B2 configuration (spec 259). The web app touches only the
@@ -252,15 +252,26 @@ export class S3StorageProvider implements IStorageServiceWithCopy {
   /**
    * Delete via the signed-fetch transport (spec 281 §7.2): the live
    * SDK delete is unreliable from this worker, and the transport's
-   * 404-means-success rule makes retries idempotent. Throws when
-   * no transport was built — a provider without one cannot delete,
-   * and failing loud beats silently keeping the object.
+   * 404-means-success rule makes retries idempotent. The transport
+   * is built lazily here (dynamic import) on purpose: a static
+   * import would cycle storage.ts <-> storage-signed-fetch.ts, and
+   * that cycle hands the transport the partially-initialized real
+   * module — which broke the mocked-backend tests (the transport
+   * saw no backend at all). Throws when no transport can be built
+   * — a provider without one cannot delete, and failing loud beats
+   * silently keeping the object.
    */
   async deleteObject(key: string): Promise<void> {
-    if (!this.transport) {
+    if (this.transport) {
+      await this.transport.deleteObject(key);
+      return;
+    }
+    const { createS3FetchTransport } = await import('./storage-signed-fetch');
+    const fetched = createS3FetchTransport();
+    if (!fetched) {
       throw new Error('Storage delete is not configured: no signed-fetch transport');
     }
-    await this.transport.deleteObject(key);
+    await fetched.transport.deleteObject(key);
   }
 
   /**
@@ -311,16 +322,10 @@ export class B2StorageProvider extends S3StorageProvider {
     super(
       { bucketName: config.bucketName, publicUrl },
       client ?? createB2S3Client(config),
-      transport ??
-        new S3SignedFetchTransport(
-          {
-            endpoint: getB2Endpoint(config.region),
-            region: config.region,
-            accessKeyId: config.applicationKeyId,
-            secretAccessKey: config.applicationKey,
-          },
-          config.bucketName
-        )
+      // No eager transport build here: deleteObject builds it
+      // lazily (see above) so this module never statically imports
+      // storage-signed-fetch, which would cycle back here.
+      transport
     );
   }
 }

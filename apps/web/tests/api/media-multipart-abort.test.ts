@@ -92,7 +92,7 @@ describe('Multipart abort', () => {
     expect(fetchCalls[0].method).toBe('DELETE');
     expect(fetchCalls[0].url).toContain('uploadId=mock-upload-id');
     expect(fetchCalls[0].url).toBe(
-      `https://test-account.r2.cloudflarestorage.com/test-bucket/users/${userId}/media/some-id/clip.mp4?uploadId=mock-upload-id`
+      `https://s3.eu-central-003.backblazeb2.com/test-bucket/users/${userId}/media/some-id/clip.mp4?uploadId=mock-upload-id`
     );
   });
 

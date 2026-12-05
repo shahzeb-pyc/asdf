@@ -173,7 +173,9 @@ describe('B2StorageProvider (spec 281)', () => {
   });
 
   it('presigned upload URL host is the B2 endpoint', async () => {
-    const { provider } = buildB2();
+    // Real client (not the fake): presigning reads the client's
+    // endpoint config, which the in-memory fake does not carry.
+    const provider = new B2StorageProvider(b2Config, PUBLIC_BASE);
     const result = await provider.getPresignedUploadUrl({
       key: 'users/u1/media/a.mp4',
       contentType: 'video/mp4',

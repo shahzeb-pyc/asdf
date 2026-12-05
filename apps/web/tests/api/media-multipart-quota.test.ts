@@ -147,7 +147,7 @@ describe('Multipart initiate storage quota gate (plan check)', () => {
     expect(fetchCalls).toHaveLength(1);
     expect(fetchCalls[0].method).toBe('POST');
     expect(fetchCalls[0].url).toBe(
-      `https://test-account.r2.cloudflarestorage.com/test-bucket/${body.mediaKey}?uploads=`
+      `https://s3.eu-central-003.backblazeb2.com/test-bucket/${body.mediaKey}?uploads=`
     );
   });
 
