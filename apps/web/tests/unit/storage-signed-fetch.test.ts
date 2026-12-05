@@ -201,7 +201,7 @@ describe('S3SignedFetchTransport', () => {
     expect(calls).toHaveLength(1);
   });
 
-  it('verifyObject 206 returns the Content-Range total and sends a signed ranged GET (spec 285)', async () => {
+  it('verifyObject 206 returns the Content-Range total and sends Range UNSIGNED (spec 287)', async () => {
     const { fetchMock, calls } = makeFetchRecorder([
       {
         status: 206,
@@ -222,9 +222,17 @@ describe('S3SignedFetchTransport', () => {
     expect(calls).toHaveLength(1);
     expect(calls[0].method).toBe('GET');
     expect(calls[0].url).toBe(`https://s3.eu-central-003.backblazeb2.com/${BUCKET}/${KEY}`);
-    expect(calls[0].headers.range).toBe('bytes=0-0');
     expect(calls[0].headers.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=test-key-id\//);
-    expect(calls[0].headers.authorization).toContain('SignedHeaders=host;range');
+    // Range rides along UNSIGNED (spec 287): it is sent on the wire
+    // but must NOT appear in SignedHeaders — workerd's fetch drops a
+    // signed Range and B2 answers 400 "header 'range' is listed in
+    // signed headers, but is not present". This assertion fails if
+    // Range goes back to being signed.
+    expect(calls[0].headers.range).toBe('bytes=0-0');
+    const signedHeaders =
+      calls[0].headers.authorization.match(/SignedHeaders=([^,]+)/)?.[1] ?? '';
+    expect(signedHeaders.split(';')).toContain('host');
+    expect(signedHeaders.split(';')).not.toContain('range');
   });
 
   it('verifyObject percent-encodes the key in the URL (space becomes %20)', async () => {
