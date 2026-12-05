@@ -96,6 +96,7 @@
   --font-size-body: 14px;
   --font-size-lg: 17.5px;
   --font-size-metadata: 12.92px;
+  --font-size-overview-stat: clamp(15px, 4.4vw, 40px);
   --font-size-xl: 21.87px;
   --font-size-xs: 11.2px;
   --font-size-xxl: 25px;

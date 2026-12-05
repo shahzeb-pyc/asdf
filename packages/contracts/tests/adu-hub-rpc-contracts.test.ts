@@ -88,9 +88,15 @@ describe('AduHubStatsRowSchema (F21 unified hub stats row)', () => {
       total_count: 2,
       total_followers_sum: 400,
       net_gained_sum: 380,
+      active_pages: 1,
+      error_pages: 1,
     });
     expect(parsed.success).toBe(true);
-    if (parsed.success) expect(parsed.data.total_followers_sum).toBe(400);
+    if (parsed.success) {
+      expect(parsed.data.total_followers_sum).toBe(400);
+      expect(parsed.data.active_pages).toBe(1);
+      expect(parsed.data.error_pages).toBe(1);
+    }
   });
 
   it('rejects a missing sum', () => {
@@ -106,6 +112,8 @@ describe('AduHubStatsRowSchema (F21 unified hub stats row)', () => {
         total_count: 2,
         total_followers_sum: -1,
         net_gained_sum: 0,
+        active_pages: 1,
+        error_pages: 1,
       }).success,
     ).toBe(false);
   });

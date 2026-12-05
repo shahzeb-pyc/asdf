@@ -910,7 +910,7 @@ function AduHubPageInner({ subdomain }: { subdomain: string }) {
                 <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${stat.dotClass}`} aria-hidden="true" />
                 <span>{stat.label}</span>
               </div>
-              <p className={`mt-2.5 text-[clamp(15px,4.4vw,40px)] leading-none font-bold tracking-display tabular-nums ${stat.valueClass}`}>
+              <p className={`mt-2.5 text-overview-stat leading-none font-bold tracking-display tabular-nums ${stat.valueClass}`}>
                 {stat.gained && stat.value > 0 ? '+' : ''}{stat.value.toLocaleString('en-US')}
               </p>
             </div>

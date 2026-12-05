@@ -36,12 +36,18 @@
  *       adu-section destination appearing in the Facebook hub) is
  *       closed by the platform predicate.
  *   (d) The hub RPC definitions are idempotent: re-applying the
- *       20261113170000 (F21) migration exits clean and the grants
- *       above still hold. The 20261111010000 (spec 162) hub-RPC
- *       block is no longer re-appliable: its CREATE OR REPLACE
- *       statements define the old 6-arg/3-arg signatures, which
- *       would resurrect the old functions as overloads alongside
- *       the unified pair instead of replacing them.
+ *       CURRENT hub-RPC block — the 20261113170000 (F21) migration
+ *       plus the 20261205120000 (spec 283) migration that grew
+ *       adu_hub_stats 3 -> 5 columns — exits clean and the grants
+ *       above still hold. The F21 file alone is no longer
+ *       re-appliable (its adu_hub_stats CREATE OR REPLACE cannot
+ *       change the return type, 42P13), so the rig drops the pair
+ *       first, then applies both files in order. The 20261111010000
+ *       (spec 162) hub-RPC block is no longer re-appliable: its
+ *       CREATE OR REPLACE statements define the old 6-arg/3-arg
+ *       signatures, which would resurrect the old functions as
+ *       overloads alongside the unified pair instead of replacing
+ *       them.
  *
  * Usage:
  *   ADU_RPC_GRANTS_PG_URL=postgres://postgres@/adu_rpc?host=<socket>&port=5432 \
@@ -374,6 +380,19 @@ async function main(): Promise<void> {
       'hub stats net gained = 50 + 0 + 50 = 100',
       String(stats.rows[0]?.net_gained_sum),
     );
+    // Spec 283: the stats row grew to five columns. The seeded
+    // Facebook configs are A active, B active, C paused, none in
+    // an error state — so active is 2 and error is 0.
+    check(
+      Number(stats.rows[0]?.active_pages) === 2,
+      'hub stats active pages = 2',
+      String(stats.rows[0]?.active_pages),
+    );
+    check(
+      Number(stats.rows[0]?.error_pages) === 0,
+      'hub stats error pages = 0',
+      String(stats.rows[0]?.error_pages),
+    );
     const emptyList = await attempt(pool, 'service_role',
       'SELECT * FROM public.adu_hub_list($1, $2, NULL, NULL, NULL, 9, 0)', ['99999999-9999-4999-8999-999999999999', 'facebook']);
     check(emptyList.ok && emptyList.rows.length === 0, 'hub list for unknown workspace returns 0 rows');
@@ -412,19 +431,35 @@ async function main(): Promise<void> {
     check(Number(statsTh.rows[0]?.total_followers_sum) === 500, 'hub stats threads followers = 500', String(statsTh.rows[0]?.total_followers_sum));
 
     console.log('(d) hub RPC definition idempotency (F21)');
-    // The re-appliable unit now is the CURRENT hub-RPC block — the
-    // 20261113170000 (F21) migration itself (DROP the six old
-    // functions + CREATE the unified pair + grant closure). It is
-    // self-contained, so the whole file re-applies. Re-applying it
-    // must exit clean and leave the grant closure intact. The
-    // spec-162 block is NOT re-applied: its old-signature CREATE OR
-    // REPLACE statements would resurrect the six old functions as
-    // overloads alongside the unified pair.
+    // The re-appliable unit is the CURRENT hub-RPC block — the
+    // 20261113170000 (F21) migration PLUS the 20261205120000
+    // (spec 283) migration that grew adu_hub_stats 3 -> 5 columns.
+    // The F21 file alone can no longer re-apply: its CREATE OR
+    // REPLACE for adu_hub_stats cannot change the return type
+    // (42P13). Drop the pair first (scratch DB only — the landed
+    // migrations are never edited), then apply both files in order;
+    // the spec-283 file's own DROP + re-CREATE + grant re-issue
+    // leaves the current definitions and the grant closure in
+    // place. Re-applying must exit clean and leave the grant
+    // closure intact. The spec-162 block is NOT re-applied: its
+    // old-signature CREATE OR REPLACE statements would resurrect
+    // the six old functions as overloads alongside the unified pair.
+    await pool.query(
+      'DROP FUNCTION IF EXISTS public.adu_hub_list(uuid, text, text, text, text, integer, integer)',
+    );
+    await pool.query(
+      'DROP FUNCTION IF EXISTS public.adu_hub_stats(uuid, text, text, text)',
+    );
     const f21 = readFileSync(
       join(migrationsDir, '20261113170000_adu_hub_platform.sql'),
       'utf8',
     );
     await pool.query(f21);
+    const spec283 = readFileSync(
+      join(migrationsDir, '20261205120000_adu_hub_gained_sort_error_counts.sql'),
+      'utf8',
+    );
+    await pool.query(spec283);
     for (const fn of HUB_FUNCTIONS) {
       const g = await catalogGrants(pool, fn);
       check(g.exists, `${fn}() still exists after re-apply`);
