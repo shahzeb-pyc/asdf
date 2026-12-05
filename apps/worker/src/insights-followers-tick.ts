@@ -363,8 +363,10 @@ function buildDayEntry(date: string, byMetric: Map<string, Map<string, number>>)
  * - Call B (period=week) / Call C (period=days_28): Facebook's own
  *   deduplicated unique-viewer values, taken at the window ending
  *   yesterday — never the sum of daily values. Each call passes
- *   since/until for its own window ending yesterday; without them
- *   Facebook's default window ends one day early (spec 252).
+ *   since/until for its own window ending yesterday in data-date terms,
+ *   requested as until=lastDay+1 because for week/days_28 `until`
+ *   bounds the last end_time, not the last data date (spec 289);
+ *   without them Facebook's default window ends one day early (spec 252).
  * - Call D (period=lifetime): countries + cities. Empty data → locations
  *   null (keep the stored column), the other three columns still update.
  *
@@ -477,9 +479,14 @@ export async function fetchPageAnalyticsFromGraph(
 /**
  * Calls B/C — one deduplicated unique-viewer value for the window ending
  * `lastDay`. The call passes since/until for its own window (without them
- * Facebook's default window ends one day early — spec 252). Takes the
- * latest value whose data date is on or before that date; a missing value
- * is a loud failure (the column cannot be completed without it).
+ * Facebook's default window ends one day early — spec 252). For the
+ * week/days_28 series, `until` bounds the last `end_time`, not the last
+ * data date (unlike the day series) — so the request passes
+ * `until=lastDay+1` to receive the value whose data date is `lastDay`
+ * (spec 289); with `until=lastDay` the latest returned value is one day
+ * early. Takes the latest value whose data date is on or before that
+ * date; a missing value is a loud failure (the column cannot be
+ * completed without it).
  */
 async function fetchDeduplicatedUniqueViewers(
   fbPageId: string,
@@ -492,10 +499,17 @@ async function fetchDeduplicatedUniqueViewers(
   timeoutMs: number,
   sleep: (ms: number) => Promise<void>
 ): Promise<number> {
+  // Same UTC-date arithmetic as `dataDate` / `analyticsWindowDates`:
+  // lastDay + 1 day, formatted back to `YYYY-MM-DD`. No shared
+  // add-days helper exists in the codebase; the inline pattern matches
+  // the surrounding code.
+  const untilDate = new Date(`${lastDay}T00:00:00.000Z`);
+  untilDate.setUTCDate(untilDate.getUTCDate() + 1);
+  const until = untilDate.toISOString().slice(0, 10);
   const entries = await withGraphBackoff(
     () =>
       fetchInsightsEntries(
-        `${GRAPH_BASE_URL}/${encId}/insights?metric=page_total_media_view_unique&period=${period}&since=${since}&until=${lastDay}&access_token=${encToken}`,
+        `${GRAPH_BASE_URL}/${encId}/insights?metric=page_total_media_view_unique&period=${period}&since=${since}&until=${until}&access_token=${encToken}`,
         fetchImpl,
         timeoutMs
       ),

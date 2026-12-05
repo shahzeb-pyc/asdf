@@ -844,7 +844,12 @@ describe('fetchPageAnalyticsFromGraph', () => {
             {
               name: 'page_total_media_view_unique',
               period: 'days_28',
-              values: [{ value: 1_173_333, end_time: '2026-11-09T08:00:00+0000' }],
+              values: [
+                // Data date 2026-11-08 — an earlier days_28 value.
+                { value: 1_173_333, end_time: '2026-11-09T08:00:00+0000' },
+                // Data date 2026-11-09 (lastDay) — the selected value.
+                { value: 2_000_000, end_time: '2026-11-10T08:00:00+0000' },
+              ],
             },
           ],
         },
@@ -898,7 +903,7 @@ describe('fetchPageAnalyticsFromGraph', () => {
     // Deduplicated values from Calls B/C — the daily sums are larger.
     const dailyViewerSum = out.analytics28d.days.reduce((s, d) => s + d.unique_viewers, 0);
     expect(out.analytics7d.unique_viewers_7d).toBe(9_999_999);
-    expect(out.analytics28d.unique_viewers_28d).toBe(1_173_333);
+    expect(out.analytics28d.unique_viewers_28d).toBe(2_000_000);
     expect(out.analytics7d.unique_viewers_7d).not.toBe(
       out.analytics7d.days.reduce((s, d) => s + d.unique_viewers, 0)
     );
@@ -937,23 +942,24 @@ describe('fetchPageAnalyticsFromGraph', () => {
   });
 
   it('Calls B/C pass since/until for their windows ending yesterday (spec 252)', async () => {
-    // Facebook's default window (no since/until) ends one day early: the
-    // mock returns the trailing value then, and the correct value only
-    // when the call asks for its window ending yesterday. The stored
-    // values must be the correct ones — this test fails on the pre-fix
-    // code, which sent no since/until on Calls B/C. The values are
-    // keyed by data date (end_time date − 1 day): the correct value
-    // carries end_time 2026-11-10T08:00 (data Nov 9), the trailing one
-    // end_time 2026-11-09T08:00 (data Nov 8). On pre-288 code the
-    // correct value is excluded (end_time Nov 10 > lastDay) and the
-    // selection throws, so this test fails on pre-288 code too.
+    // For the aggregated series, `until` bounds the last `end_time`,
+    // not the last data date (spec 289): the mock returns the correct
+    // value (end_time 2026-11-10T08:00, data Nov 9) only when the call
+    // asks with until=lastDay+1 (2026-11-10); otherwise it returns the
+    // trailing value (end_time 2026-11-09T08:00, data Nov 8). The stored
+    // values must be the correct ones — this test fails on pre-fix code,
+    // which sent until=lastDay (2026-11-09) and stored the trailing
+    // values. The values are keyed by data date (end_time date − 1 day).
+    // On pre-288 code the correct value is excluded (end_time Nov 10 >
+    // lastDay) and the selection throws, so this test fails on pre-288
+    // code too.
     const { fetchImpl, urls } = mockGraph((url) => {
       const u = new URL(url);
       const period = u.searchParams.get('period');
       if (period === 'week') {
         const asked =
           u.searchParams.get('since') === '2026-11-03' &&
-          u.searchParams.get('until') === '2026-11-09';
+          u.searchParams.get('until') === '2026-11-10';
         return {
           status: 200,
           body: {
@@ -974,7 +980,7 @@ describe('fetchPageAnalyticsFromGraph', () => {
       if (period === 'days_28') {
         const asked =
           u.searchParams.get('since') === '2026-10-13' &&
-          u.searchParams.get('until') === '2026-11-09';
+          u.searchParams.get('until') === '2026-11-10';
         return {
           status: 200,
           body: {
@@ -1004,12 +1010,65 @@ describe('fetchPageAnalyticsFromGraph', () => {
     );
     const weekUrl = new URL(urls[1]!);
     expect(weekUrl.searchParams.get('since')).toBe('2026-11-03');
-    expect(weekUrl.searchParams.get('until')).toBe('2026-11-09');
+    expect(weekUrl.searchParams.get('until')).toBe('2026-11-10');
     const days28Url = new URL(urls[2]!);
     expect(days28Url.searchParams.get('since')).toBe('2026-10-13');
-    expect(days28Url.searchParams.get('until')).toBe('2026-11-09');
+    expect(days28Url.searchParams.get('until')).toBe('2026-11-10');
     expect(out.analytics7d.unique_viewers_7d).toBe(1_026_117);
     expect(out.analytics28d.unique_viewers_28d).toBe(1_173_333);
+  });
+
+  it('Calls B/C request until=lastDay+1 and select the value whose data date is lastDay (spec 289)', async () => {
+    // URL-gated mock (spec 289 D5): the correct value (end_time
+    // lastDay+1, data date lastDay) is returned only when the request
+    // carries until=lastDay+1 — for the aggregated series `until`
+    // bounds the last end_time, not the last data date. On pre-fix code
+    // the request carries until=lastDay, the mock returns only the early
+    // values, and the stored singles are the one-day-early ones.
+    const { fetchImpl, urls } = mockGraph((url) => {
+      const u = new URL(url);
+      const period = u.searchParams.get('period');
+      if (period === 'week' || period === 'days_28') {
+        const asked = u.searchParams.get('until') === '2026-11-10';
+        const correct = period === 'week' ? 222_222 : 444_444;
+        const early = period === 'week' ? 111_111 : 333_333;
+        return {
+          status: 200,
+          body: {
+            data: [
+              {
+                name: 'page_total_media_view_unique',
+                period,
+                values: [
+                  asked
+                    ? { value: correct, end_time: '2026-11-10T08:00:00+0000' }
+                    : { value: early, end_time: '2026-11-09T08:00:00+0000' },
+                ],
+              },
+            ],
+          },
+        };
+      }
+      return standardHandler(url);
+    });
+    const out = await fetchPageAnalyticsFromGraph(
+      'fb-page-a',
+      'token',
+      fetchImpl,
+      15_000,
+      async () => {},
+      NOW_241
+    );
+    const dayUrl = new URL(urls[0]!);
+    expect(dayUrl.searchParams.get('until')).toBe('2026-11-09');
+    const weekUrl = new URL(urls[1]!);
+    expect(weekUrl.searchParams.get('since')).toBe('2026-11-03');
+    expect(weekUrl.searchParams.get('until')).toBe('2026-11-10');
+    const days28Url = new URL(urls[2]!);
+    expect(days28Url.searchParams.get('since')).toBe('2026-10-13');
+    expect(days28Url.searchParams.get('until')).toBe('2026-11-10');
+    expect(out.analytics7d.unique_viewers_7d).toBe(222_222);
+    expect(out.analytics28d.unique_viewers_28d).toBe(444_444);
   });
 
   it('a day Facebook does not return is zero, not an error', async () => {
@@ -1394,11 +1453,13 @@ describe('fetchPageAnalyticsFromGraph', () => {
     expect(out.analytics28d.days.slice(0, 27).every((d) => d.media_views === 0)).toBe(true);
   });
 
-  it('keeps Call A/B/C/D request URLs byte-identical to today (spec 288)', async () => {
-    // The fix is derivation-only: metrics, periods, and since/until on
-    // all four calls are exactly today's values. This pins D2/D3 — it
-    // passes on pre-fix code by design (a no-change pin, not a
-    // regression test for the date bug).
+  it('Call A/D URLs byte-identical; Calls B/C pass until=lastDay+1 (spec 289)', async () => {
+    // The B/C request window changed in spec 289: week/days_28 pass
+    // until=lastDay+1 (2026-11-10) because for the aggregated series
+    // `until` bounds the last end_time, not the last data date. Call A
+    // keeps until=lastDay (2026-11-09) — the day series returns
+    // end_time until+1 — and Call D is unchanged. This test FAILS on
+    // pre-fix code, which sent until=lastDay on Calls B/C.
     const { fetchImpl, urls } = mockGraph(standardHandler);
     await fetchPageAnalyticsFromGraph(
       'fb-page-a',
@@ -1417,11 +1478,11 @@ describe('fetchPageAnalyticsFromGraph', () => {
     expect(weekUrl.searchParams.get('metric')).toBe('page_total_media_view_unique');
     expect(weekUrl.searchParams.get('period')).toBe('week');
     expect(weekUrl.searchParams.get('since')).toBe('2026-11-03');
-    expect(weekUrl.searchParams.get('until')).toBe('2026-11-09');
+    expect(weekUrl.searchParams.get('until')).toBe('2026-11-10');
     expect(days28Url.searchParams.get('metric')).toBe('page_total_media_view_unique');
     expect(days28Url.searchParams.get('period')).toBe('days_28');
     expect(days28Url.searchParams.get('since')).toBe('2026-10-13');
-    expect(days28Url.searchParams.get('until')).toBe('2026-11-09');
+    expect(days28Url.searchParams.get('until')).toBe('2026-11-10');
     expect(lifetimeUrl.searchParams.get('metric')).toBe(
       'page_follows_country,page_follows_city'
     );
