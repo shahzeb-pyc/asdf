@@ -30,7 +30,7 @@ function labels(sections: ReturnType<typeof getUserSections>): string[] {
 }
 
 describe('getUserSections white-label brand (spec 191)', () => {
-  it('lists Analytics last in the Facebook group (spec 241)', () => {
+  it('lists the Facebook leaves in the owner order, Analytics first (spec 282)', () => {
     const sections = getUserSections('acme', true, 'fbuploadpro');
     const facebook = sections
       .flatMap((s) => s.items)
@@ -39,17 +39,19 @@ describe('getUserSections white-label brand (spec 191)', () => {
     if (facebook?.kind !== 'group') return;
     const facebookLabels = facebook.leaves.map((leaf) => leaf.label);
     expect(facebookLabels).toEqual([
-      'Accounts',
-      'In-App Schedule',
-      'Publish Now',
-      'Auto Repost',
-      'Auto Download/Upload',
-      'Bulk Delete Posts',
       'Analytics',
+      'Accounts',
+      'Publish Now',
+      'In-App Schedule',
+      'Auto Download/Upload',
+      'Auto Repost',
+      'Bulk Delete Posts',
     ]);
-    const analytics = facebook.leaves[facebook.leaves.length - 1];
-    expect(analytics?.href).toContain('/analytics');
-    expect(facebook.tooltip).toContain('Analytics');
+    expect(facebook.leaves[0]?.href).toContain('/analytics');
+    expect(facebook.leaves[5]?.href).toContain('/tiktok-mirrors');
+    expect(facebook.tooltip).toBe(
+      'Facebook — Analytics, Accounts, Publish Now, In-App Schedule, Auto Download/Upload, Auto Repost & Bulk Delete Posts'
+    );
   });
 
   it('keeps Bulk Delete Posts on nextrise', () => {
