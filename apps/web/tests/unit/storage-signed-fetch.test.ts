@@ -280,16 +280,29 @@ describe('S3SignedFetchTransport', () => {
     expect(calls).toHaveLength(2);
   });
 
-  it('verifyObject 200 uses Content-Length and never reads the body', async () => {
-    // The body stream throws if anything pulls from it: the method
-    // must cancel it, not buffer it, when Range is ignored.
-    const unreadableBody = new ReadableStream({
-      pull() {
-        throw new Error('verifyObject must not read a 200 body');
+  it('verifyObject 200 uses Content-Length and never drains the body', async () => {
+    // A 200 means the backend ignored Range: the body could be the
+    // whole object, so it must be cancelled, not read. The stream
+    // meters what is pulled: each pull enqueues 1 MiB, up to 5 MiB,
+    // then closes. Cancelling may pull once (Node's stream machinery
+    // pulls on cancel) — what must never happen is draining the
+    // stream, which is what arrayBuffer() would do.
+    const CHUNK_BYTES = 1024 * 1024;
+    let pulls = 0;
+    let bytesEnqueued = 0;
+    const meteredBody = new ReadableStream({
+      pull(controller) {
+        pulls += 1;
+        if (pulls > 5) {
+          controller.close();
+          return;
+        }
+        bytesEnqueued += CHUNK_BYTES;
+        controller.enqueue(new Uint8Array(CHUNK_BYTES));
       },
     });
     const fetchMock = vi.fn(async () => {
-      return new Response(unreadableBody, {
+      return new Response(meteredBody, {
         status: 200,
         headers: { 'content-length': '51570', 'content-type': 'image/png' },
       });
@@ -300,6 +313,7 @@ describe('S3SignedFetchTransport', () => {
 
     expect(meta).toEqual({ contentLength: 51570, contentType: 'image/png' });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(bytesEnqueued).toBeLessThanOrEqual(CHUNK_BYTES);
   });
 
   it('verifyObject 206 without Content-Range throws', async () => {
