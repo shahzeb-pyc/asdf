@@ -49,7 +49,7 @@ const fetchMock = vi.fn();
 
 const HUB_BODY = {
   configs: [],
-  stats: { totalPages: 0, followersGained: 0, totalFollowers: 0 },
+  stats: { totalPages: 0, activePages: 0, followersGained: 0, totalFollowers: 0, errorPages: 0 },
   totalPages: 0,
   page: 1,
   limit: 9,
@@ -666,7 +666,7 @@ function installFetchCards(configs: unknown[]) {
     if (url.includes('/auto-download-upload/options')) return jsonResponse(OPTIONS_BODY);
     return jsonResponse({
       configs,
-      stats: { totalPages: configs.length, followersGained: 0, totalFollowers: 0 },
+      stats: { totalPages: configs.length, activePages: configs.length, followersGained: 0, totalFollowers: 0, errorPages: 0 },
       totalPages: 1,
       page: 1,
     });

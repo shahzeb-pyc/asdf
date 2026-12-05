@@ -39,20 +39,27 @@ import { statusFilterToValue } from '@/lib/adu-hub-helpers';
 
 function statsFromRows(statsRows: unknown): {
   totalPages: number;
+  activePages: number;
   followersGained: number;
   totalFollowers: number;
+  errorPages: number;
 } | null {
   // RPC names match the old in-memory stats exactly: totalFollowers
   // is the sum of current_followers, followersGained is the sum of the
   // net growth (current_followers minus starting_followers, floored at 0).
   // totalPages here is the total config count (misnamed, kept).
+  // activePages counts status='active' in the same filtered set;
+  // errorPages counts error-state configs in the search set ignoring
+  // the status filter (spec 283) — both come from the stats RPC.
   // Null on a malformed row — the caller treats it as a stats failure.
   const parsed = parseAduHubStatsRow(statsRows);
   if (!parsed) return null;
   return {
     totalPages: parsed.total_count,
+    activePages: parsed.active_pages,
     followersGained: parsed.net_gained_sum,
     totalFollowers: parsed.total_followers_sum,
+    errorPages: parsed.error_pages,
   };
 }
 
@@ -77,7 +84,11 @@ export async function GET(
   const sort = request.nextUrl.searchParams.get('sort') ?? 'Newest First';
   const page = Math.max(1, Number(request.nextUrl.searchParams.get('page') ?? '1') || 1);
   const pageSize = 9;
-  const statusValue = statusFilterToValue(statusFilter);
+  // Spec 283: 'Error' is a group value (the 11 error statuses plus
+  // sync errors), not a single config status — it passes straight
+  // through to the RPCs as the group sentinel and never reaches
+  // `statusFilterToValue`, which maps single labels only.
+  const statusValue = statusFilter === 'Error' ? 'Error' : statusFilterToValue(statusFilter);
   // F6 (adu-opt-a): the client caches stats on a longer TTL than the
   // list, so it can ask for stats alone (`stats=only`) or skip them
   // on page turns (`stats=none`). Default (no param, or any other
@@ -97,7 +108,7 @@ export async function GET(
       // path); any other failure is a loud 500.
       if (aduRpcMissing(statsError)) {
         return NextResponse.json({
-          stats: { totalPages: 0, followersGained: 0, totalFollowers: 0 },
+          stats: { totalPages: 0, activePages: 0, followersGained: 0, totalFollowers: 0, errorPages: 0 },
           migrationMissing: true,
         });
       }
@@ -182,7 +193,7 @@ export async function GET(
   }
   const stats = parsedStats
     ? { ...parsedStats, totalPages: total }
-    : { totalPages: total, followersGained: 0, totalFollowers: 0 };
+    : { totalPages: total, activePages: 0, followersGained: 0, totalFollowers: 0, errorPages: 0 };
   return NextResponse.json({
     configs: views,
     total,

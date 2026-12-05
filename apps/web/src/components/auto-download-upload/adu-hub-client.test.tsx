@@ -6,6 +6,9 @@
  * - back-navigation restores page 2 from the URL (pagination step 1);
  * - a page turn keeps the previous page visible and does not refetch
  *   stats (F5/F6 + step 7).
+ * Spec 283 (below): the Analytics-style top section — four-stat
+ * Overview hero, ring plan pill, pill filters, grouped status menu,
+ * status tabs sharing state with the dropdown, centered pagination.
  * @vitest-environment jsdom
  */
 import * as React from 'react';
@@ -42,8 +45,31 @@ vi.mock('next/image', () => ({
 }));
 
 vi.mock('@/components/billing/entitlement-provider', () => ({
-  useSharedEntitlement: () => ({ entitlement: null, isLoading: false }),
+  useSharedEntitlement: () => entitlementMock.state,
 }));
+
+// Spec 283: the entitlement is mutable per test so the FeatureCapPill
+// tests can render a paid cap (normal and at-cap) while every other
+// test keeps the default null entitlement. vi.hoisted: the mock
+// factory runs before this file's top-level statements.
+const entitlementMock = vi.hoisted(() => ({
+  state: { entitlement: null as unknown, isLoading: false },
+}));
+
+function setPaidEntitlement(usedFacebook: number, allowedFacebook = 5000) {
+  entitlementMock.state.entitlement = {
+    plan: 'paid',
+    active: true,
+    counts: { facebook: allowedFacebook, instagram: 0, threads: 0, x: 0, tiktok: 0, youtube: 0 },
+    usage: { facebook: usedFacebook, instagram: 0, threads: 0, x: 0, tiktok: 0, youtube: 0 },
+    periodEndsAt: '2027-01-01T00:00:00.000Z',
+    periodStartsAt: '2026-12-01T00:00:00.000Z',
+    canPost: true,
+    readOnly: false,
+    reason: null,
+    hasPriorPeriod: true,
+  };
+}
 
 function config(overrides: Record<string, unknown> = {}) {
   return {
@@ -84,13 +110,13 @@ function listBody(configs: unknown[], totalPages: number) {
   return {
     configs,
     totalPages,
-    stats: { totalPages: configs.length, followersGained: 4000, totalFollowers: 5000 },
+    stats: { totalPages: configs.length, activePages: configs.length, followersGained: 4000, totalFollowers: 5000, errorPages: 0 },
     migrationMissing: false,
   };
 }
 
 function statsBody() {
-  return { stats: { totalPages: 2, followersGained: 4000, totalFollowers: 5000 } };
+  return { stats: { totalPages: 2, activePages: 1, followersGained: 4000, totalFollowers: 5000, errorPages: 1 } };
 }
 
 function renderHub(initialSearch = '') {
@@ -122,6 +148,7 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.useRealTimers();
+  entitlementMock.state.entitlement = null;
 });
 
 describe('resolveAduHubSearchParams', () => {
@@ -437,5 +464,159 @@ describe('AduHubPage create (F12)', () => {
     await new Promise((resolve) => setTimeout(resolve, 600));
     expect(listCalls()).toHaveLength(2);
     expect(statsCalls()).toHaveLength(2);
+  });
+});
+
+describe('spec 283: Analytics top section', () => {
+  function stubHubFetch(listTotalPages = 1) {
+    const calls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        calls.push(url);
+        if (url.includes('stats=only')) return jsonResponse(statsBody());
+        return jsonResponse(listBody([config()], listTotalPages));
+      }),
+    );
+    return calls;
+  }
+
+  it('accepts status=Error in the URL (the group value the tabs set)', () => {
+    expect(resolveAduHubSearchParams(new URLSearchParams('status=Error'))).toEqual({
+      q: '',
+      status: 'Error',
+      sort: 'Newest First',
+      page: 1,
+    });
+  });
+
+  it('renders four overview stats in order, Active Pages included, gained with a +', async () => {
+    stubHubFetch();
+    renderHub();
+    await screen.findByTestId('adu-page-card-cfg-a');
+    const overview = screen.getByTestId('adu-hub-overview');
+    expect(overview.textContent).toContain('Overview');
+    const text = overview.textContent!;
+    expect(text.indexOf('Total Pages')).toBeLessThan(text.indexOf('Active Pages'));
+    expect(text.indexOf('Active Pages')).toBeLessThan(text.indexOf('Followers Gained'));
+    expect(text.indexOf('Followers Gained')).toBeLessThan(text.indexOf('Total Followers'));
+    expect(screen.getByTestId('adu-overview-stat-total-pages').textContent).toContain('2');
+    expect(screen.getByTestId('adu-overview-stat-active-pages').textContent).toContain('1');
+    const gained = screen.getByTestId('adu-overview-stat-followers-gained');
+    expect(gained.textContent).toContain('+4,000');
+    expect(gained.querySelector('p')?.className).toContain('text-brand-emerald');
+    expect(screen.getByTestId('adu-overview-stat-total-followers').textContent).toContain('5,000');
+  });
+
+  it('header is a big title with no subtitle and no plan pill without a cap', async () => {
+    stubHubFetch();
+    renderHub();
+    await screen.findByTestId('adu-page-card-cfg-a');
+    const heading = screen.getByRole('heading', { name: 'Auto Download/Upload' });
+    expect(heading.className).toContain('text-xxxl');
+    expect(screen.queryByText('Connected Facebook pages for automated reel download and posting.')).toBeNull();
+    expect(screen.queryByTestId('feature-cap-pill')).toBeNull();
+  });
+
+  it('pill shows used/total and the ring arc for a paid cap', async () => {
+    setPaidEntitlement(2932);
+    stubHubFetch();
+    renderHub();
+    await screen.findByTestId('adu-page-card-cfg-a');
+    const pill = screen.getByTestId('feature-cap-pill');
+    expect(pill.textContent).toContain('2,932 / 5,000 pages');
+    expect(screen.getByTestId('feature-cap-pill-ring-arc').getAttribute('stroke-dasharray')).toBe('25.8 44');
+  });
+
+  it('pill shows Limit reached and disables Add Page at the cap', async () => {
+    setPaidEntitlement(5000);
+    stubHubFetch();
+    renderHub();
+    await screen.findByTestId('adu-page-card-cfg-a');
+    expect(screen.getByTestId('feature-cap-pill').textContent).toContain('Limit reached');
+    expect(screen.getByTestId('feature-cap-pill-ring-arc').getAttribute('stroke-dasharray')).toBe('44 44');
+    expect((screen.getByRole('button', { name: 'Add Page' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('search clear button appears once text is typed and clears it', async () => {
+    stubHubFetch();
+    renderHub();
+    await screen.findByTestId('adu-page-card-cfg-a');
+    const input = screen.getByLabelText('Search pages or sources') as HTMLInputElement;
+    expect(screen.queryByTestId('adu-search-clear-btn')).toBeNull();
+    fireEvent.change(input, { target: { value: 'ellie' } });
+    expect(input.value).toBe('ellie');
+    const clearBtn = screen.getByTestId('adu-search-clear-btn');
+    fireEvent.click(clearBtn);
+    expect(input.value).toBe('');
+    expect(screen.queryByTestId('adu-search-clear-btn')).toBeNull();
+    expect(navState.replace).toHaveBeenLastCalledWith('?', { scroll: false });
+  });
+
+  it('sort menu offers Most Followers Gained and sends it', async () => {
+    const calls = stubHubFetch();
+    renderHub();
+    await screen.findByTestId('adu-page-card-cfg-a');
+    fireEvent.click(screen.getByLabelText('Sort pages'));
+    fireEvent.click(await screen.findByRole('option', { name: 'Most Followers Gained' }));
+    await waitFor(() =>
+      expect(calls.some((u) => u.includes('stats=none') && u.includes('sort=Most+Followers+Gained'))).toBe(true),
+    );
+  });
+
+  it('status menu groups Posting and Errors with an Error option', async () => {
+    const calls = stubHubFetch();
+    renderHub();
+    await screen.findByTestId('adu-page-card-cfg-a');
+    fireEvent.click(screen.getByLabelText('Filter by status'));
+    expect(await screen.findByText('Posting')).toBeTruthy();
+    expect(screen.getByText('Errors')).toBeTruthy();
+    fireEvent.click(await screen.findByRole('option', { name: 'Error' }));
+    await waitFor(() =>
+      expect(calls.some((u) => u.includes('stats=none') && u.includes('status=Error'))).toBe(true),
+    );
+  });
+
+  it('status tabs share state with the dropdown, and a specific error lights the Error tab', async () => {
+    const calls = stubHubFetch();
+    renderHub();
+    await screen.findByTestId('adu-page-card-cfg-a');
+    const listCallsWith = (fragment: string) =>
+      calls.some((u) => u.includes('stats=none') && u.includes(fragment));
+
+    fireEvent.click(screen.getByTestId('adu-status-tab-active'));
+    await waitFor(() => expect(listCallsWith('status=Active')).toBe(true));
+    expect(screen.getByTestId('adu-status-tab-active').getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByLabelText('Filter by status').textContent).toContain('Active');
+
+    fireEvent.click(screen.getByTestId('adu-status-tab-error'));
+    await waitFor(() => expect(listCallsWith('status=Error')).toBe(true));
+    expect(screen.getByTestId('adu-status-tab-error').getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByLabelText('Filter by status').textContent).toContain('Error');
+
+    fireEvent.click(screen.getByLabelText('Filter by status'));
+    fireEvent.click(await screen.findByRole('option', { name: 'Invalid Token' }));
+    await waitFor(() => expect(listCallsWith('status=Invalid+Token')).toBe(true));
+    expect(screen.getByTestId('adu-status-tab-error').getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByLabelText('Filter by status').textContent).toContain('Invalid Token');
+  });
+
+  it('Error tab shows the red error count', async () => {
+    stubHubFetch();
+    renderHub();
+    await screen.findByTestId('adu-page-card-cfg-a');
+    const tab = screen.getByTestId('adu-status-tab-error');
+    expect(tab.textContent).toContain('(1)');
+    expect(tab.querySelector('.text-signal-critical')).not.toBeNull();
+  });
+
+  it('pagination row is centered at the bottom', async () => {
+    stubHubFetch(2);
+    renderHub();
+    await screen.findByTestId('adu-page-card-cfg-a');
+    expect(screen.getByText('Page 1 of 2')).toBeTruthy();
+    const pagination = screen.getByTestId('adu-hub-pagination');
+    expect(pagination.className).toContain('justify-center');
+    expect(pagination.className).toContain('mt-6');
   });
 });

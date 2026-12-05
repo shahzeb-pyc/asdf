@@ -53,7 +53,7 @@ async function installDialogFixtures(
         contentType: 'application/json',
         body: JSON.stringify({
           configs: [],
-          stats: { totalPages: 0, followersGained: 0, totalFollowers: 0 },
+          stats: { totalPages: 0, activePages: 0, followersGained: 0, totalFollowers: 0, errorPages: 0 },
           totalPages: 0,
           page: 1,
         }),

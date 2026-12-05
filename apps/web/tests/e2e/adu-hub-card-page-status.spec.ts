@@ -90,7 +90,7 @@ async function installAduHubFixtures(page: import('@playwright/test').Page) {
         contentType: 'application/json',
         body: JSON.stringify({
           configs: CONFIGS,
-          stats: { totalPages: 2, followersGained: 200, totalFollowers: 200 },
+          stats: { totalPages: 2, activePages: 2, followersGained: 200, totalFollowers: 200, errorPages: 0 },
           totalPages: 1,
           page: 1,
         }),
