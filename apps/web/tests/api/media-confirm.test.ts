@@ -58,9 +58,9 @@ describe('Media Upload Confirmation (POST /api/tenant/[subdomain]/media/confirm)
   /** Storage verifier fake: reports the given metadata for every key. */
   function makeVerifier(
     metadata: { contentLength: number; contentType?: string } | null
-  ): MediaStorageVerifier & { headObject: ReturnType<typeof vi.fn> } {
+  ): MediaStorageVerifier & { verifyObject: ReturnType<typeof vi.fn> } {
     return {
-      headObject: vi.fn().mockResolvedValue(metadata),
+      verifyObject: vi.fn().mockResolvedValue(metadata),
       getPublicUrl: (key: string) => `https://media.fbuploadpro.com/${key}`,
     };
   }
@@ -164,7 +164,7 @@ describe('Media Upload Confirmation (POST /api/tenant/[subdomain]/media/confirm)
     expect(data.fileSize).toBe(10485760);
     expect(data.mediaType).toBe('video');
     expect(data.durationSeconds).toBe(45.5);
-    expect(verifier.headObject).toHaveBeenCalledWith(
+    expect(verifier.verifyObject).toHaveBeenCalledWith(
       `users/${userId}/media/${mediaId}/My_Viral_Reel.mp4`
     );
     expect(captured.params[13]).toBe('My Viral Reel');
@@ -245,7 +245,7 @@ describe('Media Upload Confirmation (POST /api/tenant/[subdomain]/media/confirm)
     );
 
     expect(res.status).toBe(400);
-    expect(verifier.headObject).not.toHaveBeenCalled();
+    expect(verifier.verifyObject).not.toHaveBeenCalled();
     expect(mockDb.withTransaction).not.toHaveBeenCalled();
   });
 
@@ -267,7 +267,7 @@ describe('Media Upload Confirmation (POST /api/tenant/[subdomain]/media/confirm)
     );
 
     expect(res.status).toBe(400);
-    expect(verifier.headObject).not.toHaveBeenCalled();
+    expect(verifier.verifyObject).not.toHaveBeenCalled();
     expect(mockDb.withTransaction).not.toHaveBeenCalled();
   });
 
@@ -292,7 +292,7 @@ describe('Media Upload Confirmation (POST /api/tenant/[subdomain]/media/confirm)
     );
 
     expect(res.status).toBe(400);
-    expect(verifier.headObject).not.toHaveBeenCalled();
+    expect(verifier.verifyObject).not.toHaveBeenCalled();
     expect(mockDb.withTransaction).not.toHaveBeenCalled();
   });
 
@@ -331,7 +331,7 @@ describe('Media Upload Confirmation (POST /api/tenant/[subdomain]/media/confirm)
   });
 });
 
-describe('createDefaultMediaStorageVerifier (spec 273)', () => {
+describe('createDefaultMediaStorageVerifier (spec 273, spec 285)', () => {
   // The default verifier is the production path: it resolves the
   // active write backend from env and verifies through the
   // signed-fetch transport — no fake verifier, no SDK. `fetch` is
@@ -340,14 +340,18 @@ describe('createDefaultMediaStorageVerifier (spec 273)', () => {
   const mediaId = '22222222-2222-4222-a222-222222222222';
   const key = `users/${userId}/media/${mediaId}/Screenshot_2026-11-29_183650.png`;
   const savedEnv = { ...process.env };
-  const fetchCalls: Array<{ url: string; method: string }> = [];
+  const fetchCalls: Array<{ url: string; method: string; headers: Record<string, string> }> = [];
 
   function stubFetch(scripted: Array<{ status: number; headers?: Record<string, string> }>) {
     let index = 0;
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string, init?: RequestInit) => {
-        fetchCalls.push({ url, method: init?.method ?? 'GET' });
+        fetchCalls.push({
+          url,
+          method: init?.method ?? 'GET',
+          headers: { ...(init?.headers as Record<string, string>) },
+        });
         const step = scripted[Math.min(index, scripted.length - 1)];
         index += 1;
         return new Response('', {
@@ -372,20 +376,60 @@ describe('createDefaultMediaStorageVerifier (spec 273)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('verifies a stored object via a signed HEAD against the B2 endpoint', async () => {
+  it('verifies a stored object via a signed ranged GET against the B2 endpoint (spec 285)', async () => {
     stubFetch([
-      { status: 200, headers: { 'content-length': '51570', 'content-type': 'image/png' } },
+      {
+        status: 206,
+        headers: {
+          'content-range': 'bytes 0-0/51570',
+          'content-length': '1',
+          'content-type': 'image/png',
+        },
+      },
     ]);
 
     const verifier = createDefaultMediaStorageVerifier();
-    const meta = await verifier.headObject(key);
+    const meta = await verifier.verifyObject(key);
 
     expect(meta).toEqual({ contentLength: 51570, contentType: 'image/png' });
     expect(fetchCalls).toHaveLength(1);
-    expect(fetchCalls[0].method).toBe('HEAD');
+    expect(fetchCalls[0].method).toBe('GET');
+    expect(fetchCalls[0].headers.range).toBe('bytes=0-0');
     expect(fetchCalls[0].url).toBe(
       `https://s3.eu-central-003.backblazeb2.com/test-bucket/${key}`
     );
+  });
+
+  it('verifies even when HEAD is refused (spec 285 regression: HEAD 403, GET 206)', async () => {
+    // The live failure: B2 answers a signed HEAD with 403 from the
+    // worker while GET succeeds. If the verifier ever goes back to
+    // HEAD, this stub answers 403 and the test fails.
+    const calls: Array<{ method: string }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const method = init?.method ?? 'GET';
+        calls.push({ method });
+        if (method === 'HEAD') {
+          return new Response('', { status: 403 });
+        }
+        return new Response('x', {
+          status: 206,
+          headers: {
+            'content-range': 'bytes 0-0/51570',
+            'content-length': '1',
+            'content-type': 'image/png',
+          },
+        });
+      })
+    );
+
+    const verifier = createDefaultMediaStorageVerifier();
+    const meta = await verifier.verifyObject(key);
+
+    expect(meta).toEqual({ contentLength: 51570, contentType: 'image/png' });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].method).toBe('GET');
   });
 
   it('derives the public URL from the shared public base, exactly as upload-url does', async () => {
@@ -400,7 +444,7 @@ describe('createDefaultMediaStorageVerifier (spec 273)', () => {
     stubFetch([{ status: 404 }]);
 
     const verifier = createDefaultMediaStorageVerifier();
-    const meta = await verifier.headObject(key);
+    const meta = await verifier.verifyObject(key);
 
     expect(meta).toBeNull();
     expect(fetchCalls).toHaveLength(1);
@@ -409,11 +453,18 @@ describe('createDefaultMediaStorageVerifier (spec 273)', () => {
   it('retries a 503 and succeeds on the second attempt', async () => {
     stubFetch([
       { status: 503 },
-      { status: 200, headers: { 'content-length': '51570', 'content-type': 'image/png' } },
+      {
+        status: 206,
+        headers: {
+          'content-range': 'bytes 0-0/51570',
+          'content-length': '1',
+          'content-type': 'image/png',
+        },
+      },
     ]);
 
     const verifier = createDefaultMediaStorageVerifier();
-    const meta = await verifier.headObject(key);
+    const meta = await verifier.verifyObject(key);
 
     expect(meta).toEqual({ contentLength: 51570, contentType: 'image/png' });
     expect(fetchCalls).toHaveLength(2);
@@ -424,7 +475,7 @@ describe('createDefaultMediaStorageVerifier (spec 273)', () => {
 
     const verifier = createDefaultMediaStorageVerifier();
 
-    await expect(verifier.headObject(key)).rejects.toThrow();
+    await expect(verifier.verifyObject(key)).rejects.toThrow();
     expect(fetchCalls).toHaveLength(3);
   });
 });

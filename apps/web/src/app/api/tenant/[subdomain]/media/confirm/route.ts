@@ -32,12 +32,13 @@ type MediaItemRow = Omit<DatabaseMediaItemRow, 'workspace_id'> & {
  * The shared storage service (`IStorageService`) has no head-object
  * operation, so confirmation verifies existence through this narrow
  * interface instead: the production implementation below issues a
- * signed-fetch HEAD against the ACTIVE WRITE backend (spec 259: B2
- * when configured, else R2) — the AWS SDK's live HeadObject fails
- * from this worker (spec 273), so the transport is plain `fetch`
- * with SigV4 signing, and tests inject a fake verifier or stub
- * `fetch`. Only the metadata the confirm step is allowed to trust
- * is exposed.
+ * signed-fetch ranged GET against the ACTIVE WRITE backend (spec 259:
+ * B2 when configured, else R2) — the AWS SDK's live HeadObject fails
+ * from this worker (spec 273), and the signed-fetch HEAD fails too
+ * (B2 answers 403 from this worker, spec 285), so verification is a
+ * GET with `Range: bytes=0-0` over plain `fetch` with SigV4 signing,
+ * and tests inject a fake verifier or stub `fetch`. Only the metadata
+ * the confirm step is allowed to trust is exposed.
  */
 export interface StorageObjectMetadata {
   contentLength: number;
@@ -46,7 +47,7 @@ export interface StorageObjectMetadata {
 
 export interface MediaStorageVerifier {
   /** Resolves to the object's metadata, or `null` when it does not exist. */
-  headObject(key: string): Promise<StorageObjectMetadata | null>;
+  verifyObject(key: string): Promise<StorageObjectMetadata | null>;
   /** Derives the stored public URL for a key, exactly as upload-url does. */
   getPublicUrl(key: string): string;
 }
@@ -58,8 +59,8 @@ export function createDefaultMediaStorageVerifier(): MediaStorageVerifier {
     // Public URL construction matches the storage providers exactly
     // (same helper, same per-segment key encoding).
     return {
-      headObject(key: string) {
-        return transport.headObject(key);
+      verifyObject(key: string) {
+        return transport.verifyObject(key);
       },
       getPublicUrl: (key: string) =>
         `${trimTrailingSlashes(publicUrl)}/${encodeStorageKey(key.replace(/^\/+/, ''))}`,
@@ -73,7 +74,7 @@ export function createDefaultMediaStorageVerifier(): MediaStorageVerifier {
   // is never confirmed without verification.
   const storage = getStorageService();
   return {
-    headObject(key: string) {
+    verifyObject(key: string) {
       const uploadedObjects = (
         storage as unknown as {
           uploadedObjects?: Map<string, { contentType: string; byteLength: number }>;
@@ -212,7 +213,7 @@ export async function handleConfirmUpload(
       verifiedThumbnailUrl = verifier.getPublicUrl(body.thumbnailKey);
     }
 
-    objectMetadata = await verifier.headObject(body.storageKey);
+    objectMetadata = await verifier.verifyObject(body.storageKey);
     verifiedUrl = verifier.getPublicUrl(body.storageKey);
   } catch (err) {
     logServerError('[media/confirm] Failed to confirm media upload', err, {

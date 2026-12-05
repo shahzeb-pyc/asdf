@@ -201,6 +201,131 @@ describe('S3SignedFetchTransport', () => {
     expect(calls).toHaveLength(1);
   });
 
+  it('verifyObject 206 returns the Content-Range total and sends a signed ranged GET (spec 285)', async () => {
+    const { fetchMock, calls } = makeFetchRecorder([
+      {
+        status: 206,
+        headers: {
+          'content-range': 'bytes 0-0/51570',
+          'content-length': '1',
+          'content-type': 'image/png',
+        },
+        body: 'x',
+      },
+    ]);
+    const transport = new S3SignedFetchTransport(B2_ENDPOINT, BUCKET, fetchMock as unknown as typeof fetch);
+
+    const meta = await transport.verifyObject(KEY);
+
+    // The total is the Content-Range total, NOT the 1-byte Content-Length.
+    expect(meta).toEqual({ contentLength: 51570, contentType: 'image/png' });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].method).toBe('GET');
+    expect(calls[0].url).toBe(`https://s3.eu-central-003.backblazeb2.com/${BUCKET}/${KEY}`);
+    expect(calls[0].headers.range).toBe('bytes=0-0');
+    expect(calls[0].headers.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=test-key-id\//);
+    expect(calls[0].headers.authorization).toContain('SignedHeaders=host;range');
+  });
+
+  it('verifyObject percent-encodes the key in the URL (space becomes %20)', async () => {
+    const { fetchMock, calls } = makeFetchRecorder([
+      {
+        status: 206,
+        headers: { 'content-range': 'bytes 0-0/10', 'content-length': '1' },
+        body: 'x',
+      },
+    ]);
+    const transport = new S3SignedFetchTransport(B2_ENDPOINT, BUCKET, fetchMock as unknown as typeof fetch);
+
+    await transport.verifyObject('users/user-1/media/media-1/My File.png');
+
+    expect(calls[0].url).toBe(
+      `https://s3.eu-central-003.backblazeb2.com/${BUCKET}/users/user-1/media/media-1/My%20File.png`
+    );
+    expect(calls[0].headers.authorization).toMatch(/^AWS4-HMAC-SHA256 /);
+  });
+
+  it('verifyObject 404 returns null and is not retried', async () => {
+    const { fetchMock, calls } = makeFetchRecorder([{ status: 404, body: '' }]);
+    const transport = new S3SignedFetchTransport(B2_ENDPOINT, BUCKET, fetchMock as unknown as typeof fetch);
+
+    const meta = await transport.verifyObject(KEY);
+
+    expect(meta).toBeNull();
+    expect(calls).toHaveLength(1);
+  });
+
+  it('verifyObject 403 throws immediately without retrying (the live HEAD failure mode)', async () => {
+    const { fetchMock, calls } = makeFetchRecorder([{ status: 403, body: '' }]);
+    const transport = new S3SignedFetchTransport(B2_ENDPOINT, BUCKET, fetchMock as unknown as typeof fetch);
+
+    await expect(transport.verifyObject(KEY)).rejects.toBeInstanceOf(S3FetchError);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('verifyObject 503 then 206 succeeds after one retry', async () => {
+    const { fetchMock, calls } = makeFetchRecorder([
+      { status: 503, body: '' },
+      {
+        status: 206,
+        headers: { 'content-range': 'bytes 0-0/51570', 'content-length': '1', 'content-type': 'image/png' },
+        body: 'x',
+      },
+    ]);
+    const transport = new S3SignedFetchTransport(B2_ENDPOINT, BUCKET, fetchMock as unknown as typeof fetch);
+
+    const meta = await transport.verifyObject(KEY);
+
+    expect(meta).toEqual({ contentLength: 51570, contentType: 'image/png' });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('verifyObject 200 uses Content-Length and never reads the body', async () => {
+    // The body stream throws if anything pulls from it: the method
+    // must cancel it, not buffer it, when Range is ignored.
+    const unreadableBody = new ReadableStream({
+      pull() {
+        throw new Error('verifyObject must not read a 200 body');
+      },
+    });
+    const fetchMock = vi.fn(async () => {
+      return new Response(unreadableBody, {
+        status: 200,
+        headers: { 'content-length': '51570', 'content-type': 'image/png' },
+      });
+    });
+    const transport = new S3SignedFetchTransport(B2_ENDPOINT, BUCKET, fetchMock as unknown as typeof fetch);
+
+    const meta = await transport.verifyObject(KEY);
+
+    expect(meta).toEqual({ contentLength: 51570, contentType: 'image/png' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('verifyObject 206 without Content-Range throws', async () => {
+    const { fetchMock, calls } = makeFetchRecorder([
+      { status: 206, headers: { 'content-length': '1' }, body: 'x' },
+    ]);
+    const transport = new S3SignedFetchTransport(B2_ENDPOINT, BUCKET, fetchMock as unknown as typeof fetch);
+
+    await expect(transport.verifyObject(KEY)).rejects.toBeInstanceOf(S3FetchError);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('verifyObject 206 with an unknown Content-Range total throws', async () => {
+    const { fetchMock, calls } = makeFetchRecorder([
+      {
+        status: 206,
+        headers: { 'content-range': 'bytes 0-0/*', 'content-length': '1' },
+        body: 'x',
+      },
+    ]);
+    const transport = new S3SignedFetchTransport(B2_ENDPOINT, BUCKET, fetchMock as unknown as typeof fetch);
+
+    await expect(transport.verifyObject(KEY)).rejects.toBeInstanceOf(S3FetchError);
+    expect(calls).toHaveLength(1);
+  });
+
   it('createMultipartUpload POSTs ?uploads and returns the upload id', async () => {
     const { fetchMock, calls } = makeFetchRecorder([{ status: 200, body: CREATE_XML }]);
     const transport = new S3SignedFetchTransport(B2_ENDPOINT, BUCKET, fetchMock as unknown as typeof fetch);
