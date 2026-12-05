@@ -35,6 +35,14 @@ import {
  * while the identical HEAD returns 200 from Node and the transport's
  * GET calls succeed live from the worker. The total size comes from
  * the `Content-Range` header, so only one byte crosses the wire.
+ *
+ * The Range header is sent UNSIGNED (spec 287): workerd's fetch drops
+ * a signed Range on the wire, so B2 answers 400 "header 'range' is
+ * listed in signed headers, but is not present" (10/10 confirm
+ * failures on the spec-285 build, zero successes). Only host and
+ * content-type are proven to survive workerd `fetch` as signed
+ * headers — any future header must go through `unsignedHeaders`
+ * unless proven signed-safe live.
  */
 
 /** One S3-compatible endpoint: its URL, signing region and credentials. */
@@ -288,8 +296,21 @@ export class S3SignedFetchTransport {
       query?: Record<string, string>;
       body?: string;
       contentType?: string;
-      /** Extra headers, signed like content-type (e.g. Range). */
+      /**
+       * Extra headers, signed like content-type. Only host/content-type
+       * are proven to survive workerd `fetch` as signed headers — any
+       * other header must go through `unsignedHeaders` (spec 287).
+       */
       headers?: Record<string, string>;
+      /**
+       * Headers sent with the request but NOT signed (spec 287).
+       * workerd's fetch drops some signed headers on the wire: a
+       * signed `Range` never reaches B2, which then answers 400
+       * "header 'range' is listed in signed headers, but is not
+       * present". Unsigned headers are merged into the fetch call
+       * after signing, so they never appear in `SignedHeaders`.
+       */
+      unsignedHeaders?: Record<string, string>;
     }
   ): Promise<Response> {
     const url = this.urlFor(key, options?.query);
@@ -299,6 +320,12 @@ export class S3SignedFetchTransport {
     }
     for (const [name, value] of Object.entries(options?.headers ?? {})) {
       headers[name.toLowerCase()] = value;
+    }
+    // Unsigned headers are merged into the fetch call after signing:
+    // they ride the wire but never appear in SignedHeaders (spec 287).
+    const unsignedHeaders: Record<string, string> = {};
+    for (const [name, value] of Object.entries(options?.unsignedHeaders ?? {})) {
+      unsignedHeaders[name.toLowerCase()] = value;
     }
     // The signer escapes the path itself (uriEscapePath): hand it the
     // RAW path, exactly as the SDK serializers do. Passing the
@@ -322,7 +349,10 @@ export class S3SignedFetchTransport {
       try {
         const response = await this.fetchImpl(url.toString(), {
           method: signed.method,
-          headers: signed.headers as Record<string, string>,
+          headers: {
+            ...(signed.headers as Record<string, string>),
+            ...unsignedHeaders,
+          },
           body: signed.body,
           signal: AbortSignal.timeout(S3_FETCH_REQUEST_TIMEOUT_MS),
         });
@@ -355,10 +385,13 @@ export class S3SignedFetchTransport {
    * 206 body is one byte, a 200 body is cancelled. The Content-Length
    * / Content-Type come from the response headers, never from the
    * caller.
+   *
+   * Range is sent UNSIGNED (spec 287): workerd's fetch drops a signed
+   * Range on the wire and B2 answers 400.
    */
   async verifyObject(key: string): Promise<S3ObjectMetadata | null> {
     const response = await this.sendSigned('GET', key, {
-      headers: { range: VERIFY_OBJECT_RANGE },
+      unsignedHeaders: { range: VERIFY_OBJECT_RANGE },
     });
     if (response.status === 404) {
       return null;
