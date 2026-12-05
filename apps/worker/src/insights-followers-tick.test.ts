@@ -762,10 +762,20 @@ describe('fetchPageAnalyticsFromGraph', () => {
     return {
       name,
       period: 'day',
-      values: DATES_28.map((date, i) => ({
-        value: base + i * step,
-        end_time: `${date}T08:00:00+0000`,
-      })),
+      // Facebook-shaped (spec 288): the value for stored date D carries
+      // end_time (D + 1 day) at 08:00 UTC — end_time is the END of the
+      // period, not the day itself. The value is indexed by its
+      // end_time's distance from `since` (the window start), so the
+      // value from end_time lastDay+1 is base + 28*step. Never assert a
+      // stored date by copying an end_time calendar date.
+      values: DATES_28.map((date, i) => {
+        const end = new Date(`${date}T00:00:00.000Z`);
+        end.setUTCDate(end.getUTCDate() + 1);
+        return {
+          value: base + (i + 1) * step,
+          end_time: `${end.toISOString().slice(0, 10)}T08:00:00+0000`,
+        };
+      }),
     };
   }
 
@@ -814,9 +824,11 @@ describe('fetchPageAnalyticsFromGraph', () => {
               name: 'page_total_media_view_unique',
               period: 'week',
               values: [
+                // Data date 2026-11-02 — an earlier week value.
                 { value: 1_000_000, end_time: '2026-11-03T08:00:00+0000' },
+                // Data date 2026-11-08 — one day early, must NOT be selected.
                 { value: 1_026_117, end_time: '2026-11-09T08:00:00+0000' },
-                // After the window end — must be ignored.
+                // Data date 2026-11-09 (lastDay) — the selected value.
                 { value: 9_999_999, end_time: '2026-11-10T08:00:00+0000' },
               ],
             },
@@ -869,20 +881,23 @@ describe('fetchPageAnalyticsFromGraph', () => {
       NOW_241
     );
     expect(urls).toHaveLength(4);
-    // 1d = the last day (2026-11-09, index 27).
+    // 1d = the last day (2026-11-09, index 27) — its value comes from
+    // end_time 2026-11-10T08:00 (data date = end_time date − 1 day).
     expect(out.analytics1d.date).toBe('2026-11-09');
-    expect(out.analytics1d.media_views).toBe(1027);
-    expect(out.analytics1d.unique_viewers).toBe(527);
-    expect(out.analytics1d.video_view_time_ms).toBe(87_000);
-    // 7d / 28d day counts.
+    expect(out.analytics1d.media_views).toBe(1028);
+    expect(out.analytics1d.unique_viewers).toBe(528);
+    expect(out.analytics1d.video_view_time_ms).toBe(88_000);
+    // 7d / 28d day counts. days[0] holds the value from end_time
+    // 2026-10-14T08:00 (data date 2026-10-13) — no spurious zero.
     expect(out.analytics7d.days).toHaveLength(7);
     expect(out.analytics7d.days[0]!.date).toBe('2026-11-03');
-    expect(out.analytics7d.days[6]!.media_views).toBe(1027);
+    expect(out.analytics7d.days[6]!.media_views).toBe(1028);
     expect(out.analytics28d.days).toHaveLength(28);
     expect(out.analytics28d.days[0]!.date).toBe('2026-10-13');
+    expect(out.analytics28d.days[0]!.media_views).toBe(1001);
     // Deduplicated values from Calls B/C — the daily sums are larger.
     const dailyViewerSum = out.analytics28d.days.reduce((s, d) => s + d.unique_viewers, 0);
-    expect(out.analytics7d.unique_viewers_7d).toBe(1_026_117);
+    expect(out.analytics7d.unique_viewers_7d).toBe(9_999_999);
     expect(out.analytics28d.unique_viewers_28d).toBe(1_173_333);
     expect(out.analytics7d.unique_viewers_7d).not.toBe(
       out.analytics7d.days.reduce((s, d) => s + d.unique_viewers, 0)
@@ -926,7 +941,12 @@ describe('fetchPageAnalyticsFromGraph', () => {
     // mock returns the trailing value then, and the correct value only
     // when the call asks for its window ending yesterday. The stored
     // values must be the correct ones — this test fails on the pre-fix
-    // code, which sent no since/until on Calls B/C.
+    // code, which sent no since/until on Calls B/C. The values are
+    // keyed by data date (end_time date − 1 day): the correct value
+    // carries end_time 2026-11-10T08:00 (data Nov 9), the trailing one
+    // end_time 2026-11-09T08:00 (data Nov 8). On pre-288 code the
+    // correct value is excluded (end_time Nov 10 > lastDay) and the
+    // selection throws, so this test fails on pre-288 code too.
     const { fetchImpl, urls } = mockGraph((url) => {
       const u = new URL(url);
       const period = u.searchParams.get('period');
@@ -943,8 +963,8 @@ describe('fetchPageAnalyticsFromGraph', () => {
                 period: 'week',
                 values: [
                   asked
-                    ? { value: 1_026_117, end_time: '2026-11-09T08:00:00+0000' }
-                    : { value: 1_000_000, end_time: '2026-11-08T08:00:00+0000' },
+                    ? { value: 1_026_117, end_time: '2026-11-10T08:00:00+0000' }
+                    : { value: 1_000_000, end_time: '2026-11-09T08:00:00+0000' },
                 ],
               },
             ],
@@ -964,8 +984,8 @@ describe('fetchPageAnalyticsFromGraph', () => {
                 period: 'days_28',
                 values: [
                   asked
-                    ? { value: 1_173_333, end_time: '2026-11-09T08:00:00+0000' }
-                    : { value: 1_150_000, end_time: '2026-11-08T08:00:00+0000' },
+                    ? { value: 1_173_333, end_time: '2026-11-10T08:00:00+0000' }
+                    : { value: 1_150_000, end_time: '2026-11-09T08:00:00+0000' },
                 ],
               },
             ],
@@ -1020,9 +1040,13 @@ describe('fetchPageAnalyticsFromGraph', () => {
       NOW_241
     );
     expect(out.analytics28d.days).toHaveLength(28);
-    expect(out.analytics28d.days.slice(0, 27).every((d) => d.media_views === 0)).toBe(true);
-    expect(out.analytics28d.days[27]!.media_views).toBe(42);
-    expect(out.analytics1d.media_views).toBe(42);
+    // The single returned value (end_time 2026-11-09T08:00) holds the
+    // data for 2026-11-08 (data date = end_time date − 1 day), so it
+    // lands on days[26]; the last day (2026-11-09) is zero.
+    expect(out.analytics28d.days.slice(0, 26).every((d) => d.media_views === 0)).toBe(true);
+    expect(out.analytics28d.days[26]!.media_views).toBe(42);
+    expect(out.analytics28d.days[27]!.media_views).toBe(0);
+    expect(out.analytics1d.media_views).toBe(0);
     // The other 9 metrics are all zero (missing entries are zero-filled).
     expect(out.analytics1d.unique_viewers).toBe(0);
   });
@@ -1056,7 +1080,7 @@ describe('fetchPageAnalyticsFromGraph', () => {
       NOW_241
     );
     expect(out.locations).toBeNull();
-    expect(out.analytics1d.media_views).toBe(1027);
+    expect(out.analytics1d.media_views).toBe(1028);
   });
 
   it('a one-sided location answer returns locations null (keep the old column, never store an empty side)', async () => {
@@ -1102,7 +1126,7 @@ describe('fetchPageAnalyticsFromGraph', () => {
         NOW_241
       );
       expect(out.locations).toBeNull();
-      expect(out.analytics1d.media_views).toBe(1027);
+      expect(out.analytics1d.media_views).toBe(1028);
     }
   });
 
@@ -1147,6 +1171,260 @@ describe('fetchPageAnalyticsFromGraph', () => {
     );
     expect(dayAttempts).toBe(3);
     expect(sleeps).toEqual([1000, 2000]);
-    expect(out.analytics1d.media_views).toBe(1027);
+    expect(out.analytics1d.media_views).toBe(1028);
+  });
+
+  it('includes the latest day and has no spurious zero first day (spec 288)', async () => {
+    // Facebook-shaped Call A: 28 day values with end_time dates
+    // (since, until+1] at 08:00 UTC — no value with end_time equal to
+    // `since`. The value for stored date D carries end_time D+1, so
+    // the expected stored values are read off the fixture by end_time
+    // (data date = end_time date − 1 day), never by copying an
+    // end_time calendar date onto a stored date.
+    const byEndTime = new Map<string, number>();
+    const dayValues = DATES_28.map((date, i) => {
+      const end = new Date(`${date}T00:00:00.000Z`);
+      end.setUTCDate(end.getUTCDate() + 1);
+      const endStr = `${end.toISOString().slice(0, 10)}T08:00:00+0000`;
+      const value = 1000 + (i + 1) * 10;
+      byEndTime.set(endStr, value);
+      return { value, end_time: endStr };
+    });
+    const { fetchImpl } = mockGraph((url) => {
+      const period = new URL(url).searchParams.get('period');
+      if (period === 'day') {
+        return {
+          status: 200,
+          body: { data: [{ name: 'page_media_view', period: 'day', values: dayValues }] },
+        };
+      }
+      return standardHandler(url);
+    });
+    const out = await fetchPageAnalyticsFromGraph(
+      'fb-page-a',
+      'token',
+      fetchImpl,
+      15_000,
+      async () => {},
+      NOW_241
+    );
+    // The 28 stored days are exactly the window dates.
+    expect(out.analytics28d.days.map((d) => d.date)).toEqual(DATES_28);
+    // 1d holds the value from end_time lastDay+1 (2026-11-10).
+    expect(out.analytics1d.date).toBe('2026-11-09');
+    expect(out.analytics1d.media_views).toBe(byEndTime.get('2026-11-10T08:00:00+0000'));
+    // days[0] holds the value from end_time since+1 (2026-10-14), not zero.
+    expect(out.analytics28d.days[0]!.date).toBe('2026-10-13');
+    expect(out.analytics28d.days[0]!.media_views).toBe(byEndTime.get('2026-10-14T08:00:00+0000'));
+    expect(out.analytics28d.days[0]!.media_views).not.toBe(0);
+  });
+
+  it('selects the B/C deduplicated values by data date, not end_time date (spec 288)', async () => {
+    const { fetchImpl } = mockGraph((url) => {
+      const period = new URL(url).searchParams.get('period');
+      if (period === 'week' || period === 'days_28') {
+        const correct = period === 'week' ? 222_222 : 444_444;
+        const early = period === 'week' ? 111_111 : 333_333;
+        return {
+          status: 200,
+          body: {
+            data: [
+              {
+                name: 'page_total_media_view_unique',
+                period,
+                values: [
+                  // Data date 2026-11-08 — one day early.
+                  { value: early, end_time: '2026-11-09T08:00:00+0000' },
+                  // Data date 2026-11-09 (lastDay) — the correct value.
+                  { value: correct, end_time: '2026-11-10T08:00:00+0000' },
+                ],
+              },
+            ],
+          },
+        };
+      }
+      return standardHandler(url);
+    });
+    const out = await fetchPageAnalyticsFromGraph(
+      'fb-page-a',
+      'token',
+      fetchImpl,
+      15_000,
+      async () => {},
+      NOW_241
+    );
+    expect(out.analytics7d.unique_viewers_7d).toBe(222_222);
+    expect(out.analytics28d.unique_viewers_28d).toBe(444_444);
+  });
+
+  it('keeps the deduplicated singles aligned with the corrected daily window (spec 288)', async () => {
+    const { fetchImpl } = mockGraph((url) => {
+      const period = new URL(url).searchParams.get('period');
+      if (period === 'days_28') {
+        return {
+          status: 200,
+          body: {
+            data: [
+              {
+                name: 'page_total_media_view_unique',
+                period: 'days_28',
+                values: [
+                  { value: 1_173_333, end_time: '2026-11-09T08:00:00+0000' },
+                  // Data date 2026-11-09 (lastDay) — the window's value.
+                  { value: 2_000_000, end_time: '2026-11-10T08:00:00+0000' },
+                ],
+              },
+            ],
+          },
+        };
+      }
+      return standardHandler(url);
+    });
+    const out = await fetchPageAnalyticsFromGraph(
+      'fb-page-a',
+      'token',
+      fetchImpl,
+      15_000,
+      async () => {},
+      NOW_241
+    );
+    // Week value for the window ending lastDay (data date 2026-11-09).
+    expect(out.analytics7d.unique_viewers_7d).toBe(9_999_999);
+    // days_28 value for the same window.
+    expect(out.analytics28d.unique_viewers_28d).toBe(2_000_000);
+    // Still never the sums of the daily values.
+    expect(out.analytics7d.unique_viewers_7d).not.toBe(
+      out.analytics7d.days.reduce((s, d) => s + d.unique_viewers, 0)
+    );
+    expect(out.analytics28d.unique_viewers_28d).not.toBe(
+      out.analytics28d.days.reduce((s, d) => s + d.unique_viewers, 0)
+    );
+  });
+
+  it('maps an end_time on 2027-01-01 to data date 2026-12-31 (spec 288)', async () => {
+    const now = new Date('2027-01-01T22:00:00.000Z'); // window ends 2026-12-31
+    const { fetchImpl, urls } = mockGraph((url) => {
+      const period = new URL(url).searchParams.get('period');
+      if (period === 'day') {
+        return {
+          status: 200,
+          body: {
+            data: [
+              {
+                name: 'page_media_view',
+                period: 'day',
+                values: [{ value: 7, end_time: '2027-01-01T08:00:00+0000' }],
+              },
+            ],
+          },
+        };
+      }
+      if (period === 'week' || period === 'days_28') {
+        return {
+          status: 200,
+          body: {
+            data: [
+              {
+                name: 'page_total_media_view_unique',
+                period,
+                values: [{ value: 700, end_time: '2027-01-01T08:00:00+0000' }],
+              },
+            ],
+          },
+        };
+      }
+      return { status: 200, body: { data: [] } }; // lifetime: no locations
+    });
+    const out = await fetchPageAnalyticsFromGraph(
+      'fb-page-a',
+      'token',
+      fetchImpl,
+      15_000,
+      async () => {},
+      now
+    );
+    expect(out.analytics1d.date).toBe('2026-12-31');
+    expect(out.analytics1d.media_views).toBe(7);
+    expect(out.analytics28d.days[27]!.date).toBe('2026-12-31');
+    expect(out.analytics28d.days[0]!.date).toBe('2026-12-04');
+    expect(out.analytics7d.unique_viewers_7d).toBe(700);
+    expect(out.analytics28d.unique_viewers_28d).toBe(700);
+    expect(out.locations).toBeNull();
+    // Call A asked for the window ending yesterday (2026-12-31).
+    const dayUrl = new URL(urls[0]!);
+    expect(dayUrl.searchParams.get('since')).toBe('2026-12-04');
+    expect(dayUrl.searchParams.get('until')).toBe('2026-12-31');
+  });
+
+  it('skips values with a missing or non-string end_time, without error (spec 288)', async () => {
+    const { fetchImpl } = mockGraph((url) => {
+      const period = new URL(url).searchParams.get('period');
+      if (period === 'day') {
+        return {
+          status: 200,
+          body: {
+            data: [
+              {
+                name: 'page_media_view',
+                period: 'day',
+                values: [
+                  { value: 99 }, // no end_time — no date, skipped
+                  { value: 88, end_time: 12345 }, // non-string end_time — skipped
+                  // The valid value: end_time lastDay+1 holds lastDay's data.
+                  { value: 42, end_time: '2026-11-10T08:00:00+0000' },
+                ],
+              },
+            ],
+          },
+        };
+      }
+      return standardHandler(url);
+    });
+    const out = await fetchPageAnalyticsFromGraph(
+      'fb-page-a',
+      'token',
+      fetchImpl,
+      15_000,
+      async () => {},
+      NOW_241
+    );
+    // Only the valid value lands, on the last day; the dateless values land nowhere.
+    expect(out.analytics28d.days[27]!.media_views).toBe(42);
+    expect(out.analytics1d.media_views).toBe(42);
+    expect(out.analytics28d.days.slice(0, 27).every((d) => d.media_views === 0)).toBe(true);
+  });
+
+  it('keeps Call A/B/C/D request URLs byte-identical to today (spec 288)', async () => {
+    // The fix is derivation-only: metrics, periods, and since/until on
+    // all four calls are exactly today's values. This pins D2/D3 — it
+    // passes on pre-fix code by design (a no-change pin, not a
+    // regression test for the date bug).
+    const { fetchImpl, urls } = mockGraph(standardHandler);
+    await fetchPageAnalyticsFromGraph(
+      'fb-page-a',
+      'token',
+      fetchImpl,
+      15_000,
+      async () => {},
+      NOW_241
+    );
+    expect(urls).toHaveLength(4);
+    const [dayUrl, weekUrl, days28Url, lifetimeUrl] = urls.map((u) => new URL(u!));
+    expect(dayUrl.searchParams.get('metric')).toBe(ANALYTICS_DAY_METRICS.join(','));
+    expect(dayUrl.searchParams.get('period')).toBe('day');
+    expect(dayUrl.searchParams.get('since')).toBe('2026-10-13');
+    expect(dayUrl.searchParams.get('until')).toBe('2026-11-09');
+    expect(weekUrl.searchParams.get('metric')).toBe('page_total_media_view_unique');
+    expect(weekUrl.searchParams.get('period')).toBe('week');
+    expect(weekUrl.searchParams.get('since')).toBe('2026-11-03');
+    expect(weekUrl.searchParams.get('until')).toBe('2026-11-09');
+    expect(days28Url.searchParams.get('metric')).toBe('page_total_media_view_unique');
+    expect(days28Url.searchParams.get('period')).toBe('days_28');
+    expect(days28Url.searchParams.get('since')).toBe('2026-10-13');
+    expect(days28Url.searchParams.get('until')).toBe('2026-11-09');
+    expect(lifetimeUrl.searchParams.get('metric')).toBe(
+      'page_follows_country,page_follows_city'
+    );
+    expect(lifetimeUrl.searchParams.get('period')).toBe('lifetime');
   });
 });
