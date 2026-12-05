@@ -229,6 +229,23 @@ export const DeleteMediaItemResponseSchema = z.object({
 
 export type DeleteMediaItemResponse = z.infer<typeof DeleteMediaItemResponseSchema>;
 
+/**
+ * Fail-safe delete failure (spec 281 §7.4): when a storage delete
+ * fails, the row is kept and the route answers 500 with this body
+ * instead of reporting success. `failedKeys` names the storage keys
+ * whose delete threw; `affectedCount` counts the items whose rows
+ * were deleted (the ones that fully succeeded), so a retry resumes
+ * exactly where the failure left off.
+ */
+export const StorageDeleteFailureSchema = z.object({
+  error: z.literal('STORAGE_DELETE_FAILED'),
+  message: z.string().min(1),
+  failedKeys: z.array(z.string().min(1)),
+  affectedCount: z.number().int().min(0),
+});
+
+export type StorageDeleteFailure = z.infer<typeof StorageDeleteFailureSchema>;
+
 export const BatchMediaRequestSchema = z.discriminatedUnion('action', [
   z.object({
     action: z.literal('move'),

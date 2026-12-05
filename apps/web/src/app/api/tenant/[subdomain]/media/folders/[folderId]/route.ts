@@ -5,6 +5,7 @@ import {
   DeleteFolderResponseSchema,
   FolderResponseSchema,
   type IStorageService,
+  type StorageDeleteFailure,
   UpdateFolderRequestSchema,
   type DatabaseClient,
 } from '@fbuploadpro/contracts';
@@ -16,7 +17,7 @@ import {
   MEDIA_STORAGE_READ_ONLY_MESSAGE,
   isMediaStorageReadOnly,
 } from '@/lib/billing/storage-quota';
-import { getStorageService } from '../../../../../../../lib/storage';
+import { getStorageService, deleteStorageKeysBounded } from '../../../../../../../lib/storage';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 export async function handleUpdateFolder(
@@ -364,55 +365,6 @@ export async function handleUpdateFolder(
   }
 }
 
-async function deleteKeySubChunks(
-  storage: { deleteObject: (key: string) => Promise<unknown> },
-  chunk: string[]
-): Promise<void> {
-  const subBatchSize = 25;
-  const subChunks: string[][] = [];
-  for (let j = 0; j < chunk.length; j += subBatchSize) {
-    subChunks.push(chunk.slice(j, j + subBatchSize));
-  }
-  await Promise.all(
-    subChunks.map((subChunk) =>
-      Promise.allSettled(
-        subChunk.map((key) =>
-          storage.deleteObject(key).catch((err) => {
-            console.error(`Failed to delete storage key ${key}:`, err);
-          })
-        )
-      )
-    )
-  );
-}
-
-async function deleteChunk(
-  storage: { deleteObject: (key: string) => Promise<unknown>; deleteObjects?: (keys: string[]) => Promise<unknown> },
-  chunk: string[]
-): Promise<void> {
-  if (typeof storage.deleteObjects === 'function') {
-    try {
-      await storage.deleteObjects(chunk);
-      return;
-    } catch (err) {
-      console.warn('storage.deleteObjects failed, falling back to individual deletes:', err);
-    }
-  }
-  await deleteKeySubChunks(storage, chunk);
-}
-
-async function batchDeleteStorageKeys(
-  storage: { deleteObject: (key: string) => Promise<unknown>; deleteObjects?: (keys: string[]) => Promise<unknown> },
-  keys: string[],
-  batchSize = 1000
-): Promise<void> {
-  const chunks: string[][] = [];
-  for (let i = 0; i < keys.length; i += batchSize) {
-    chunks.push(keys.slice(i, i + batchSize));
-  }
-  await Promise.all(chunks.map((chunk) => deleteChunk(storage, chunk)));
-}
-
 /**
  * All folders owned by the user, paged — never truncated.
  * PostgREST silently caps an unpaged select at 1,000 rows, so a
@@ -498,12 +450,48 @@ export async function handleDeleteFolder(
       [session.userId, folderIds]
     )) as Record<string, unknown>[]) ?? [];
 
-    // 4. Purge R2 objects for all contained media items in bounded batches of 50
-    const keysToDelete = mediaRows
+    // 4. Purge storage objects for all contained media items,
+    // bounded concurrency (spec 281 §7.3). Fail-safe (spec 281
+    // §7.4): only the items whose keys ALL deleted lose their
+    // rows; any failure keeps the affected rows AND the folder
+    // rows, and answers 500 with the failed keys. The old code
+    // swallowed storage errors and deleted every row anyway —
+    // that is the Dec 3–5 bug (the Anas/Ajay folder deletes).
+    const items = (mediaRows ?? []).map((row) => ({
+      id: String(row.id),
+      storage_key: typeof row.storage_key === 'string' ? row.storage_key : null,
+      thumbnail_key: typeof row.thumbnail_key === 'string' ? row.thumbnail_key : null,
+    }));
+    const keysToDelete = items
       .flatMap((item) => [item.storage_key, item.thumbnail_key])
       .filter((k): k is string => Boolean(k));
 
-    await batchDeleteStorageKeys(storage, keysToDelete, 50);
+    const { succeeded, failed } = await deleteStorageKeysBounded(storage, keysToDelete);
+    const succeededKeys = new Set(succeeded);
+    const deletableIds = items
+      .filter((item) => {
+        const keys = [item.storage_key, item.thumbnail_key].filter(
+          (k): k is string => Boolean(k)
+        );
+        return keys.every((key) => succeededKeys.has(key));
+      })
+      .map((item) => item.id);
+
+    if (failed.length > 0) {
+      if (deletableIds.length > 0) {
+        await dbClient.query(
+          `DELETE FROM media_items WHERE user_id = $1 AND id = ANY($2::uuid[])`,
+          [session.userId, deletableIds]
+        );
+      }
+      const failureBody: StorageDeleteFailure = {
+        error: 'STORAGE_DELETE_FAILED',
+        message: `Could not delete ${failed.length} storage object${failed.length === 1 ? '' : 's'}; the affected media rows and the folder were kept. Please try again.`,
+        failedKeys: failed,
+        affectedCount: deletableIds.length,
+      };
+      return NextResponse.json(failureBody, { status: 500 });
+    }
 
     // 5. Delete media items and folder subtree in PostgreSQL
     await dbClient.query(
@@ -567,23 +555,28 @@ export async function handleDeleteFolder(
 
   // Media in the subtree, in folder chunks with paged fetches:
   // an unpaged .in('folder_id', folderIds) silently truncates past
-  // 1,000 rows, deleting the DB rows while leaving their R2 objects
-  // orphaned. Storage is purged per fetched page, then the chunk's
-  // DB rows are deleted; folder rows are deleted in chunks last.
-  // Chunking also keeps each .in() list short enough for PostgREST.
+  // 1,000 rows, deleting the DB rows while leaving their storage
+  // objects orphaned. Storage is purged per fetched page, and only
+  // the rows whose keys ALL deleted are removed per chunk (fail-safe
+  // delete, spec 281 §7.4); folder rows are deleted in chunks last,
+  // and only when zero storage deletes failed. Chunking also keeps
+  // each .in() list short enough for PostgREST.
   // A page fetch error is NEVER treated as end-of-data: the handler
   // fails loud with a 500 before that chunk's DB delete, so no
   // success is reported and no rows are deleted for a chunk whose
   // storage purge is incomplete. Partial-chunk state on that path is
   // settled, not implicit: earlier pages of the chunk may already be
   // purged while their DB rows are retained, and a retry re-fetches
-  // those rows and re-purges (R2 deletes are idempotent) before
-  // deleting the rows, so the retry completes the delete.
+  // those rows and re-purges (storage deletes are idempotent — the
+  // transport treats 404 as success) before deleting the rows, so
+  // the retry completes the delete.
   let deletedItemsCount = 0;
+  const failedKeys: string[] = [];
   const folderChunkSize = 50;
   const mediaPageSize = 1000;
   for (let i = 0; i < folderIds.length; i += folderChunkSize) {
     const chunk = folderIds.slice(i, i + folderChunkSize);
+    const chunkDeletableIds: string[] = [];
     let from = 0;
     for (;;) {
       const { data: pageItems, error: pageError } = await supabase
@@ -605,22 +598,59 @@ export async function handleDeleteFolder(
         );
       }
       const page = (pageItems || []) as Array<
-        Pick<DatabaseMediaItemRow, 'storage_key' | 'thumbnail_key'>
+        Pick<DatabaseMediaItemRow, 'id' | 'storage_key' | 'thumbnail_key'>
       >;
       const keysToDelete = page
         .flatMap((item) => [item.storage_key, item.thumbnail_key])
         .filter((k): k is string => Boolean(k));
-      await batchDeleteStorageKeys(storage, keysToDelete, 50);
-      deletedItemsCount += page.length;
+      const { succeeded, failed } = await deleteStorageKeysBounded(storage, keysToDelete);
+      failedKeys.push(...failed);
+      const succeededKeys = new Set(succeeded);
+      for (const item of page) {
+        const keys = [item.storage_key, item.thumbnail_key].filter(
+          (k): k is string => Boolean(k)
+        );
+        if (keys.every((key) => succeededKeys.has(key))) {
+          chunkDeletableIds.push(String(item.id));
+        }
+      }
       if (page.length < mediaPageSize) break;
       from += mediaPageSize;
     }
 
-    await supabase
-      .from('media_items')
-      .delete()
-      .eq('user_id', session.userId)
-      .in('folder_id', chunk);
+    if (chunkDeletableIds.length > 0) {
+      const { error: chunkDeleteErr } = await supabase
+        .from('media_items')
+        .delete()
+        .eq('user_id', session.userId)
+        .in('id', chunkDeletableIds);
+      if (chunkDeleteErr) {
+        logServerError('[media/folders] Folder delete media chunk delete failed', chunkDeleteErr, {
+          source: 'media-folder-delete',
+          subdomain,
+          folderId,
+        });
+        return NextResponse.json(
+          { error: 'INTERNAL_ERROR', message: 'Failed to delete folder' },
+          { status: 500 }
+        );
+      }
+      deletedItemsCount += chunkDeletableIds.length;
+    }
+  }
+
+  if (failedKeys.length > 0) {
+    // Some storage objects could not be deleted: the affected rows
+    // and the folder rows are kept, and the failure is reported
+    // with the failed keys so a retry resumes exactly where this
+    // attempt left off.
+    const failureBody: StorageDeleteFailure = {
+      error: 'STORAGE_DELETE_FAILED',
+      message: `Could not delete ${failedKeys.length} storage object${failedKeys.length === 1 ? '' : 's'}; the affected media rows and the folder were kept. Please try again.`,
+      failedKeys,
+      affectedCount: deletedItemsCount,
+    };
+    return NextResponse.json(failureBody, { status: 500 });
   }
 
   for (let i = 0; i < folderIds.length; i += folderChunkSize) {
