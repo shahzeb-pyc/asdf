@@ -2,7 +2,7 @@
  * Spec 286 slice 1 — the shared session helpers the data functions
  * and route wrappers stand on.
  */
-import { describe, expect, it, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { NextResponse } from 'next/server';
 import {
   signSessionToken,
@@ -15,6 +15,12 @@ import {
   tenantErrorResponse,
   verifySessionCookie,
 } from '../../src/lib/server/tenant-session';
+
+// No request scope in this unit file: `cookies()` throws, so the no-arg
+// path must surface that instead of answering null (401).
+vi.mock('next/headers', () => ({
+  cookies: () => Promise.reject(new Error('no request scope')),
+}));
 
 const TEST_SECRET = 'test-session-secret-0123456789abcdef';
 
@@ -60,6 +66,25 @@ describe('verifySessionCookie', () => {
     expect(await verifySessionCookie('')).toBeNull();
     expect(await verifySessionCookie('fbup_session=not-a-token')).toBeNull();
     expect(await verifySessionCookie(`fbup_session=${token}tampered`)).toBeNull();
+  });
+
+  it('throws when the cookie header cannot be read (no request scope)', async () => {
+    await expect(verifySessionCookie()).rejects.toThrow('no request scope');
+  });
+
+  it('throws on a verification failure that is not an invalid token', async () => {
+    // A misconfigured secret must fail loud: answering null here would
+    // 401 every visitor instead of surfacing the broken config.
+    const restore = process.env.SESSION_SECRET;
+    process.env.SESSION_SECRET = 'too-short';
+    try {
+      await expect(
+        verifySessionCookie(`fbup_session=${token}`)
+      ).rejects.toThrow('SESSION_SECRET must be at least 32 characters long');
+    } finally {
+      if (restore === undefined) delete process.env.SESSION_SECRET;
+      else process.env.SESSION_SECRET = restore;
+    }
   });
 });
 

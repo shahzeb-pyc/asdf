@@ -1,6 +1,8 @@
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
 import {
+  DomainError,
+  DomainErrorCode,
   getSessionSecret,
   verifySessionToken,
   type SessionPayload,
@@ -39,26 +41,38 @@ export function parseSessionCookieValue(cookieHeader: string): string | null {
  * Pass the request's cookie header explicitly (API routes) or omit it
  * (server components / data functions — reads `cookies()` from
  * `next/headers`). Returns the session payload, or null when there is
- * no cookie, the token is invalid, or the header cannot be read.
- * Never throws — callers decide the failure response.
+ * no cookie or the token is invalid — callers turn null into 401 via
+ * `requireSession`. Anything else throws: a `cookies()` failure means
+ * there is no request scope (a programming error, never an
+ * unauthenticated visitor), and a verification failure that is not an
+ * invalid token (missing/short secret, crypto failure) is a real
+ * failure — both must surface instead of silently answering 401.
  */
 export async function verifySessionCookie(
   cookieHeader?: string
 ): Promise<SessionPayload | null> {
   let header = cookieHeader;
   if (header === undefined) {
-    try {
-      header = (await cookies()).toString();
-    } catch {
-      return null;
-    }
+    // Deliberately uncaught: `cookies()` only throws outside a request
+    // scope, which is a broken render, not an unauthenticated visitor.
+    header = (await cookies()).toString();
   }
   const token = parseSessionCookieValue(header);
   if (!token) return null;
   try {
     return await verifySessionToken(token, getSessionSecret());
-  } catch {
-    return null;
+  } catch (error) {
+    // A malformed, tampered, or expired token is an expected auth
+    // outcome — null becomes 401 via requireSession. Any other failure
+    // (missing/short secret, crypto failure) is real: surface it
+    // instead of silently answering 401 to every visitor.
+    if (
+      error instanceof DomainError &&
+      error.code === DomainErrorCode.UNAUTHORIZED
+    ) {
+      return null;
+    }
+    throw error;
   }
 }
 
