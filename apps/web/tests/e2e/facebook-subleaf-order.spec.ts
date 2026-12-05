@@ -61,7 +61,7 @@ function groupItem(page: Page, label: string): Locator {
 async function groupLeafLabels(page: Page, label: string): Promise<string[]> {
   const links = groupItem(page, label).locator('a');
   return links.evaluateAll((elements) =>
-    elements.map((el) => (el.textContent ?? '').trim())
+    elements.map((el) => el.textContent.trim())
   );
 }
 
@@ -76,7 +76,7 @@ test.describe('Facebook sub-leaf order (spec 282)', () => {
     await expect(
       facebook.getByRole('button', { name: /^Facebook/ })
     ).toHaveAttribute('aria-expanded', 'true');
-    await expect(await groupLeafLabels(page, 'Facebook')).toEqual([
+    expect(await groupLeafLabels(page, 'Facebook')).toEqual([
       ...FACEBOOK_LEAVES,
     ]);
 
@@ -99,7 +99,7 @@ test.describe('Facebook sub-leaf order (spec 282)', () => {
       );
       // The sidebar persists across the tenant pages, so the next
       // leaf is clickable from the page just landed on.
-      await expect(await groupLeafLabels(page, 'Facebook')).toEqual([
+      expect(await groupLeafLabels(page, 'Facebook')).toEqual([
         ...FACEBOOK_LEAVES,
       ]);
     }
@@ -113,7 +113,7 @@ test.describe('Facebook sub-leaf order (spec 282)', () => {
       await groupItem(page, label)
         .getByRole('button', { name: new RegExp(`^${label}`) })
         .click();
-      await expect(await groupLeafLabels(page, label)).toEqual(leaves);
+      expect(await groupLeafLabels(page, label)).toEqual(leaves);
     }
   });
 });
@@ -131,7 +131,7 @@ test.describe('Facebook sub-leaf order at phone width (spec 282)', () => {
     ).toBeLessThanOrEqual(390);
 
     await page.getByRole('button', { name: 'Toggle Sidebar' }).first().tap();
-    await expect(await groupLeafLabels(page, 'Facebook')).toEqual([
+    expect(await groupLeafLabels(page, 'Facebook')).toEqual([
       ...FACEBOOK_LEAVES,
     ]);
 
