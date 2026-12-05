@@ -26,105 +26,11 @@ const UpdatePageRequestSchema = z.object({
   status: z.enum(['active', 'paused']).optional(),
   timezone: z.string().min(1).max(50).optional(),
 });
-
-/**
- * One destinations row as formatPageRow consumes it (spec 137 §3.7),
- * already translated to the wire page vocabulary: snake_case
- * (SQL/Supabase) and camelCase spellings, plus the joined account
- * display name. `tasks` stays unknown — the formatter narrows it
- * (array | JSON string) itself.
- */
-interface PageDetailRow {
-  id: string;
-  facebook_account_id?: string | null;
-  facebookAccountId?: string | null;
-  account_display_name?: string | null;
-  account_avatar_url?: string | null;
-  fb_page_id?: string | null;
-  fbPageId?: string | null;
-  page_name?: string | null;
-  pageName?: string | null;
-  profile_picture_url?: string | null;
-  category?: string | null;
-  timezone?: string | null;
-  starting_followers?: number | string | null;
-  current_followers?: number | string | null;
-  followers_updated_at?: string | null;
-  status: FacebookPageStatus;
-  tasks?: unknown;
-  unmatched_post_types?: unknown;
-  created_at: string;
-  updated_at: string;
-  rate_limited_at?: string | null;
-}
-
-function formatPageRow(row: PageDetailRow) {
-  let parsedTasks: string[] = [];
-  if (Array.isArray(row.tasks)) {
-    parsedTasks = row.tasks;
-  } else if (typeof row.tasks === 'string') {
-    try {
-      parsedTasks = JSON.parse(row.tasks);
-    } catch (_e) {
-      parsedTasks = [];
-    }
-  }
-  const unmatchedPostTypes = Array.isArray(row.unmatched_post_types)
-    ? (row.unmatched_post_types as unknown[]).filter(
-        (t): t is string => typeof t === 'string'
-      )
-    : [];
-
-  const startingFollowers = Number(row.starting_followers ?? 0);
-  const currentFollowers = Number(row.current_followers ?? 0);
-  const followersGained = currentFollowers - startingFollowers;
-
-  return FacebookPageViewSchema.parse({
-    id: row.id,
-    facebookAccountId: row.facebook_account_id || row.facebookAccountId,
-    accountDisplayName: row.account_display_name ?? null,
-    accountPictureUrl: row.account_avatar_url ?? null,
-    fbPageId: row.fb_page_id || row.fbPageId,
-    pageName: row.page_name || row.pageName,
-    profilePictureUrl: row.profile_picture_url ?? null,
-    category: row.category ?? null,
-    timezone: row.timezone ?? 'UTC',
-    startingFollowers,
-    currentFollowers,
-    followersGained,
-    followersUpdatedAt:
-      typeof row.followers_updated_at === 'string' && row.followers_updated_at
-        ? row.followers_updated_at
-        : null,
-    status: row.status,
-    tasks: parsedTasks,
-    unmatchedPostTypes,
-    createdAt: new Date(row.created_at as string).toISOString(),
-    updatedAt: new Date(row.updated_at as string).toISOString(),
-  });
-}
-
-/**
- * Status family 5A: the dedicated detail path must agree with the
- * Pages list (mapPageRows applies evaluatePageHealth there). A
- * rate-limited page past the 3-day cooldown reads as Active here
- * too, so the detail header/banner and the list can never disagree
- * about the same page. Other statuses pass through unchanged
- * (evaluatePageHealth returns paused/checkpoint/expired as-is).
- */
-function applyRateLimitCooldown<
-  T extends { status: FacebookPageStatus; updatedAt: string | Date },
->(page: T, rateLimitedAt: string | null | undefined): T {
-  if (page.status !== 'fb_rate_limited') return page;
-  return {
-    ...page,
-    status: evaluatePageHealth({
-      status: page.status,
-      updatedAt: page.updatedAt,
-      rateLimitedAt: rateLimitedAt ?? null,
-    }),
-  };
-}
+import {
+  fetchActivePageById,
+  getFacebookPageDetail,
+} from '@/lib/server/pages';
+import { tenantErrorResponse } from '@/lib/server/tenant-session';
 
 /**
  * Status family 1A/4A server gate for the status PATCH. Menu hiding
@@ -237,255 +143,31 @@ async function authenticateTenantRequest(
   }
 }
 
-async function fetchActivePageById(
-  client: DatabaseClient | SupabaseClient | null | undefined,
-  pageId: string,
-  workspaceId: string
-) {
-  if (client && 'query' in client && typeof client.query === 'function') {
-    const rows = await client.query<PageDetailRow>(
-      `SELECT
-        d.id,
-        d.account_id AS facebook_account_id,
-        a.display_name AS account_display_name,
-        a.avatar_url AS account_avatar_url,
-        d.external_destination_id AS fb_page_id,
-        d.name AS page_name,
-        d.avatar_url AS profile_picture_url,
-        d.metadata->>'category' AS category,
-        d.timezone,
-        (d.metadata->>'starting_followers')::int AS starting_followers,
-        (d.metadata->>'current_followers')::int AS current_followers,
-        d.metadata->>'followers_updated_at' AS followers_updated_at,
-        ${DESTINATION_STATUS_TO_WIRE_SQL} AS status,
-        d.metadata->'tasks' AS tasks,
-        d.metadata->'unmatched_post_types' AS unmatched_post_types,
-        d.metadata->>'rate_limited_at' AS rate_limited_at,
-        d.created_at,
-        d.updated_at
-      FROM destinations d
-      LEFT JOIN social_accounts a ON a.id = d.account_id
-      WHERE d.id = $1 AND d.workspace_id = $2 AND d.platform = 'facebook'
-        AND (d.status != 'disconnected' OR d.metadata->>'fb_status' = 'paused')`,
-      [pageId, workspaceId]
-    );
-
-    if (!rows || rows.length === 0 || !rows[0]) {
-      return null;
-    }
-    return applyRateLimitCooldown(formatPageRow(rows[0]), rows[0].rate_limited_at);
-  }
-
-  const supabase = (client && 'from' in client ? client : getSupabaseAdminClient()) as SupabaseClient | null;
-  if (!supabase) return null;
-
-  const { data, error } = await supabase
-    .from('destinations')
-    .select(
-      'id, account_id, external_destination_id, name, avatar_url, timezone, metadata, status, created_at, updated_at, social_accounts(display_name, avatar_url)'
-    )
-    .eq('id', pageId)
-    .eq('workspace_id', workspaceId)
-    .eq('platform', 'facebook')
-    .maybeSingle();
-
-  if (error || !data) return null;
-
-  const row = data as unknown as {
-    id: string;
-    account_id: string;
-    external_destination_id: string;
-    name: string;
-    avatar_url: string | null;
-    timezone: string;
-    metadata: Record<string, unknown> | null;
-    status: string;
-    created_at: string;
-    updated_at: string;
-    social_accounts: { display_name: string; avatar_url: string | null } | null;
-  };
-
-  // Disconnected destinations are not fetchable here; a paused page
-  // (disconnected + the fb_status marker) is.
-  if (
-    row.status === 'disconnected' &&
-    row.metadata?.[PAUSED_MARKER_KEY] !== PAUSED_MARKER_VALUE
-  ) {
-    return null;
-  }
-
-  return applyRateLimitCooldown(
-    formatPageRow({
-      id: row.id,
-      facebook_account_id: row.account_id,
-      account_display_name: row.social_accounts?.display_name ?? null,
-      account_avatar_url: row.social_accounts?.avatar_url ?? null,
-      fb_page_id: row.external_destination_id,
-      page_name: row.name,
-      profile_picture_url: row.avatar_url,
-      category: typeof row.metadata?.category === 'string' ? row.metadata.category : null,
-      timezone: row.timezone,
-      starting_followers:
-        typeof row.metadata?.starting_followers === 'number'
-          ? row.metadata.starting_followers
-          : null,
-      current_followers:
-        typeof row.metadata?.current_followers === 'number'
-          ? row.metadata.current_followers
-          : null,
-      followers_updated_at:
-        typeof row.metadata?.followers_updated_at === 'string'
-          ? row.metadata.followers_updated_at
-          : null,
-      status: unifiedDestinationStatusToWire(row.status, row.metadata),
-      tasks: row.metadata?.tasks ?? [],
-      unmatched_post_types: Array.isArray(row.metadata?.unmatched_post_types)
-        ? row.metadata.unmatched_post_types
-        : [],
-      created_at: row.created_at,
-      updated_at: row.updated_at,
-    }),
-    typeof row.metadata?.rate_limited_at === 'string'
-      ? row.metadata.rate_limited_at
-      : null
-  );
-}
-
-interface QueueStatusCounts {
-  queued: number;
-  publishing: number;
-  published: number;
-  failed: number;
-}
-
-const DEFAULT_QUEUE_STATUS_COUNTS: QueueStatusCounts = {
-  queued: 0,
-  publishing: 0,
-  published: 0,
-  failed: 0,
-};
-
-async function fetchQueueCountsSql(
-  client: DatabaseClient,
-  pageId: string
-): Promise<QueueStatusCounts | null> {
-  try {
-    const rows = (await client.query(
-      `SELECT
-         COUNT(*) FILTER (WHERE status = 'queued') AS queued,
-         COUNT(*) FILTER (WHERE status = 'publishing') AS publishing,
-         COUNT(*) FILTER (WHERE status = 'published') AS published,
-         COUNT(*) FILTER (WHERE status = 'failed') AS failed
-       FROM queue_items
-       WHERE destination_id = $1`,
-      [pageId]
-    )) as Record<string, unknown>[];
-    if (rows && rows[0]) {
-      return {
-        queued: Number(rows[0].queued ?? 0),
-        publishing: Number(rows[0].publishing ?? 0),
-        published: Number(rows[0].published ?? 0),
-        failed: Number(rows[0].failed ?? 0),
-      };
-    }
-  } catch (err) {
-    // Caller serves the default counts — logged (spec 139 B19):
-    // queue counters must not silently zero.
-    logServerError('[pages] Queue-count query failed', err, {
-      source: 'page-queue-counts',
-      pageId,
-    });
-  }
-  return null;
-}
-
-const QUEUE_COUNT_STATUSES = ['queued', 'publishing', 'published', 'failed'] as const;
-
-/**
- * Bounded counts on the unified queue (spec 139 A14): one head/count
- * query per status — a constant number of queries that transfers zero
- * rows, instead of selecting every queue row for the page and counting
- * in JS (which grew with queue history and silently truncated at the
- * PostgREST row cap). This replaced the grouped counts RPC when that
- * function was dropped with the legacy schema (Phase 7). A
- * count-query error returns null, so the caller serves the default
- * zero counts exactly as before on failure — there is no silent JS
- * fallback.
- */
-async function fetchQueueCountsBounded(
-  supabase: SupabaseClient,
-  pageId: string
-): Promise<QueueStatusCounts | null> {
-  try {
-    const counts: QueueStatusCounts = { ...DEFAULT_QUEUE_STATUS_COUNTS };
-    const perStatus = await Promise.all(
-      QUEUE_COUNT_STATUSES.map(async (status) => {
-        const { count, error } = await supabase
-          .from('queue_items')
-          .select('id', { head: true, count: 'exact' })
-          .eq('destination_id', pageId)
-          .eq('status', status);
-        if (error) throw error;
-        return [status, count ?? 0] as const;
-      })
-    );
-    for (const [status, count] of perStatus) {
-      counts[status] = count;
-    }
-    return counts;
-  } catch (err) {
-    // Caller serves the default zero counts — logged (spec 139 B19).
-    logServerError('[pages] Bounded queue-count query failed', err, {
-      source: 'page-queue-counts',
-      pageId,
-    });
-  }
-  return null;
-}
-
-async function fetchPageQueueCounts(
-  client: DatabaseClient | SupabaseClient | null | undefined,
-  pageId: string
-): Promise<QueueStatusCounts> {
-  if (!client) return { ...DEFAULT_QUEUE_STATUS_COUNTS };
-
-  if ('query' in client && typeof client.query === 'function') {
-    const counts = await fetchQueueCountsSql(client, pageId);
-    return counts ?? { ...DEFAULT_QUEUE_STATUS_COUNTS };
-  }
-
-  const supabase = ('from' in client ? client : getSupabaseAdminClient()) as SupabaseClient | null;
-  if (!supabase) return { ...DEFAULT_QUEUE_STATUS_COUNTS };
-
-  const counts = await fetchQueueCountsBounded(supabase, pageId);
-  return counts ?? { ...DEFAULT_QUEUE_STATUS_COUNTS };
-}
-
 export async function handleGetPage(
   request: NextRequest,
   subdomain: string,
   pageId: string,
   dbClient?: DatabaseClient | SupabaseClient
 ): Promise<NextResponse> {
+  // Thin transport wrapper (spec 286 slice 1): the route's own
+  // authenticateTenantRequest still verifies the cookie (kept for
+  // PATCH/DELETE), then the read delegates to `getFacebookPageDetail`.
+  // Kept as the exported seam the API tests call directly.
   const auth = await authenticateTenantRequest(request, subdomain);
   if (auth.errorResponse) return auth.errorResponse;
-  const session = auth.session!;
-
-  const workspaceId = await resolveWorkspaceIdFromSession(session, subdomain, dbClient);
-  if (!workspaceId) {
-    return NextResponse.json({ error: 'Workspace not found' }, { status: 404 });
+  try {
+    const data = await getFacebookPageDetail({
+      session: auth.session ?? null,
+      subdomain,
+      pageId,
+      dbClient,
+    });
+    return NextResponse.json(data);
+  } catch (error) {
+    return tenantErrorResponse(error);
   }
-
-  const [page, queueCounts] = await Promise.all([
-    fetchActivePageById(dbClient, pageId, workspaceId),
-    fetchPageQueueCounts(dbClient, pageId),
-  ]);
-  if (!page) {
-    return NextResponse.json({ error: 'Page not found' }, { status: 404 });
-  }
-
-  return NextResponse.json({ page, queueCounts });
 }
+
 
 export async function handleUpdatePage(
   request: NextRequest,

@@ -15,8 +15,9 @@ import {
   deleteCredentials,
   getCredentials,
   saveCredentials,
-  toSecretHint,
 } from '@/lib/server/platform-credentials';
+import { getByocSettings } from '@/lib/server/settings';
+import { tenantErrorResponse } from '@/lib/server/tenant-session';
 import { verifyFacebookApp } from '@/lib/server/facebook-app-verify';
 
 async function extractSession(request: NextRequest): Promise<SessionPayload | null> {
@@ -33,67 +34,20 @@ export async function GET(
   request: NextRequest,
   context: { params: Promise<{ subdomain: string }> }
 ): Promise<NextResponse> {
+  // Thin transport wrapper (spec 286 slice 1): the session is verified
+  // from the request cookie here, then the read delegates to
+  // `getByocSettings`. Kept as the exported seam the API tests call
+  // directly — the response is identical to before the move.
   const { subdomain } = await context.params;
   const session = await extractSession(request);
-  if (!session) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
-
-  // Audit S1: live session validation — suspension and password
-  // changes take effect immediately, including on secret reveal.
-  const { validateSessionActive } = await import('@/lib/auth/session');
-  if (!(await validateSessionActive(session))) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
-
-  const access = canAccessTenant(session, subdomain);
-  if (!access.allowed) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
-  }
-
-  const supabase = getSupabaseAdminClient();
-  if (!supabase) {
-    return NextResponse.json({ error: 'Database service unavailable' }, { status: 503 });
-  }
-
   try {
-    const workspaceId = await resolveWorkspaceIdFromSession(session, subdomain, supabase);
-    if (!workspaceId) {
-      return NextResponse.json({ error: 'Workspace not found' }, { status: 404 });
-    }
-
-    const byoc = await getCredentials(workspaceId, 'facebook', supabase);
-
-    // Spec 139 N3: the settings GET never carries the secret itself —
-    // only a masked hint (bullets + last four). The full value is
-    // disclosed solely by the reveal action (POST …/settings/byoc/reveal).
-    let secretHint: string | null = null;
-    if (byoc?.encryptedClientSecret) {
-      try {
-        secretHint = toSecretHint(
-          await decryptToken(byoc.encryptedClientSecret, getTokenEncryptionKey())
-        );
-      } catch (err) {
-        console.error('[BYOC Settings API] Failed to decrypt app secret for settings hint:', err);
-      }
-    }
-
-    return NextResponse.json({
-      workspaceId,
-      subdomain,
-      fbAppId: byoc?.clientId || '',
-      fbAppSecretHint: secretHint,
-      hasSecret: Boolean(byoc?.encryptedClientSecret),
-      status: byoc?.status || 'unverified',
-      lastTestedAt: byoc?.lastTestedAt || null,
-      fbAppName: byoc?.appName ?? null,
-      connectedAt: byoc?.createdAt || byoc?.updatedAt || null,
-    });
-  } catch (err) {
-    console.error('[BYOC Settings API] Unhandled GET exception:', err);
-    return NextResponse.json({ error: 'Failed to retrieve BYOC settings' }, { status: 500 });
+    const data = await getByocSettings({ session, subdomain });
+    return NextResponse.json(data);
+  } catch (error) {
+    return tenantErrorResponse(error);
   }
 }
+
 
 export async function PUT(
   request: NextRequest,

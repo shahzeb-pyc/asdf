@@ -24,17 +24,21 @@
  */
 
 import * as React from 'react';
+import { z } from 'zod';
 
-import { buildTenantApiPath, buildUrl } from '@/lib/api/client';
-import { ListFacebookAccountsResponseSchema } from '@/lib/api/schemas/accounts';
+import { FacebookAccountViewSchema } from '@/lib/api/schemas/accounts';
 import { ListFacebookPagesResponseSchema } from '@/lib/api/schemas/pages';
 import { ByocSettingsResponseSchema } from '@/lib/api/schemas/settings';
 import { DataHydration, queryKeys } from '@/lib/data';
 import {
   createServerQueryClient,
+  fetchServerFirst,
   prefetchServerQueries,
-  serverApiFetch,
 } from '@/lib/data/server';
+import { listAllFacebookAccounts } from '@/lib/server/accounts';
+import { listFacebookPages } from '@/lib/server/pages';
+import { getByocSettings } from '@/lib/server/settings';
+import { verifySessionCookie } from '@/lib/server/tenant-session';
 
 import InAppScheduleLoading from './loading';
 import { InAppScheduleShell } from './inapp-schedule-shell';
@@ -54,6 +58,10 @@ export default async function TenantInAppSchedulePage({
   const initialPage = Number.isFinite(rawPage) && rawPage >= 1 ? rawPage : 1;
 
   const queryClient = createServerQueryClient(subdomain);
+  // The server functions below take the verified session explicitly;
+  // a missing/invalid session throws there and leaves these keys
+  // unhydrated, so the client refetches (and redirects) as before.
+  const session = await verifySessionCookie();
   const state = await prefetchServerQueries(queryClient, [
     {
       queryKey: tenant.pages.listPage({
@@ -64,49 +72,33 @@ export default async function TenantInAppSchedulePage({
         account: 'all',
       }),
       queryFn: () =>
-        serverApiFetch(
-          buildUrl(buildTenantApiPath(subdomain, '/pages'), {
-            page: initialPage,
-            limit: 30,
-          }),
-          {
-            schema: ListFacebookPagesResponseSchema,
-          }
-        ),
+        fetchServerFirst({
+          serverFn: () =>
+            listFacebookPages({ session, subdomain, page: initialPage, limit: 30 }),
+          schema: ListFacebookPagesResponseSchema,
+        }),
     },
     {
       // R16: the shell reads the complete accounts set (listAll),
-      // so the prefetch pages through the accounts API the same
-      // way the shell's client query does — a page-1 prefetch
-      // would not hydrate the shell's key at all.
+      // so the prefetch walks the accounts list the same way the
+      // shell's client query did — a page-1 prefetch would not
+      // hydrate the shell's key at all. The walk now runs in the
+      // data function instead of over the API.
       queryKey: tenant.accounts.listAll,
-      queryFn: async () => {
-        const all: unknown[] = [];
-        let page = 1;
-        let total = Number.POSITIVE_INFINITY;
-        while (all.length < total) {
-          const data = await serverApiFetch(
-            buildUrl(buildTenantApiPath(subdomain, '/accounts'), {
-              page,
-              limit: 50,
-            }),
-            {
-              schema: ListFacebookAccountsResponseSchema,
-            }
-          );
-          const batch = data.accounts as unknown[];
-          if (batch.length === 0) break;
-          all.push(...batch);
-          total = data.total;
-          page += 1;
-        }
-        return { accounts: all, total: all.length };
-      },
+      queryFn: () =>
+        fetchServerFirst({
+          serverFn: () => listAllFacebookAccounts({ session, subdomain }),
+          schema: z.object({
+            accounts: z.array(FacebookAccountViewSchema),
+            total: z.number().int().nonnegative(),
+          }),
+        }),
     },
     {
       queryKey: tenant.settings.byoc,
       queryFn: () =>
-        serverApiFetch(buildTenantApiPath(subdomain, '/settings/byoc'), {
+        fetchServerFirst({
+          serverFn: () => getByocSettings({ session, subdomain }),
           schema: ByocSettingsResponseSchema,
         }),
     },
