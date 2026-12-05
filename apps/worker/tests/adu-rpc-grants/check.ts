@@ -28,6 +28,13 @@
  *       round-trips through the RPC and an unstamped config reads
  *       null, so the Facebook hub route can hand the value to
  *       buildAduConfigView instead of it being null forever.
+ *       Plus the spec 283 send-back fix: the new SQL behaviour is
+ *       executed, not just shape-asserted — 'Most Followers Gained'
+ *       sort order, the 'Error' group sentinel in both functions,
+ *       and error_pages ignoring the status filter (with a non-error
+ *       status selected, and with the sentinel itself). Two
+ *       error-state seeds carry it: one invalid_token config and
+ *       one active config with sync_status 'error'.
  *       Plus F21 platform isolation: the unified function called
  *       with p_platform 'facebook' returns only Facebook configs,
  *       'instagram' only Instagram configs, 'threads' only Threads
@@ -71,6 +78,8 @@ const DEST_B = '44444444-4444-4333-a444-444444444444';
 const DEST_C = '55555555-5555-4333-a555-555555555555';
 const DEST_D = '66666666-6666-4333-a666-666666666666';
 const DEST_E = '77777777-7777-4333-a777-777777777777';
+const DEST_F = '88888888-8888-4333-a888-888888888888';
+const DEST_G = '99999999-9999-4333-a999-999999999999';
 
 const CLAIM_FUNCTIONS = [
   'get_next_pending_adu_config',
@@ -210,6 +219,12 @@ async function seed(pool: Pool): Promise<void> {
     // called with p_platform 'facebook' must not return their configs.
     [DEST_D, 'Delta IG', 'delta-ig', 'instagram'],
     [DEST_E, 'Epsilon Threads', 'epsilon-th', 'threads'],
+    // Spec 283: two error-state Facebook destinations, so the
+    // 'Error' sentinel, the error_pages count and the gained sort
+    // are executed against representative data, not just asserted
+    // as a shape.
+    [DEST_F, 'Zeta Page', 'zeta-ext', 'facebook'],
+    [DEST_G, 'Eta Page', 'eta-ext', 'facebook'],
   ];
   for (const [id, name, ext, platform] of dests) {
     await pool.query(
@@ -220,8 +235,10 @@ async function seed(pool: Pool): Promise<void> {
       [id, WS_ID, ACCT_ID, platform, ext, name],
     );
   }
-  // Three configs: A active/150 gained on 100 starting (net 50),
-  // B active/300 gained on 300 starting (net 0), C paused/50 on 0 (net 50).
+  // Five Facebook configs: A active/150 gained on 100 starting (net 50),
+  // B active/300 gained on 300 starting (net 0), C paused/50 on 0 (net 50),
+  // F invalid_token/30 on 10 (net 20, error via status),
+  // G active/40 on 0 (net 40, error via sync_status — active AND error).
   // 'inactive' no longer exists (ADU statuses PR: turning automation
   // off is Pause now), so the third config is seeded 'paused'.
   // A carries a stamped followers_updated_at (spec 162 round 2):
@@ -237,8 +254,10 @@ async function seed(pool: Pool): Promise<void> {
        ('a0000000-0000-4000-8000-000000000002', $1, $3, 'tiktok', 'beta_source', 'UTC', 2, 'dailyrandom', '{}', 'active', 'synced', 300, 300, NULL),
        ('a0000000-0000-4000-8000-000000000003', $1, $4, 'youtube', 'gamma_source', 'UTC', 1, 'dailyrandom', '{}', 'paused', 'synced', 0, 50, NULL),
        ('a0000000-0000-4000-8000-000000000004', $1, $5, 'instagram', 'delta_source', 'UTC', 1, 'dailyrandom', '{}', 'active', 'synced', 0, 400, NULL),
-       ('a0000000-0000-4000-8000-000000000005', $1, $6, 'youtube', 'epsilon_source', 'UTC', 1, 'dailyrandom', '{}', 'active', 'synced', 0, 500, NULL)`,
-    [WS_ID, DEST_A, DEST_B, DEST_C, DEST_D, DEST_E],
+       ('a0000000-0000-4000-8000-000000000005', $1, $6, 'youtube', 'epsilon_source', 'UTC', 1, 'dailyrandom', '{}', 'active', 'synced', 0, 500, NULL),
+       ('a0000000-0000-4000-8000-000000000006', $1, $7, 'tiktok', 'zeta_source', 'UTC', 1, 'dailyrandom', '{}', 'invalid_token', 'synced', 10, 30, NULL),
+       ('a0000000-0000-4000-8000-000000000007', $1, $8, 'youtube', 'eta_source', 'UTC', 1, 'dailyrandom', '{}', 'active', 'error', 0, 40, NULL)`,
+    [WS_ID, DEST_A, DEST_B, DEST_C, DEST_D, DEST_E, DEST_F, DEST_G],
   );
 }
 
@@ -322,8 +341,8 @@ async function main(): Promise<void> {
       'SELECT * FROM public.adu_hub_list($1, $2, NULL, NULL, NULL, 2, 0)', [WS_ID, 'facebook']);
     check(listPage1.ok && listPage1.rows.length === 2, 'hub list page 1 returns 2 rows', String(listPage1.rows.length));
     check(
-      listPage1.rows[0]?.total_count === 3 || listPage1.rows[0]?.total_count === '3',
-      'hub list total_count is 3 across pages',
+      listPage1.rows[0]?.total_count === 5 || listPage1.rows[0]?.total_count === '5',
+      'hub list total_count is 5 across pages',
       String(listPage1.rows[0]?.total_count),
     );
     const listSearch = await attempt(pool, 'service_role',
@@ -342,6 +361,44 @@ async function main(): Promise<void> {
       'hub list Most Followers sorts by current_followers desc',
       String(listMost.rows[0]?.current_followers),
     );
+    // Spec 283: 'Most Followers Gained' orders by net growth
+    // greatest(current - starting, 0) desc. Seeded gains are A 50,
+    // B 0, C 50, F 20, G 40 — the first row must carry the max (50)
+    // and the sequence must be non-increasing (A and C tie at 50,
+    // so their relative order is not asserted).
+    const listGained = await attempt(pool, 'service_role',
+      'SELECT * FROM public.adu_hub_list($1, $2, NULL, NULL, $3, 9, 0)', [WS_ID, 'facebook', 'Most Followers Gained']);
+    const gained = listGained.rows.map((r) =>
+      Math.max(Number(r.current_followers) - Number(r.starting_followers), 0),
+    );
+    check(listGained.ok && listGained.rows.length === 5, 'hub list Most Followers Gained returns 5 rows', String(listGained.rows.length));
+    check(
+      gained[0] === 50,
+      'hub list Most Followers Gained first row has the max gain (50)',
+      String(gained[0]),
+    );
+    check(
+      gained.every((g, i) => i === 0 || g <= gained[i - 1]),
+      'hub list Most Followers Gained is non-increasing',
+      gained.join(','),
+    );
+    // Spec 283: the 'Error' group sentinel returns exactly the
+    // error-state rows — F (status invalid_token) and G (active
+    // status, sync_status error) — and no healthy config.
+    const listError = await attempt(pool, 'service_role',
+      'SELECT * FROM public.adu_hub_list($1, $2, NULL, $3, NULL, 9, 0)', [WS_ID, 'facebook', 'Error']);
+    check(listError.ok && listError.rows.length === 2, "hub list 'Error' returns exactly the 2 error rows", String(listError.rows.length));
+    check(
+      listError.rows.length === 2 &&
+        listError.rows.every((r) => r.source_username === 'zeta_source' || r.source_username === 'eta_source'),
+      "hub list 'Error' returns only zeta_source and eta_source",
+      listError.rows.map((r) => String(r.source_username)).join(','),
+    );
+    check(
+      listError.rows[0]?.total_count === 2 || listError.rows[0]?.total_count === '2',
+      "hub list 'Error' total_count is 2",
+      String(listError.rows[0]?.total_count),
+    );
     // Spec 162 round 2: the timestamp column must be present in the
     // RPC output at all — without it in RETURNS TABLE the key is
     // absent (not null) and the hub view reads null forever. The
@@ -349,7 +406,7 @@ async function main(): Promise<void> {
     // null, never a faked time.
     const listAll = await attempt(pool, 'service_role',
       'SELECT * FROM public.adu_hub_list($1, $2, NULL, NULL, NULL, 9, 0)', [WS_ID, 'facebook']);
-    check(listAll.ok && listAll.rows.length === 3, 'hub list returns all 3 rows for timestamp check', String(listAll.rows.length));
+    check(listAll.ok && listAll.rows.length === 5, 'hub list returns all 5 rows for timestamp check', String(listAll.rows.length));
     check(
       listAll.rows.every((r) => 'followers_updated_at' in r),
       'hub list rows carry followers_updated_at',
@@ -369,30 +426,62 @@ async function main(): Promise<void> {
     const stats = await attempt(pool, 'service_role',
       'SELECT * FROM public.adu_hub_stats($1, $2, NULL, NULL)', [WS_ID, 'facebook']);
     check(stats.rows.length === 1, 'hub stats returns 1 row');
-    check(Number(stats.rows[0]?.total_count) === 3, 'hub stats total is 3', String(stats.rows[0]?.total_count));
+    check(Number(stats.rows[0]?.total_count) === 5, 'hub stats total is 5', String(stats.rows[0]?.total_count));
     check(
-      Number(stats.rows[0]?.total_followers_sum) === 500,
-      'hub stats total followers = sum(current_followers) = 500',
+      Number(stats.rows[0]?.total_followers_sum) === 570,
+      'hub stats total followers = sum(current_followers) = 570',
       String(stats.rows[0]?.total_followers_sum),
     );
     check(
-      Number(stats.rows[0]?.net_gained_sum) === 100,
-      'hub stats net gained = 50 + 0 + 50 = 100',
+      Number(stats.rows[0]?.net_gained_sum) === 160,
+      'hub stats net gained = 50 + 0 + 50 + 20 + 40 = 160',
       String(stats.rows[0]?.net_gained_sum),
     );
     // Spec 283: the stats row grew to five columns. The seeded
-    // Facebook configs are A active, B active, C paused, none in
-    // an error state — so active is 2 and error is 0.
+    // Facebook configs are A active, B active, C paused, F error,
+    // G active-but-sync-error — so active is 3 (A, B, G) and error
+    // is 2 (F, G; G counts in both).
     check(
-      Number(stats.rows[0]?.active_pages) === 2,
-      'hub stats active pages = 2',
+      Number(stats.rows[0]?.active_pages) === 3,
+      'hub stats active pages = 3',
       String(stats.rows[0]?.active_pages),
     );
     check(
-      Number(stats.rows[0]?.error_pages) === 0,
-      'hub stats error pages = 0',
+      Number(stats.rows[0]?.error_pages) === 2,
+      'hub stats error pages = 2',
       String(stats.rows[0]?.error_pages),
     );
+    // Spec 283: error_pages ignores the status filter — with a
+    // non-error status selected the tab count must stay meaningful.
+    // p_status 'active' matches A, B, G only, but error_pages
+    // still counts both error rows (F and G).
+    const statsActive = await attempt(pool, 'service_role',
+      'SELECT * FROM public.adu_hub_stats($1, $2, NULL, $3)', [WS_ID, 'facebook', 'active']);
+    check(Number(statsActive.rows[0]?.total_count) === 3, "hub stats with status 'active' total is 3", String(statsActive.rows[0]?.total_count));
+    check(Number(statsActive.rows[0]?.active_pages) === 3, "hub stats with status 'active' active pages = 3", String(statsActive.rows[0]?.active_pages));
+    check(
+      Number(statsActive.rows[0]?.error_pages) === 2,
+      "hub stats with status 'active' error pages still 2 (filter ignored)",
+      String(statsActive.rows[0]?.error_pages),
+    );
+    // Spec 283: with the 'Error' sentinel the filtered totals are
+    // the error rows only — total 2, followers 30 + 40, gained
+    // 20 + 40 — and active_pages is just G (active AND matching).
+    const statsError = await attempt(pool, 'service_role',
+      'SELECT * FROM public.adu_hub_stats($1, $2, NULL, $3)', [WS_ID, 'facebook', 'Error']);
+    check(Number(statsError.rows[0]?.total_count) === 2, "hub stats with status 'Error' total is 2", String(statsError.rows[0]?.total_count));
+    check(
+      Number(statsError.rows[0]?.total_followers_sum) === 70,
+      "hub stats with status 'Error' followers = 30 + 40 = 70",
+      String(statsError.rows[0]?.total_followers_sum),
+    );
+    check(
+      Number(statsError.rows[0]?.net_gained_sum) === 60,
+      "hub stats with status 'Error' net gained = 20 + 40 = 60",
+      String(statsError.rows[0]?.net_gained_sum),
+    );
+    check(Number(statsError.rows[0]?.active_pages) === 1, "hub stats with status 'Error' active pages = 1 (G only)", String(statsError.rows[0]?.active_pages));
+    check(Number(statsError.rows[0]?.error_pages) === 2, "hub stats with status 'Error' error pages = 2", String(statsError.rows[0]?.error_pages));
     const emptyList = await attempt(pool, 'service_role',
       'SELECT * FROM public.adu_hub_list($1, $2, NULL, NULL, NULL, 9, 0)', ['99999999-9999-4999-8999-999999999999', 'facebook']);
     check(emptyList.ok && emptyList.rows.length === 0, 'hub list for unknown workspace returns 0 rows');
