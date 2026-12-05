@@ -1,0 +1,274 @@
+/**
+ * Spec 286 slice 1 — no-self-fetch: the converted Schedule prefetches
+ * load from the server functions, never from the worker's own public
+ * host. With global fetch stubbed to throw, the converted entries
+ * must still hydrate; the list page (fully converted) must not call
+ * fetch at all. If a page goes back to `serverApiFetch` for one of
+ * these queries, its entry fails to hydrate here.
+ */
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { signSessionToken, type SessionPayload } from '@fbuploadpro/contracts';
+import TenantInAppSchedulePage from '../../src/app/tenant/[subdomain]/inapp-schedule/page';
+import TenantInAppScheduleDetailPage from '../../src/app/tenant/[subdomain]/inapp-schedule/[pageId]/page';
+import { queryKeys } from '../../src/lib/data';
+import { createMockSupabasePages } from '../helpers/mock-supabase-pages';
+import * as authClients from '@/lib/auth/clients';
+import type { SupabaseClient } from '@supabase/supabase-js';
+
+const TEST_SECRET = 'test-session-secret-0123456789abcdef';
+const userId = '11111111-1111-4111-a111-111111111111';
+const accountId = '22222222-2222-4222-a222-222222222222';
+const pageId = '33333333-3333-4333-a333-333333333333';
+
+let testCookie = '';
+
+vi.mock('next/headers', () => ({
+  cookies: () => Promise.resolve({ toString: () => testCookie }),
+}));
+
+/** Thenable PostgREST-shaped builder resolving to a canned result. */
+function thenableBuilder(
+  resolveResult: () => { data: unknown; error: unknown; count?: number | null }
+) {
+  const builder: Record<string, unknown> = {};
+  const chain = () => builder;
+  builder.select = chain;
+  builder.eq = chain;
+  builder.neq = chain;
+  builder.not = chain;
+  builder.or = chain;
+  builder.order = chain;
+  builder.range = chain;
+  builder.limit = chain;
+  builder.in = chain;
+  builder.lt = chain;
+  builder.gt = chain;
+  builder.gte = chain;
+  builder.lte = chain;
+  builder.like = chain;
+  builder.ilike = chain;
+  builder.is = chain;
+  builder.maybeSingle = () => Promise.resolve(resolveResult());
+  builder.single = () => Promise.resolve(resolveResult());
+  builder.then = (onFulfilled: (value: unknown) => void) =>
+    onFulfilled(resolveResult());
+  return builder;
+}
+
+/**
+ * Supabase double for the page render: destinations + workspaces from
+ * the shared mock, and canned empty answers for the tables the
+ * converted reads touch (no accounts, no credentials, no queue rows).
+ *
+ * Two seams the shared mock does not cover, patched here:
+ * - the workspaces stub returns the non-UUID id 'ws_123', but the
+ *   byoc response schema requires a UUID workspaceId (real workspace
+ *   ids are UUIDs), so this test's workspaces lookup returns one;
+ * - the shared mock's maybeSingle is a workspaces stub (it returns
+ *   only an id), but the detail lookup needs the seeded destination
+ *   row, so destinations.maybeSingle resolves from the query's own
+ *   filtered + projected result.
+ */
+function mockSupabaseAll() {
+  const workspaceId = '44444444-4444-4444-a444-444444444444';
+  const pages = createMockSupabasePages([
+    {
+      id: pageId,
+      account_id: accountId,
+      external_destination_id: 'page_1',
+      name: 'Alpha Page',
+      avatar_url: null,
+      timezone: 'UTC',
+      metadata: {
+        category: 'Retail',
+        tasks: ['CREATE_CONTENT'],
+        starting_followers: 100,
+        current_followers: 120,
+      },
+      status: 'active',
+      section: 'schedule',
+      created_at: '2026-10-01T00:00:00.000Z',
+      updated_at: '2026-12-01T00:00:00.000Z',
+      social_accounts: { display_name: 'Alex Marketing', avatar_url: null },
+    },
+  ]);
+  return {
+    from: (table: string) => {
+      if (table === 'workspaces') {
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                maybeSingle: () =>
+                  Promise.resolve({ data: { id: workspaceId }, error: null }),
+              }),
+              maybeSingle: () =>
+                Promise.resolve({ data: { id: workspaceId }, error: null }),
+            }),
+            maybeSingle: () =>
+              Promise.resolve({ data: { id: workspaceId }, error: null }),
+          }),
+        };
+      }
+      if (table === 'destinations') {
+        const base = pages.from(table) as {
+          select: (
+            columns: string,
+            options?: { count?: string; head?: boolean }
+          ) => PromiseLike<{
+            data: unknown[];
+            count: number | null;
+            error: null;
+          }>;
+        };
+        return {
+          select: (
+            columns: string,
+            options?: { count?: string; head?: boolean }
+          ) => {
+            const query = base.select(columns, options);
+            (
+              query as unknown as {
+                maybeSingle: () => Promise<{
+                  data: unknown | null;
+                  error: null;
+                }>;
+              }
+            ).maybeSingle = () =>
+              Promise.resolve(query).then((result) => ({
+                data: (result.data as unknown[])[0] ?? null,
+                error: null,
+              }));
+            return query;
+          },
+        };
+      }
+      if (table === 'platform_credentials') {
+        return thenableBuilder(() => ({ data: null, error: null }));
+      }
+      // social_accounts (counts + slices) and queue_items (counts):
+      // empty everywhere, so counts are 0 and slices are [].
+      return thenableBuilder(() => ({ data: [], error: null, count: 0 }));
+    },
+  } as unknown as SupabaseClient;
+}
+
+type DehydratedQuery = {
+  queryKey: unknown;
+  state: { status: string; data?: unknown; error?: unknown };
+};
+
+function findQuery(state: { queries: DehydratedQuery[] }, key: unknown) {
+  const wanted = JSON.stringify(key);
+  return state.queries.find((q) => JSON.stringify(q.queryKey) === wanted);
+}
+
+describe('spec 286 slice 1 — converted prefetches never self-fetch', () => {
+  let fetchSpy: ReturnType<typeof vi.fn>;
+
+  beforeEach(async () => {
+    process.env.SESSION_SECRET = TEST_SECRET;
+    const token = await signSessionToken(
+      {
+        userId,
+        email: 'alex@gmail.com',
+        name: 'Alex Acme',
+        subdomain: 'acme',
+        role: 'user',
+        status: 'active',
+      } as SessionPayload,
+      TEST_SECRET
+    );
+    testCookie = `fbup_session=${token}`;
+    vi.spyOn(authClients, 'getSupabaseAdminClient').mockReturnValue(
+      mockSupabaseAll() as never
+    );
+    // Any fetch is a self-fetch (loopback): fail it loudly.
+    fetchSpy = vi.fn(() => {
+      throw new Error('self-fetch attempted — a converted prefetch hit fetch()');
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('list page: all three converted entries hydrate with fetch never called', async () => {
+    const element = (await TenantInAppSchedulePage({
+      params: Promise.resolve({ subdomain: 'acme' }),
+      searchParams: Promise.resolve({}),
+    })) as unknown as { props: { state: { queries: DehydratedQuery[] } } };
+    const state = element.props.state;
+    const tenant = queryKeys.tenant('acme');
+
+    const pagesEntry = findQuery(
+      state,
+      tenant.pages.listPage({
+        page: 1,
+        limit: 30,
+        search: '',
+        status: 'all',
+        account: 'all',
+      })
+    );
+    expect(pagesEntry?.state.status).toBe('success');
+    expect(
+      (pagesEntry?.state.data as { pages: Array<{ id: string }> }).pages.map(
+        (p) => p.id
+      )
+    ).toEqual([pageId]);
+
+    const accountsEntry = findQuery(state, tenant.accounts.listAll);
+    expect(accountsEntry?.state.status).toBe('success');
+    expect(accountsEntry?.state.data).toEqual({ accounts: [], total: 0 });
+
+    const byocEntry = findQuery(state, tenant.settings.byoc);
+    expect(byocEntry?.state.status).toBe('success');
+    expect(byocEntry?.state.data).toMatchObject({
+      workspaceId: '44444444-4444-4444-a444-444444444444',
+      subdomain: 'acme',
+      fbAppId: '',
+      hasSecret: false,
+    });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('detail page: detail + list hydrate without fetch; queue/slots still loop back', async () => {
+    const element = (await TenantInAppScheduleDetailPage({
+      params: Promise.resolve({ subdomain: 'acme', pageId }),
+    })) as unknown as { props: { state: { queries: DehydratedQuery[] } } };
+    const state = element.props.state;
+    const tenant = queryKeys.tenant('acme');
+
+    const detailEntry = findQuery(state, tenant.pages.detail(pageId));
+    expect(detailEntry?.state.status).toBe('success');
+    expect(
+      (detailEntry?.state.data as { page: { id: string } }).page.id
+    ).toBe(pageId);
+
+    const listEntry = findQuery(state, tenant.pages.list);
+    expect(listEntry?.state.status).toBe('success');
+    expect(
+      (listEntry?.state.data as { pages: Array<{ id: string }> }).pages.map(
+        (p) => p.id
+      )
+    ).toEqual([pageId]);
+
+    // Queue + slots are slice 2 (not converted here): they still use
+    // the loopback, so with fetch stubbed they fail to hydrate — and
+    // TanStack only dehydrates successful queries, so the failed
+    // entries are absent from the state entirely. Their absence plus
+    // fetch having been called proves the stub is intercepting the
+    // loopback attempts (and that the converted entries above did
+    // not need fetch at all).
+    const queueEntry = findQuery(state, tenant.queue.items(pageId));
+    const slotsEntry = findQuery(state, tenant.pages.slots(pageId));
+    expect(queueEntry).toBeUndefined();
+    expect(slotsEntry).toBeUndefined();
+    expect(fetchSpy).toHaveBeenCalled();
+  });
+});

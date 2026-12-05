@@ -1,8 +1,6 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import {
   DisconnectPageResponseSchema,
-  evaluatePageHealth,
-  FacebookPageViewSchema,
   getSessionSecret,
   verifySessionToken,
   type DatabaseClient,
@@ -13,7 +11,6 @@ import { getSupabaseAdminClient } from '@/lib/auth/clients';
 import { logServerError } from '@/lib/server-analytics';
 import { resolveWorkspaceIdFromSession } from '@/lib/server/workspace-resolver';
 import {
-  DESTINATION_STATUS_TO_WIRE_SQL,
   PAUSED_MARKER_KEY,
   PAUSED_MARKER_VALUE,
   unifiedDestinationStatusToWire,

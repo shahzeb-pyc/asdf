@@ -35,7 +35,6 @@ import {
   PAUSED_MARKER_KEY,
   PAUSED_MARKER_VALUE,
   unifiedDestinationStatusToWire,
-  wirePageStatusToUnified,
 } from '@/lib/server/facebook-wire';
 import { httpError, requireSession } from '@/lib/server/tenant-session';
 import {
@@ -1170,7 +1169,7 @@ function applyRateLimitCooldown<
   };
 }
 
-async function fetchActivePageById(
+export async function fetchActivePageById(
   client: DatabaseClient | SupabaseClient | null | undefined,
   pageId: string,
   workspaceId: string
@@ -1587,8 +1586,13 @@ export async function getFacebookPageDetail(
   if (!page) {
     throw httpError(404, 'Page not found');
   }
-  // The route returned this payload unparsed; the data function parses
-  // it so the server-component caller is guaranteed the shape the page
-  // validates against (fetchServerFirst does not validate serverFn output).
-  return PageDetailResponseSchema.parse({ page, queueCounts });
+  // formatPageRow returns Dates (the contracts page schema coerces
+  // createdAt/updatedAt with z.coerce.date()); the route answered
+  // with NextResponse.json, which serializes them to ISO strings.
+  // Normalize to that wire shape first, so the web schema below —
+  // which requires string dates — validates exactly what the API
+  // used to return.
+  return PageDetailResponseSchema.parse(
+    JSON.parse(JSON.stringify({ page, queueCounts }))
+  );
 }
