@@ -80,9 +80,16 @@ test.describe('Facebook sub-leaf order (spec 282)', () => {
       ...FACEBOOK_LEAVES,
     ]);
 
-    // Group tooltip lists the same order.
+    // Group tooltip lists the same order. Tooltips only render on
+    // the collapsed icon rail (sidebar.tsx hides them otherwise),
+    // so collapse first, hover, then expand again.
+    const sidebarRoot = page.locator('[data-slot="sidebar"]');
+    await page.getByRole('button', { name: 'Toggle Sidebar' }).first().click();
+    await expect(sidebarRoot).toHaveAttribute('data-state', 'collapsed');
     await facebook.getByRole('button', { name: /^Facebook/ }).hover();
     await expect(page.getByText(FACEBOOK_TOOLTIP)).toBeVisible();
+    await page.getByRole('button', { name: 'Toggle Sidebar' }).first().click();
+    await expect(sidebarRoot).toHaveAttribute('data-state', 'expanded');
 
     // One click per leaf lands on its current route.
     for (const label of FACEBOOK_LEAVES) {
