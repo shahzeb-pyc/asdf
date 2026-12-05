@@ -20,6 +20,7 @@ import {
 } from '@fbuploadpro/contracts';
 import { getSupabaseAdminClient } from '@/lib/auth/clients';
 import { logServerError } from '@/lib/server-analytics';
+import { getPublicBaseUrl } from '@/lib/storage';
 
 /**
  * Prompt Library server layer — admin-only writes, shared catalogue.
@@ -33,8 +34,8 @@ import { logServerError } from '@/lib/server-analytics';
  * The catalogue itself is GLOBAL, not per-workspace: the tenant
  * subdomain in the route is an access gate (canAccessTenant), not
  * a scope. Favourites are per-user (session.userId). Preview media
- * lives in R2 under prompts/{prompt_id}/; the database stores only
- * storage keys, and public URLs are derived from R2_PUBLIC_URL.
+ * lives in storage under prompts/{prompt_id}/; the database stores only
+ * storage keys, and public URLs are derived from the shared public base.
  * copied_count is never written by a client — only the
  * increment_prompt_copy RPC may change it.
  */
@@ -131,8 +132,7 @@ export async function authenticatePromptRequest(
 }
 
 export function getPromptPublicUrl(): string | null {
-  const url = process.env.R2_PUBLIC_URL;
-  return url && url.length > 0 ? url : null;
+  return getPublicBaseUrl();
 }
 
 /** Removes trailing slashes without a regex: identical result, no backtracking. */

@@ -69,11 +69,11 @@ describe('validateEnv', () => {
 
   it('warns instead of throwing outside production', () => {
     const env = completeEnv();
-    delete env.R2_BUCKET_NAME;
+    delete env.B2_BUCKET_NAME;
     const result = validateEnv(env, { nodeEnv: 'development' });
-    expect(result).toEqual({ missing: ['R2_BUCKET_NAME'] });
+    expect(result).toEqual({ missing: ['B2_BUCKET_NAME'] });
     expect(consoleWarnSpy).toHaveBeenCalledTimes(1);
-    expect(String(consoleWarnSpy.mock.calls[0]?.[0])).toContain('R2_BUCKET_NAME');
+    expect(String(consoleWarnSpy.mock.calls[0]?.[0])).toContain('B2_BUCKET_NAME');
   });
 
   it('defaults to the NODE_ENV of the snapshot it is given', () => {
