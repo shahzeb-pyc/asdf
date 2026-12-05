@@ -10,7 +10,7 @@ import {
   handleDeleteFolder,
 } from '../../src/app/api/tenant/[subdomain]/media/folders/[folderId]/route';
 import { MockStorageProvider } from '../helpers/mock-storage';
-import type { DatabaseClient } from '@fbuploadpro/contracts';
+import type { DatabaseClient, IStorageService } from '@fbuploadpro/contracts';
 
 const TEST_SECRET = 'super-secret-session-signing-key-minimum-32-chars-long';
 
@@ -439,8 +439,8 @@ describe('Nested Media Folders CRUD, Reparenting & Cascading Deletion', () => {
     });
   });
 
-  describe('Delete Folder Destructively with R2 Purge (DELETE /api/tenant/[subdomain]/media/folders/[folderId])', () => {
-    it('recursively collects subfolder tree, purges all contained media R2 keys, and deletes DB rows', async () => {
+  describe('Delete Folder Destructively with Storage Purge (DELETE /api/tenant/[subdomain]/media/folders/[folderId])', () => {
+    it('recursively collects subfolder tree, purges all contained media storage keys, and deletes DB rows', async () => {
       const mockDb: Partial<DatabaseClient> = {
         query: vi.fn().mockImplementation((sql: string) => {
           if (sql.includes('WITH RECURSIVE folder_tree')) {
@@ -490,6 +490,138 @@ describe('Nested Media Folders CRUD, Reparenting & Cascading Deletion', () => {
       expect(mockStorage.deletedKeys.has('users/111/media/1.mp4')).toBe(true);
       expect(mockStorage.deletedKeys.has('users/111/thumbnails/1.webp')).toBe(true);
       expect(mockStorage.deletedKeys.has('users/111/media/2.jpg')).toBe(true);
+    });
+
+    it('keeps the folder and the failed rows and answers 500 with failedKeys when a storage delete fails (spec 281 §7.4)', async () => {
+      const queryMock = vi.fn().mockImplementation((sql: string) => {
+        if (sql.includes('WITH RECURSIVE folder_tree')) {
+          return Promise.resolve([{ id: folderId }, { id: childFolderId }]);
+        }
+        if (sql.includes('SELECT id FROM media_folders WHERE id = $1')) {
+          return Promise.resolve([{ id: folderId }]);
+        }
+        if (sql.includes('SELECT id, storage_key, thumbnail_key')) {
+          return Promise.resolve([
+            {
+              id: 'aaaa1111-1111-4111-a111-111111111111',
+              storage_key: 'users/111/media/1.mp4',
+              thumbnail_key: 'users/111/thumbnails/1.webp',
+            },
+            {
+              id: 'aaaa2222-2222-4222-a222-222222222222',
+              storage_key: 'users/111/media/2.jpg',
+              thumbnail_key: null,
+            },
+          ]);
+        }
+        return Promise.resolve([]);
+      });
+      const mockDb: Partial<DatabaseClient> = { query: queryMock };
+      // Item 1's media object fails to delete; item 2 deletes fully.
+      const deleteObject = vi.fn(async (key: string) => {
+        if (key === 'users/111/media/1.mp4') throw new Error('InternalError');
+      });
+      const storage = { deleteObject } as unknown as IStorageService;
+
+      const req = new NextRequest(`http://localhost:3000/api/tenant/acme/media/folders/${folderId}`, {
+        method: 'DELETE',
+        headers: { cookie: validSessionCookie },
+      });
+      const res = await handleDeleteFolder(
+        req,
+        'acme',
+        folderId,
+        mockDb as DatabaseClient,
+        storage
+      );
+
+      expect(res.status).toBe(500);
+      const data = await res.json();
+      expect(data.error).toBe('STORAGE_DELETE_FAILED');
+      expect(data.failedKeys).toEqual(['users/111/media/1.mp4']);
+      expect(data.affectedCount).toBe(1);
+      // Only item 2's row is removed; the folder rows are kept.
+      const itemDeletes = queryMock.mock.calls.filter(([sql]) =>
+        String(sql).includes('DELETE FROM media_items')
+      );
+      expect(itemDeletes).toHaveLength(1);
+      expect(itemDeletes[0][1]).toEqual([
+        userId,
+        ['aaaa2222-2222-4222-a222-222222222222'],
+      ]);
+      expect(
+        queryMock.mock.calls.filter(([sql]) => String(sql).includes('DELETE FROM media_folders'))
+      ).toHaveLength(0);
+    });
+
+    it('an idempotent retry after a storage failure completes the delete (spec 281 §10.4)', async () => {
+      const rowsFor = (sql: string) => {
+        if (sql.includes('WITH RECURSIVE folder_tree')) {
+          return Promise.resolve([{ id: folderId }, { id: childFolderId }]);
+        }
+        if (sql.includes('SELECT id FROM media_folders WHERE id = $1')) {
+          return Promise.resolve([{ id: folderId }]);
+        }
+        if (sql.includes('SELECT id, storage_key, thumbnail_key')) {
+          return Promise.resolve([
+            {
+              id: 'aaaa1111-1111-4111-a111-111111111111',
+              storage_key: 'users/111/media/1.mp4',
+              thumbnail_key: null,
+            },
+          ]);
+        }
+        return Promise.resolve([]);
+      };
+      // First attempt: the delete throws (the Dec 3–5 failure).
+      // Retry: the object is already gone, so the delete succeeds
+      // — the transport treats 404 as success, which this stub
+      // mirrors by resolving on the second attempt.
+      let attempts = 0;
+      const storage = {
+        deleteObject: vi.fn(async () => {
+          attempts += 1;
+          if (attempts === 1) throw new Error('InternalError');
+        }),
+      } as unknown as IStorageService;
+
+      const request = () =>
+        new NextRequest(`http://localhost:3000/api/tenant/acme/media/folders/${folderId}`, {
+          method: 'DELETE',
+          headers: { cookie: validSessionCookie },
+        });
+
+      const firstDb: Partial<DatabaseClient> = { query: vi.fn().mockImplementation(rowsFor) };
+      const first = await handleDeleteFolder(
+        request(),
+        'acme',
+        folderId,
+        firstDb as DatabaseClient,
+        storage
+      );
+      expect(first.status).toBe(500);
+      expect((await first.json()).failedKeys).toEqual(['users/111/media/1.mp4']);
+
+      const secondQuery = vi.fn().mockImplementation(rowsFor);
+      const secondDb: Partial<DatabaseClient> = { query: secondQuery };
+      const second = await handleDeleteFolder(
+        request(),
+        'acme',
+        folderId,
+        secondDb as DatabaseClient,
+        storage
+      );
+      expect(second.status).toBe(200);
+      const data = await second.json();
+      expect(data).toEqual({
+        success: true,
+        deletedFolderId: folderId,
+        deletedSubfoldersCount: 1,
+        deletedItemsCount: 1,
+      });
+      expect(
+        secondQuery.mock.calls.filter(([sql]) => String(sql).includes('DELETE FROM media_folders'))
+      ).toHaveLength(1);
     });
 
     it('returns 404 if folder to delete does not exist', async () => {

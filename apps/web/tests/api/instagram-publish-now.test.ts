@@ -38,7 +38,7 @@ vi.mock('@/lib/server-analytics', () => ({
 let postOwnedMissing = false;
 
 vi.mock('@/lib/storage', () => ({
-  getR2Config: () => ({ publicUrl: 'https://r2.example.com' }),
+  getPublicBaseUrl: () => 'https://r2.example.com',
   // Mirrors the real helper in storage.ts (spec 257).
   encodeStorageKey: (key: string) =>
     key

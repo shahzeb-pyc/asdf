@@ -30,7 +30,7 @@ vi.mock('@/lib/storage', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>;
   return {
     ...actual,
-    createR2S3Client: () => ({ send: vi.fn() }),
+    createB2S3Client: () => ({ send: vi.fn() }),
   };
 });
 
@@ -78,10 +78,10 @@ describe('Multipart initiate storage quota gate (plan check)', () => {
 
   beforeEach(async () => {
     process.env.SESSION_SECRET = TEST_SECRET;
-    process.env.R2_ACCOUNT_ID = 'test-account';
-    process.env.R2_ACCESS_KEY_ID = 'test-key';
-    process.env.R2_SECRET_ACCESS_KEY = 'test-secret';
-    process.env.R2_BUCKET_NAME = 'test-bucket';
+    process.env.B2_APPLICATION_KEY_ID = 'b2-key-id';
+    process.env.B2_APPLICATION_KEY = 'b2-key';
+    process.env.B2_BUCKET_NAME = 'test-bucket';
+    process.env.B2_REGION = 'eu-central-003';
     process.env.R2_PUBLIC_URL = 'https://media.fbuploadpro.com';
     fetchCalls.length = 0;
     vi.stubGlobal(

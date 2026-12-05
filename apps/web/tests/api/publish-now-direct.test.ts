@@ -25,10 +25,10 @@ vi.mock('@/lib/server-analytics', () => ({
   trackServerEvent: vi.fn(),
 }));
 
-let r2Config: { publicUrl: string } | null = null;
+let publicBase: string | null = null;
 
 vi.mock('@/lib/storage', () => ({
-  getR2Config: () => r2Config,
+  getPublicBaseUrl: () => publicBase,
   // Mirrors the real helper in storage.ts (spec 257).
   encodeStorageKey: (key: string) =>
     key
@@ -36,8 +36,8 @@ vi.mock('@/lib/storage', () => ({
       .map((segment) => encodeURIComponent(segment))
       .join('/'),
   // Post-owned keys resolve to media.example.com so the fetch
-  // mock below serves their bytes, exactly as R2's public URL
-  // would in production. Mirrors the real provider (spec 257):
+  // mock below serves their bytes, exactly as the shared public
+  // base would in production. Mirrors the real provider (spec 257):
   // the filename segment is percent-encoded.
   getStorageService: () => ({
     listObjects: async ({ prefix }: { prefix: string }) =>
@@ -196,7 +196,7 @@ beforeEach(() => {
   };
   mediaFetchShouldFail = false;
   headShouldFail = false;
-  r2Config = null;
+  publicBase = null;
   videoBodies = [];
   periodRow = {
     id: 'period-1',
@@ -589,7 +589,7 @@ describe('POST publish-now', () => {
     // Same failure shape as Instagram's: a Devanagari filename whose
     // public URL the old builder left raw, so Facebook could not
     // fetch the media from file_url.
-    r2Config = { publicUrl: 'https://media.example.com' };
+    publicBase = 'https://media.example.com';
     const tempKey =
       'users/user-1/publish-now-temp/abc/कलयुग_का_महासंग्राम.mp4';
     const encodedUrl = `https://media.example.com/${tempKey
@@ -753,7 +753,7 @@ describe('POST publish-now', () => {
         name: 'photo.jpg',
       },
     });
-    // The R2 config mock returns null, so no temp URL can verify.
+    // The public-base mock returns null, so no temp URL can verify.
     expect(status).toBe(400);
     expect(body.message).toContain('could not be verified');
   });
