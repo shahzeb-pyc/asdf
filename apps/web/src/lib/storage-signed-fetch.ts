@@ -25,9 +25,16 @@ import {
  * instead of the SDK's Node HTTP handler.
  *
  * Only the upload and delete paths use this transport (confirm
- * HeadObject, the multipart live calls, and object deletes).
+ * verification, the multipart live calls, and object deletes).
  * Presigning stays on the SDK (it works), and every other live S3
  * use is untouched by this change.
+ *
+ * Confirm verification is a GET with `Range: bytes=0-0` (spec 285),
+ * not a HEAD: a SigV4-signed HEAD returns 403 from B2 when sent from
+ * inside the web worker (1,379 failures Dec 2–5, zero successes),
+ * while the identical HEAD returns 200 from Node and the transport's
+ * GET calls succeed live from the worker. The total size comes from
+ * the `Content-Range` header, so only one byte crosses the wire.
  */
 
 /** One S3-compatible endpoint: its URL, signing region and credentials. */
@@ -114,6 +121,8 @@ const S3_FETCH_BACKOFF_BASE_MS = 100;
 const S3_FETCH_BACKOFF_MAX_MS = 2000;
 /** Per-attempt request timeout, matching the SDK bounds. */
 const S3_FETCH_REQUEST_TIMEOUT_MS = 15_000;
+/** Range header for object verification (spec 285): one byte only. */
+const VERIFY_OBJECT_RANGE = 'bytes=0-0';
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -279,12 +288,17 @@ export class S3SignedFetchTransport {
       query?: Record<string, string>;
       body?: string;
       contentType?: string;
+      /** Extra headers, signed like content-type (e.g. Range). */
+      headers?: Record<string, string>;
     }
   ): Promise<Response> {
     const url = this.urlFor(key, options?.query);
     const headers: Record<string, string> = { host: url.hostname };
     if (options?.contentType) {
       headers['content-type'] = options.contentType;
+    }
+    for (const [name, value] of Object.entries(options?.headers ?? {})) {
+      headers[name.toLowerCase()] = value;
     }
     // The signer escapes the path itself (uriEscapePath): hand it the
     // RAW path, exactly as the SDK serializers do. Passing the
@@ -333,10 +347,62 @@ export class S3SignedFetchTransport {
   }
 
   /**
+   * Verify an object exists via a ranged GET (spec 285). Returns null
+   * when the object does not exist (404); any other failure throws
+   * after retries. The total size comes from `Content-Range`
+   * (`bytes 0-0/<total>`) on a 206, or from `Content-Length` on a 200
+   * when the backend ignores Range — the body is never buffered: a
+   * 206 body is one byte, a 200 body is cancelled. The Content-Length
+   * / Content-Type come from the response headers, never from the
+   * caller.
+   */
+  async verifyObject(key: string): Promise<S3ObjectMetadata | null> {
+    const response = await this.sendSigned('GET', key, {
+      headers: { range: VERIFY_OBJECT_RANGE },
+    });
+    if (response.status === 404) {
+      return null;
+    }
+    if (!response.ok) {
+      throw await toS3FetchError(response, 'VerifyObject');
+    }
+    let contentLength: number;
+    if (response.status === 206) {
+      // One byte only — read it to release the connection.
+      await response.arrayBuffer();
+      const contentRange = response.headers.get('content-range');
+      const total = contentRange === null ? null : /^bytes \d+-\d+\/(\d+)$/.exec(contentRange)?.[1];
+      contentLength = total === null || total === undefined ? NaN : Number(total);
+    } else {
+      // Range ignored: the total is the Content-Length, and the full
+      // body must not be read — cancel it instead.
+      await response.body?.cancel();
+      contentLength = Number(response.headers.get('content-length'));
+    }
+    if (!Number.isInteger(contentLength) || contentLength < 0) {
+      throw new S3FetchError(
+        response.status,
+        undefined,
+        `S3 VerifyObject failed: missing object size for key ${key}`
+      );
+    }
+    return {
+      contentLength,
+      contentType: response.headers.get('content-type') ?? undefined,
+    };
+  }
+
+  /**
    * HeadObject via fetch. Returns null when the object does not
    * exist (404); any other failure throws after retries. The
    * Content-Length / Content-Type come from the response headers,
    * never from the caller.
+   *
+   * Known-broken live in the web worker (spec 285): B2 answers a
+   * signed HEAD with 403 from this runtime, so the confirm path no
+   * longer uses it. Kept only for the billing screenshot
+   * verification, its one remaining caller — new callers must use
+   * `verifyObject` instead.
    */
   async headObject(key: string): Promise<S3ObjectMetadata | null> {
     const response = await this.sendSigned('HEAD', key);
