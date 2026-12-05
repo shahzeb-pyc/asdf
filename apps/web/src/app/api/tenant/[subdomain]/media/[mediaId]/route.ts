@@ -420,9 +420,9 @@ export async function handleDeleteMedia(
     const item = rows[0];
     const storage = storageService ?? getStorageService();
     const storageKeys = [item.storage_key, item.thumbnail_key].filter(Boolean) as string[];
-    // Fail-safe delete (spec 281 §7.4): any storage failure keeps
-    // the row and answers 500 with the failed keys — the old code
-    // swallowed storage errors and deleted the row anyway (the
+    // Fail-safe delete (spec 281 §7.4) — a failed storage delete
+    // keeps the row and answers 500 with the failed keys. The old
+    // code swallowed storage errors and deleted the row anyway (the
     // Dec 3–5 bug). A retry is idempotent: the transport treats
     // 404 as success.
     const { failed } = await deleteStorageKeysBounded(storage, storageKeys);
