@@ -883,3 +883,158 @@ describe('Supabase-path folder paging past the 1,000-row cap', () => {
     expect(mockStorage.deletedKeys.size).toBe(0);
   });
 });
+
+describe('Supabase-path fail-safe folder delete (spec 281 §10.4)', () => {
+  const userId = '11111111-1111-4111-a111-111111111111';
+  const folderId = '22222222-2222-4222-a222-222222222222';
+  const childFolderId = '33333333-3333-4333-a333-333333333333';
+  let validSessionCookie: string;
+
+  beforeEach(async () => {
+    process.env.SESSION_SECRET = TEST_SECRET;
+    const token = await signSessionToken(
+      {
+        userId,
+        email: 'alexander@gmail.com',
+        name: 'Alex Acme',
+        subdomain: 'acme',
+        role: 'user',
+        status: 'active',
+      },
+      TEST_SECRET
+    );
+    validSessionCookie = `fbup_session=${token}`;
+  });
+
+  function folderRow(id: string, parentId: string | null, name: string): MockRow {
+    return {
+      id,
+      user_id: userId,
+      parent_id: parentId,
+      name,
+      created_at: '2026-10-07T10:00:00.000Z',
+      updated_at: '2026-10-07T10:00:00.000Z',
+    };
+  }
+
+  it('keeps the failed rows and the folder and answers 500 with failedKeys when a storage delete fails on the Supabase path', async () => {
+    const item1Id = 'aaaa1111-1111-4111-a111-111111111111';
+    const item2Id = 'aaaa2222-2222-4222-a222-222222222222';
+    const tables: Record<string, MockRow[]> = {
+      media_folders: [
+        folderRow(folderId, null, 'Root'),
+        folderRow(childFolderId, folderId, 'Child'),
+      ],
+      media_items: [
+        {
+          id: item1Id,
+          user_id: userId,
+          folder_id: folderId,
+          storage_key: 'users/111/media/1.mp4',
+          thumbnail_key: 'users/111/thumbnails/1.webp',
+        },
+        {
+          id: item2Id,
+          user_id: userId,
+          folder_id: childFolderId,
+          storage_key: 'users/111/media/2.jpg',
+          thumbnail_key: null,
+        },
+      ],
+    };
+    const supabase = createCappedSupabaseMock(tables);
+    // Item 1's media object fails to delete; item 2 deletes fully —
+    // the Dec 3–5 folder-delete shape, on the live Supabase path.
+    const deleteObject = vi.fn(async (key: string) => {
+      if (key === 'users/111/media/1.mp4') throw new Error('InternalError');
+    });
+    const storage = { deleteObject } as unknown as IStorageService;
+
+    const req = new NextRequest(`http://localhost:3000/api/tenant/acme/media/folders/${folderId}`, {
+      method: 'DELETE',
+      headers: { cookie: validSessionCookie },
+    });
+    const res = await handleDeleteFolder(req, 'acme', folderId, supabase as never, storage);
+
+    expect(res.status).toBe(500);
+    const data = await res.json();
+    expect(data.error).toBe('STORAGE_DELETE_FAILED');
+    expect(data.failedKeys).toEqual(['users/111/media/1.mp4']);
+    expect(data.affectedCount).toBe(1);
+    // Only item 2's row is removed; item 1's row and both folder
+    // rows are kept for the retry.
+    expect(tables.media_items).toHaveLength(1);
+    expect(tables.media_items[0].id).toBe(item1Id);
+    expect(tables.media_folders).toHaveLength(2);
+  });
+
+  it('an idempotent retry on the Supabase path completes the delete (spec 281 §10.4)', async () => {
+    const itemId = 'aaaa1111-1111-4111-a111-111111111111';
+    const tables: Record<string, MockRow[]> = {
+      media_folders: [
+        folderRow(folderId, null, 'Root'),
+        folderRow(childFolderId, folderId, 'Child'),
+      ],
+      media_items: [
+        {
+          id: itemId,
+          user_id: userId,
+          folder_id: folderId,
+          storage_key: 'users/111/media/1.mp4',
+          thumbnail_key: null,
+        },
+      ],
+    };
+    // First attempt: the delete throws (the Dec 3–5 failure).
+    // Retry: the object is already gone, so the delete succeeds —
+    // the transport treats 404 as success, which this stub mirrors
+    // by resolving on the second attempt.
+    let attempts = 0;
+    const storage = {
+      deleteObject: vi.fn(async () => {
+        attempts += 1;
+        if (attempts === 1) throw new Error('InternalError');
+      }),
+    } as unknown as IStorageService;
+
+    const request = () =>
+      new NextRequest(`http://localhost:3000/api/tenant/acme/media/folders/${folderId}`, {
+        method: 'DELETE',
+        headers: { cookie: validSessionCookie },
+      });
+
+    const firstSupabase = createCappedSupabaseMock(tables);
+    const first = await handleDeleteFolder(
+      request(),
+      'acme',
+      folderId,
+      firstSupabase as never,
+      storage
+    );
+    expect(first.status).toBe(500);
+    expect((await first.json()).failedKeys).toEqual(['users/111/media/1.mp4']);
+    expect(tables.media_items).toHaveLength(1);
+    expect(tables.media_folders).toHaveLength(2);
+
+    // The retry is a fresh request against the same tables: the
+    // kept rows are re-fetched and the delete completes.
+    const secondSupabase = createCappedSupabaseMock(tables);
+    const second = await handleDeleteFolder(
+      request(),
+      'acme',
+      folderId,
+      secondSupabase as never,
+      storage
+    );
+    expect(second.status).toBe(200);
+    const data = await second.json();
+    expect(data).toEqual({
+      success: true,
+      deletedFolderId: folderId,
+      deletedSubfoldersCount: 1,
+      deletedItemsCount: 1,
+    });
+    expect(tables.media_items).toHaveLength(0);
+    expect(tables.media_folders).toHaveLength(0);
+  });
+});
