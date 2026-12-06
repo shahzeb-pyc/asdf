@@ -22,6 +22,7 @@ import { handleListThreadsAccounts } from '../../src/app/api/tenant/[subdomain]/
 import { handleListQueueItems } from '../../src/app/api/tenant/[subdomain]/publishing/queue/route';
 import { handleListQueueSlots } from '../../src/app/api/tenant/[subdomain]/pages/[pageId]/slots/route';
 import { GET as getByoc } from '../../src/app/api/tenant/[subdomain]/settings/byoc/route';
+import { GET as getPlatformCredentialsRoute } from '../../src/app/api/tenant/[subdomain]/settings/platform-credentials/[platform]/route';
 import {
   getFacebookPageDetail,
   listFacebookPages,
@@ -33,7 +34,7 @@ import {
   listFacebookAccounts,
   listThreadsAccounts,
 } from '../../src/lib/server/accounts';
-import { getByocSettings } from '../../src/lib/server/settings';
+import { getByocSettings, getPlatformCredentials } from '../../src/lib/server/settings';
 import { createMockSupabasePages } from '../helpers/mock-supabase-pages';
 import * as authClients from '@/lib/auth/clients';
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -939,6 +940,84 @@ describe('spec 286 — route/data-function parity', () => {
     expect(data.hasSecret).toBe(true);
     expect(data.fbAppSecretHint).toContain('••••');
     expect(data.fbAppName).toBe('Acme App');
+  });
+
+  it('platform credentials (no credentials): route and data function return identical JSON', async () => {
+    const mock = byocSupabase(null);
+    vi.spyOn(authClients, 'getSupabaseAdminClient').mockReturnValue(mock as never);
+    const req = new NextRequest(
+      'http://localhost:3000/api/tenant/acme/settings/platform-credentials/threads',
+      { headers: { cookie } }
+    );
+    const routeRes = await getPlatformCredentialsRoute(req, {
+      params: Promise.resolve({ subdomain: 'acme', platform: 'threads' }),
+    });
+    expect(routeRes.status).toBe(200);
+    const routeJson = await routeRes.json();
+
+    const data = await getPlatformCredentials({
+      session,
+      subdomain: 'acme',
+      platform: 'threads',
+    });
+    expect(data).toEqual(routeJson);
+    expect(data).toEqual({
+      workspaceId: '22222222-2222-4222-a222-222222222222',
+      subdomain: 'acme',
+      platform: 'threads',
+      appId: '',
+      secretHint: null,
+      hasSecret: false,
+      status: 'unverified',
+      lastTestedAt: null,
+      connectedAt: null,
+      configId: null,
+      appName: null,
+    });
+  });
+
+  it('platform credentials (stored instagram credentials): route and data function return identical JSON', async () => {
+    const encrypted = await encryptToken('instagram-secret-999', TEST_ENCRYPTION_KEY);
+    const mock = byocSupabase({
+      id: 'cred_2',
+      workspace_id: 'ws_123',
+      platform: 'instagram',
+      client_id: '123456789012345',
+      encrypted_client_secret: encrypted,
+      status: 'valid',
+      last_tested_at: '2026-10-14T10:00:00Z',
+      app_name: 'Acme IG App',
+      config_id: 'cfg_123',
+      created_at: '2026-10-14T09:00:00Z',
+      updated_at: '2026-10-14T11:00:00Z',
+    });
+    vi.spyOn(authClients, 'getSupabaseAdminClient').mockReturnValue(mock as never);
+    const req = new NextRequest(
+      'http://localhost:3000/api/tenant/acme/settings/platform-credentials/instagram',
+      { headers: { cookie } }
+    );
+    const routeRes = await getPlatformCredentialsRoute(req, {
+      params: Promise.resolve({ subdomain: 'acme', platform: 'instagram' }),
+    });
+    expect(routeRes.status).toBe(200);
+    const routeJson = await routeRes.json();
+
+    const data = await getPlatformCredentials({
+      session,
+      subdomain: 'acme',
+      platform: 'instagram',
+    });
+    expect(data).toEqual(routeJson);
+    expect(data.appId).toBe('123456789012345');
+    expect(data.hasSecret).toBe(true);
+    // The masked hint (bullets + last four) is all the GET carries.
+    expect(data.secretHint).toBe('••••-999');
+    expect(data.appName).toBe('Acme IG App');
+    expect(data.configId).toBe('cfg_123');
+    expect(data.status).toBe('valid');
+    expect(data.lastTestedAt).toBe('2026-10-14T10:00:00Z');
+    expect(data.connectedAt).toBe('2026-10-14T09:00:00Z');
+    expect(JSON.stringify(data)).not.toContain('instagram-secret-999');
   });
 
   function queueItemsDb() {
