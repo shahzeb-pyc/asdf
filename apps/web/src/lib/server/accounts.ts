@@ -12,10 +12,13 @@ import {
   evaluateAccountHealth,
   isSessionAuthorizedForSubdomain,
   ListFacebookAccountsResponseSchema,
+  ListThreadsAccountsResponseSchema,
   type DatabaseClient,
   type Database,
   type FacebookAccountStatus,
+  type ListThreadsAccountsResponse,
   type SessionPayload,
+  type ThreadsAccountView,
 } from '@fbuploadpro/contracts';
 import { getSupabaseAdminClient } from '@/lib/auth/clients';
 import {
@@ -30,7 +33,7 @@ import {
 } from '@/lib/server/facebook-wire';
 import { isAccountExpiredForList } from '@/components/accounts/accounts-helpers';
 import { httpError, requireSession } from '@/lib/server/tenant-session';
-import { sessionExpiredError } from '@/lib/api/errors';
+import { isApiError, sessionExpiredError } from '@/lib/api/errors';
 import {
   type FacebookAccountView,
   type ListFacebookAccountsResponse,
@@ -1005,4 +1008,414 @@ export async function listAllFacebookAccounts(
     total = nextPage.total;
   }
   return { accounts: all, total: all.length };
+}
+
+// ---------------------------------------------------------------------------
+// Threads accounts (spec 286 slice 2)
+// ---------------------------------------------------------------------------
+//
+// The Threads list read, moved verbatim from
+// `app/api/tenant/[subdomain]/threads/accounts/route.ts` so the Threads
+// accounts page can load it directly instead of looping back through
+// the worker's own public host (Cloudflare 522). The API route
+// delegates to the data function below, so the route and the page can
+// never drift apart.
+
+interface ThreadsAccountRow {
+  id: string;
+  external_account_id: string;
+  display_name: string;
+  avatar_url: string | null;
+  status: string;
+  token_expires_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ThreadsDestinationInfo {
+  handle: string | null;
+  connectedDestinationsCount: number;
+}
+
+/**
+ * Threads profile address for a stored @handle. The host is the
+ * Threads web host from the connect config
+ * (`lib/connect/platforms/threads.ts`: authorize `threads.com`);
+ * the handle itself comes from the account's destination row
+ * (`destinations.handle` = the Threads username), never from the
+ * display name. Null handle → null link.
+ */
+export function buildThreadsProfileUrl(handle: string | null): string | null {
+  if (!handle || !handle.trim()) return null;
+  return `https://threads.com/@${encodeURIComponent(handle.trim())}`;
+}
+
+function mapThreadsRowToView(
+  row: ThreadsAccountRow,
+  destinationInfo?: ThreadsDestinationInfo
+): ThreadsAccountView {
+  // Facebook's UI health model (getAccountHealth parity): a past
+  // token means expired regardless of the stored status; an unknown
+  // stored status reads as disconnected (Facebook's wire map does
+  // the same: unifiedAccountStatusToWire → 'disconnected').
+  const tokenPast =
+    row.token_expires_at !== null &&
+    Date.parse(row.token_expires_at) <= Date.now();
+  const status: ThreadsAccountView['status'] =
+    row.status === 'expired' || tokenPast
+      ? 'expired'
+      : row.status === 'active'
+        ? 'active'
+        : 'disconnected';
+  const handle = destinationInfo?.handle ?? null;
+  return {
+    id: row.id,
+    threadsAccountId: row.external_account_id,
+    displayName: row.display_name,
+    profilePictureUrl: row.avatar_url ?? null,
+    handle,
+    accountLink: buildThreadsProfileUrl(handle),
+    connectedDestinationsCount:
+      destinationInfo?.connectedDestinationsCount ?? 0,
+    status,
+    tokenExpiresAt: row.token_expires_at
+      ? new Date(row.token_expires_at)
+      : null,
+    createdAt: new Date(row.created_at),
+    updatedAt: new Date(row.updated_at),
+  };
+}
+
+/**
+ * Spec 174 PR 2B — expiry gap, web half: same as Instagram's
+ * syncExpiredAccountStatus — when a Threads account's token has
+ * passed, flip the account AND propagate to its destinations
+ * (every section's copy, via propagateExpiredAccountDestinations,
+ * which is account-wide by design and already section-correct
+ * with split rows). Best-effort, never throws, never fails the
+ * list read.
+ *
+ * Live note: Threads has zero accounts on prod today, so this is
+ * unexercised live — the wiring is the gap being closed.
+ */
+export async function syncExpiredStatus(
+  supabase: SupabaseClient,
+  row: ThreadsAccountRow,
+  workspaceId: string
+): Promise<void> {
+  // Fire-and-forget, like the Facebook list route: an active row whose
+  // token has passed is marked expired so later reads see it directly.
+  // A failure here must not fail the list read itself.
+  if (row.status !== 'active') return;
+  if (!row.token_expires_at) return;
+  if (Date.parse(row.token_expires_at) > Date.now()) return;
+  const { error } = await supabase
+    .from('social_accounts')
+    .update({ status: 'expired', updated_at: new Date().toISOString() })
+    .eq('id', row.id)
+    .eq('workspace_id', workspaceId);
+  if (error) {
+    console.error(
+      '[threads/accounts] Failed to persist expired account status:',
+      error
+    );
+    return;
+  }
+  try {
+    await propagateExpiredAccountDestinations(supabase, row.id);
+  } catch (err: unknown) {
+    console.error(
+      '[threads/accounts] Failed to propagate expired account destinations:',
+      err
+    );
+  }
+}
+
+export interface ListThreadsAccountsInput {
+  /** Verified session (null when there is no/invalid cookie). */
+  session: SessionPayload | null;
+  subdomain: string;
+  page?: number | undefined;
+  limit?: number | undefined;
+  status?: string | undefined;
+  search?: string | undefined;
+  /** Test double / Supabase client; production passes none (admin client). */
+  dbClient?: SupabaseClient<Database> | undefined;
+}
+
+export async function listThreadsAccounts(
+  input: ListThreadsAccountsInput
+): Promise<ListThreadsAccountsResponse> {
+  const session = requireSession(input.session);
+  const { subdomain } = input;
+  const requestedPage = input.page ?? 1;
+  const limit = input.limit ?? 30;
+  const search = (input.search ?? '').trim();
+  const statusParam = input.status ?? 'all';
+  const statusFilter =
+    statusParam === 'active' ||
+    statusParam === 'expired' ||
+    statusParam === 'expiring_soon'
+      ? statusParam
+      : 'all';
+
+  // Audit S1: live session validation — a suspended user or a
+  // session issued before a password change must not reach the
+  // tenant check or any read below.
+  const { validateSessionActive } = await import('@/lib/auth/session');
+  if (!(await validateSessionActive(session))) {
+    throw sessionExpiredError();
+  }
+
+  // Tenant isolation check.
+  if (!isSessionAuthorizedForSubdomain(session, subdomain)) {
+    throw httpError(403, 'Forbidden');
+  }
+
+  const supabase = (input.dbClient ?? getSupabaseAdminClient()) as
+    | SupabaseClient<Database>
+    | null;
+  if (!supabase) {
+    throw httpError(500, 'Database service unavailable');
+  }
+
+  const workspaceId = await resolveWorkspaceIdFromSession(
+    session,
+    subdomain,
+    supabase
+  );
+  if (!workspaceId) {
+    throw httpError(404, 'Workspace not found');
+  }
+
+  const nowIso = new Date().toISOString();
+  const soonIso = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+  const liveTokenOr = `token_expires_at.is.null,token_expires_at.gte.${nowIso}`;
+
+  try {
+    // Health counts over the SEARCH + STATUS filtered set, Facebook
+    // semantics: Facebook's list SQL counts its health buckets over
+    // the same WHERE (search + status) as the page, so the Expired
+    // filter badge hides on the Active tab (0 within that set)
+    // instead of reporting the workspace total. The three buckets
+    // partition the filtered set exactly (connected = active with a
+    // live-or-absent token; expired = stored expired or a past
+    // token; error = disconnected with a live-or-absent token).
+    const baseCount = () =>
+      supabase
+        .from('social_accounts')
+        .select('id', { count: 'exact', head: true })
+        .eq('workspace_id', workspaceId)
+        .eq('platform', 'threads')
+        // Spec 249: disconnected rows stay saved but hidden from the
+        // list — excluded from every count, so the error bucket
+        // drops them consistently.
+        .neq('status', 'disconnected');
+    const withSearch = <T extends { ilike: (c: string, p: string) => T }>(
+      q: T
+    ): T => (search ? q.ilike('display_name', `%${search}%`) : q);
+
+    const totalRes = await withSearch(baseCount());
+    if (totalRes.error) throw new Error(totalRes.error.message);
+    const total = totalRes.count ?? 0;
+
+    const connectedRes = await withSearch(baseCount())
+      .eq('status', 'active')
+      .or(liveTokenOr);
+    if (connectedRes.error) throw new Error(connectedRes.error.message);
+    const connected = connectedRes.count ?? 0;
+
+    const errorRes = await withSearch(baseCount())
+      .eq('status', 'disconnected')
+      .or(liveTokenOr);
+    if (errorRes.error) throw new Error(errorRes.error.message);
+    const errorCount = errorRes.count ?? 0;
+
+    // Expiring-soon (Facebook parity: active + token in the next
+    // 7 days). No UI tab sends it yet, same as Facebook — the API
+    // accepts it so the filter is real, not a silent collapse to all.
+    const expiringSoonRes = await withSearch(baseCount())
+      .eq('status', 'active')
+      .gt('token_expires_at', nowIso)
+      .lte('token_expires_at', soonIso);
+    if (expiringSoonRes.error) throw new Error(expiringSoonRes.error.message);
+    const expiringSoon = expiringSoonRes.count ?? 0;
+
+    const searchCounts = {
+      connected,
+      expired: Math.max(0, total - connected - errorCount),
+      error: errorCount,
+    };
+
+    // The filtered total differs from the search-only total when a
+    // status filter is applied: it comes from the same buckets, so the
+    // page is clamped against the filtered set, not the search set.
+    // healthCounts follow the same filtered set (see above).
+    const filteredTotal =
+      statusFilter === 'active'
+        ? searchCounts.connected
+        : statusFilter === 'expired'
+          ? searchCounts.expired
+          : statusFilter === 'expiring_soon'
+            ? expiringSoon
+            : total;
+    const healthCounts =
+      statusFilter === 'active'
+        ? { connected: searchCounts.connected, expired: 0, error: 0 }
+        : statusFilter === 'expired'
+          ? { connected: 0, expired: searchCounts.expired, error: 0 }
+          : statusFilter === 'expiring_soon'
+            ? { connected: expiringSoon, expired: 0, error: 0 }
+            : searchCounts;
+    const meta = paginateMeta(filteredTotal, requestedPage, limit);
+    const offset = (meta.page - 1) * limit;
+
+    const columns =
+      'id,external_account_id,display_name,avatar_url,status,token_expires_at,created_at,updated_at';
+
+    let rows: ThreadsAccountRow[] = [];
+    if (total > 0) {
+      const fetchSlice = async (
+        kind: 'expired' | 'rest' | 'active' | 'expiring_soon',
+        from: number,
+        to: number
+      ): Promise<ThreadsAccountRow[]> => {
+        if (from > to) return [];
+        let q = withSearch(
+          supabase
+            .from('social_accounts')
+            .select(columns)
+            .eq('workspace_id', workspaceId)
+            .eq('platform', 'threads')
+            // Spec 249: disconnected rows stay saved but hidden from
+            // the list — excluded from every slice, including the
+            // expired slice (a disconnected row with a past token
+            // would otherwise match its token half).
+            .neq('status', 'disconnected')
+            .order('created_at', { ascending: false })
+        );
+        if (kind === 'expired') {
+          q = q.or(`status.eq.expired,token_expires_at.lt.${nowIso}`);
+        } else if (kind === 'rest') {
+          q = q.neq('status', 'expired').or(liveTokenOr);
+        } else if (kind === 'expiring_soon') {
+          q = q
+            .eq('status', 'active')
+            .gt('token_expires_at', nowIso)
+            .lte('token_expires_at', soonIso);
+        } else {
+          q = q.eq('status', 'active').or(liveTokenOr);
+        }
+        const res = await q.range(from, to);
+        if (res.error) throw new Error(res.error.message);
+        return (res.data ?? []) as ThreadsAccountRow[];
+      };
+
+      if (statusFilter === 'active') {
+        rows = await fetchSlice('active', offset, offset + limit - 1);
+      } else if (statusFilter === 'expired') {
+        rows = await fetchSlice('expired', offset, offset + limit - 1);
+      } else if (statusFilter === 'expiring_soon') {
+        rows = await fetchSlice('expiring_soon', offset, offset + limit - 1);
+      } else {
+        // Expired-first across pages: expired slice first, then the
+        // rest (connected + error) to fill the page.
+        const expiredTotal = healthCounts.expired;
+        if (offset < expiredTotal) {
+          const expiredRows = await fetchSlice(
+            'expired',
+            offset,
+            Math.min(offset + limit - 1, expiredTotal - 1)
+          );
+          rows = expiredRows;
+          const remaining = limit - expiredRows.length;
+          if (remaining > 0) {
+            const restRows = await fetchSlice('rest', 0, remaining - 1);
+            rows = [...expiredRows, ...restRows];
+          }
+        } else {
+          rows = await fetchSlice(
+            'rest',
+            offset - expiredTotal,
+            offset - expiredTotal + limit - 1
+          );
+        }
+      }
+    }
+
+    for (const row of rows) {
+      void syncExpiredStatus(supabase, row, workspaceId);
+    }
+
+    // Per-account destination info (bounded to the page slice):
+    // the @handle for the profile link and the destination count
+    // the disconnect dialog shows. Facebook's list returns
+    // connectedPagesCount from a join; Threads returns the
+    // destination equivalent. Non-disconnected destinations only.
+    const destinationInfoByAccount = new Map<string, ThreadsDestinationInfo>();
+    if (rows.length > 0) {
+      const destRes = await supabase
+        .from('destinations')
+        .select('account_id,handle')
+        .eq('workspace_id', workspaceId)
+        .eq('platform', 'threads')
+        .neq('status', 'disconnected')
+        .in(
+          'account_id',
+          rows.map((row) => row.id)
+        );
+      if (destRes.error) throw new Error(destRes.error.message);
+      for (const dest of (destRes.data ?? []) as Array<{
+        account_id: string;
+        handle: string | null;
+      }>) {
+        const prev = destinationInfoByAccount.get(dest.account_id) ?? {
+          handle: null,
+          connectedDestinationsCount: 0,
+        };
+        destinationInfoByAccount.set(dest.account_id, {
+          handle: prev.handle ?? dest.handle ?? null,
+          connectedDestinationsCount: prev.connectedDestinationsCount + 1,
+        });
+      }
+    }
+
+    const parsed = ListThreadsAccountsResponseSchema.safeParse({
+      accounts: rows.map((row) =>
+        mapThreadsRowToView(row, destinationInfoByAccount.get(row.id))
+      ),
+      total: filteredTotal,
+      page: meta.page,
+      limit: meta.limit,
+      totalPages:
+        filteredTotal === 0
+          ? 0
+          : Math.ceil(filteredTotal / meta.limit),
+      healthCounts,
+    });
+    if (!parsed.success) {
+      console.error(
+        '[threads/accounts] Schema validation error:',
+        parsed.error
+      );
+      throw httpError(500, 'Failed to format accounts list response');
+    }
+    // The route answered with NextResponse.json, which serializes
+    // Date values (the mapper keeps Dates) to ISO strings; the data
+    // function returns that same wire shape, so the page receives
+    // exactly what the API used to return.
+    return JSON.parse(
+      JSON.stringify(parsed.data)
+    ) as ListThreadsAccountsResponse;
+  } catch (err) {
+    // ApiErrors carry the route's own status (e.g. 404 Workspace not
+    // found); anything else is the route's 500 "Couldn't load your
+    // Threads accounts. Please try again.", exactly as before.
+    if (isApiError(err)) throw err;
+    console.error('[threads/accounts] Failed to list accounts:', err);
+    throw httpError(
+      500,
+      "Couldn't load your Threads accounts. Please try again."
+    );
+  }
 }
