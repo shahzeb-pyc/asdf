@@ -17,11 +17,15 @@ import {
 import { handleListPages } from '../../src/app/api/tenant/[subdomain]/pages/route';
 import { handleGetPage } from '../../src/app/api/tenant/[subdomain]/pages/[pageId]/route';
 import { handleListAccounts } from '../../src/app/api/tenant/[subdomain]/accounts/route';
+import { handleListQueueItems } from '../../src/app/api/tenant/[subdomain]/publishing/queue/route';
+import { handleListQueueSlots } from '../../src/app/api/tenant/[subdomain]/pages/[pageId]/slots/route';
 import { GET as getByoc } from '../../src/app/api/tenant/[subdomain]/settings/byoc/route';
 import {
   getFacebookPageDetail,
   listFacebookPages,
+  listQueueSlots,
 } from '../../src/lib/server/pages';
+import { listQueueItems } from '../../src/lib/server/queue';
 import {
   listAllFacebookAccounts,
   listFacebookAccounts,
@@ -111,6 +115,205 @@ function accountRow(overrides: Record<string, unknown>) {
     updated_at: '2026-12-01T00:00:00.000Z',
     ...overrides,
   };
+}
+
+const queueItemId = '55555555-5555-4555-a555-555555555555';
+const queueItemId2 = '55555555-5555-4555-a555-555555555554';
+const slotId = '66666666-6666-4666-a666-666666666666';
+
+/** SQL-path queue row: flat media columns + the queue's own media_url. */
+function queueRowSql(overrides: Record<string, unknown>) {
+  return {
+    id: queueItemId,
+    destination_id: pageId,
+    slot_id: slotId,
+    media_item_id: '77777777-7777-4777-a777-777777777777',
+    kind: 'video',
+    platform_format: 'reel',
+    link_url: null,
+    scheduled_time: null,
+    caption: 'Reel caption',
+    first_comment: 'First!',
+    status: 'queued',
+    retry_count: 0,
+    max_retries: 3,
+    external_post_id: null,
+    external_comment_id: null,
+    published_at: null,
+    created_at: '2026-12-01T10:00:00.000Z',
+    updated_at: '2026-12-01T10:00:00.000Z',
+    media_name: 'clip.mp4',
+    media_type: 'video',
+    media_thumbnail_url: 'https://example.com/thumb.jpg',
+    media_url: 'https://example.com/clip.mp4',
+    media_aspect_ratio: '9:16',
+    media_duration_seconds: 42,
+    queue_media_url: null,
+    ...overrides,
+  };
+}
+
+/** Supabase-path queue row: embedded media object + own media_url. */
+function queueRowSupabase(overrides: Record<string, unknown>) {
+  return {
+    id: queueItemId,
+    destination_id: pageId,
+    slot_id: slotId,
+    media_item_id: '77777777-7777-4777-a777-777777777777',
+    kind: 'video',
+    platform_format: 'reel',
+    link_url: null,
+    scheduled_time: null,
+    caption: 'Reel caption',
+    first_comment: 'First!',
+    status: 'queued',
+    retry_count: 0,
+    max_retries: 3,
+    external_post_id: null,
+    external_comment_id: null,
+    created_at: '2026-12-01T10:00:00.000Z',
+    updated_at: '2026-12-01T10:00:00.000Z',
+    media_url: null,
+    media: {
+      name: 'clip.mp4',
+      media_type: 'video',
+      thumbnail_url: 'https://example.com/thumb.jpg',
+      url: 'https://example.com/clip.mp4',
+      aspect_ratio: '9:16',
+      duration_seconds: 42,
+    },
+    ...overrides,
+  };
+}
+
+/** SQL-path slot row: the SELECT aliases (fb_page_id / slot_time). */
+function slotRowSql(overrides: Record<string, unknown>) {
+  return {
+    id: slotId,
+    fb_page_id: pageId,
+    slot_time: '09:00',
+    is_active: true,
+    allowed_formats: ['image', 'video'],
+    created_at: '2026-10-01T00:00:00.000Z',
+    updated_at: '2026-12-01T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+/** Supabase-path slot row: raw column names. */
+function slotRowSupabase(overrides: Record<string, unknown>) {
+  return {
+    id: slotId,
+    destination_id: pageId,
+    time_of_day: '09:00',
+    is_active: true,
+    kind: ['image', 'video'],
+    created_at: '2026-10-01T00:00:00.000Z',
+    updated_at: '2026-12-01T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+/**
+ * Supabase double for the queue + slots reads, modelled on the
+ * destinations test's builder: destinations (paged loop), queue_items
+ * (eq/in filters, head counts, range slicing), posting_slots, and the
+ * workspaces lookups — the resolver selects 'id', the reads select
+ * 'owner_id'.
+ */
+function queueSlotsSupabase(opts: {
+  destinations: Array<{ id: string; status: string; fb_status: string | null }>;
+  queueRows: Array<Record<string, unknown>>;
+  slotRows: Array<Record<string, unknown>>;
+  pageTimezone?: string;
+}) {
+  const builder = (table: string) => {
+    const state: {
+      selectColumns: string | undefined;
+      head: boolean;
+      eqFilters: Array<[string, unknown]>;
+      inFilters: Array<[string, unknown[]]>;
+      range: [number, number] | null;
+    } = { selectColumns: undefined, head: false, eqFilters: [], inFilters: [], range: null };
+    const chain: Record<string, unknown> = {
+      select: (columns: string, selOpts?: { head?: boolean; count?: string }) => {
+        state.selectColumns = columns;
+        state.head = selOpts?.head === true;
+        return chain;
+      },
+      eq: (column: string, value: unknown) => {
+        state.eqFilters.push([column, value]);
+        return chain;
+      },
+      in: (column: string, values: unknown[]) => {
+        state.inFilters.push([column, values]);
+        return chain;
+      },
+      order: () => chain,
+      range: (from: number, to: number) => {
+        state.range = [from, to];
+        return chain;
+      },
+      maybeSingle: async () => {
+        if (table === 'workspaces') {
+          return state.selectColumns === 'id'
+            ? { data: { id: 'ws_123' }, error: null }
+            : { data: { owner_id: userId }, error: null };
+        }
+        if (table === 'destinations') {
+          return {
+            data: { id: pageId, timezone: opts.pageTimezone ?? 'UTC' },
+            error: null,
+          };
+        }
+        return { data: null, error: null };
+      },
+    };
+    // Awaitable: the reads await the queue/destinations/slots chains.
+    (chain as { then: unknown }).then = (
+      onFulfilled: (value: unknown) => unknown,
+      onRejected?: (reason: unknown) => unknown
+    ) => {
+      let result: unknown;
+      if (table === 'destinations') {
+        const [from, to] = state.range ?? [0, 999];
+        result = { data: opts.destinations.slice(from, to + 1), error: null };
+      } else if (table === 'queue_items') {
+        let rows = [...opts.queueRows];
+        for (const [column, value] of state.eqFilters) {
+          if (column === 'destination_id') {
+            rows = rows.filter((r) => r.destination_id === value);
+          } else if (column === 'status') {
+            rows = rows.filter((r) => r.status === value);
+          }
+        }
+        for (const [column, values] of state.inFilters) {
+          if (column === 'destination_id') {
+            rows = rows.filter((r) => (values as unknown[]).includes(r.destination_id));
+          }
+        }
+        if (state.head) {
+          result = { data: [], count: rows.length, error: null };
+        } else {
+          const [from, to] = state.range ?? [0, 999];
+          result = { data: rows.slice(from, to + 1), count: rows.length, error: null };
+        }
+      } else if (table === 'posting_slots') {
+        let rows = [...opts.slotRows];
+        for (const [column, value] of state.eqFilters) {
+          if (column === 'destination_id') {
+            rows = rows.filter((r) => r.destination_id === value);
+          }
+        }
+        result = { data: rows, error: null };
+      } else {
+        result = { data: [], error: null };
+      }
+      return Promise.resolve(result).then(onFulfilled, onRejected);
+    };
+    return chain;
+  };
+  return { from: (table: string) => builder(table) } as unknown as SupabaseClient;
 }
 
 describe('spec 286 slice 1 — route/data-function parity', () => {
@@ -410,7 +613,243 @@ describe('spec 286 slice 1 — route/data-function parity', () => {
     expect(data.fbAppName).toBe('Acme App');
   });
 
-  it('all four reads answer 401 without a session', async () => {
+  function queueItemsDb() {
+    return mockSqlDb([
+      ['FROM workspaces', [{ id: 'ws_123', owner_id: userId }]],
+      ['AS total', [{ total: 2 }]],
+      [
+        'LEFT JOIN media_items',
+        [
+          queueRowSql({}),
+          queueRowSql({
+            id: queueItemId2,
+            slot_id: null,
+            media_item_id: null,
+            kind: 'image',
+            platform_format: null,
+            link_url: 'https://example.com/landing',
+            scheduled_time: '2026-12-02T09:00:00.000Z',
+            caption: 'Image post',
+            first_comment: null,
+            status: 'published',
+            retry_count: 1,
+            external_post_id: 'fb_post_1',
+            external_comment_id: 'fb_comment_1',
+            published_at: '2026-12-02T09:05:00.000Z',
+            created_at: '2026-12-01T11:00:00.000Z',
+            updated_at: '2026-12-02T09:05:00.000Z',
+            media_name: null,
+            media_type: null,
+            media_thumbnail_url: null,
+            media_url: null,
+            media_aspect_ratio: null,
+            media_duration_seconds: null,
+            queue_media_url: 'https://example.com/owned/photo.jpg',
+          }),
+        ],
+      ],
+      [
+        'as cnt',
+        [
+          { status: 'queued', cnt: 1 },
+          { status: 'published', cnt: 1 },
+        ],
+      ],
+    ]);
+  }
+
+  it('queue items (SQL path): route and data function return identical JSON', async () => {
+    const db = queueItemsDb();
+    const req = new NextRequest(
+      `http://localhost:3000/api/tenant/acme/publishing/queue?pageId=${pageId}`,
+      { headers: { cookie } }
+    );
+    const routeRes = await handleListQueueItems(req, 'acme', db);
+    expect(routeRes.status).toBe(200);
+    const routeJson = await routeRes.json();
+
+    const data = await listQueueItems({
+      session,
+      subdomain: 'acme',
+      pageId,
+      dbClient: db,
+    });
+    expect(data).toEqual(routeJson);
+    // The seeds pin both media shapes: joined library media on the
+    // queued reel, and the post-owned URL fallback on the published
+    // image (no library row).
+    expect(routeJson.items[0].postFormat).toBe('reel');
+    expect(routeJson.items[0].media.name).toBe('clip.mp4');
+    expect(routeJson.items[1].media.name).toBe('photo.jpg');
+    expect(routeJson.queuedCount).toBe(1);
+    expect(routeJson.publishedCount).toBe(1);
+  });
+
+  it('queue items (Supabase path): route and data function return identical JSON', async () => {
+    const mock = queueSlotsSupabase({
+      destinations: [{ id: pageId, status: 'active', fb_status: null }],
+      queueRows: [
+        queueRowSupabase({}),
+        queueRowSupabase({
+          id: queueItemId2,
+          slot_id: null,
+          media_item_id: null,
+          kind: 'image',
+          platform_format: null,
+          link_url: 'https://example.com/landing',
+          scheduled_time: '2026-12-02T09:00:00.000Z',
+          caption: 'Image post',
+          first_comment: null,
+          status: 'published',
+          retry_count: 1,
+          external_post_id: 'fb_post_1',
+          external_comment_id: 'fb_comment_1',
+          created_at: '2026-12-01T11:00:00.000Z',
+          updated_at: '2026-12-02T09:05:00.000Z',
+          media_url: 'https://example.com/owned/photo.jpg',
+          media: null,
+        }),
+      ],
+      slotRows: [],
+    });
+    const req = new NextRequest(
+      `http://localhost:3000/api/tenant/acme/publishing/queue?pageId=${pageId}`,
+      { headers: { cookie } }
+    );
+    const routeRes = await handleListQueueItems(
+      req,
+      'acme',
+      mock as unknown as DatabaseClient
+    );
+    expect(routeRes.status).toBe(200);
+    const routeJson = await routeRes.json();
+
+    const data = await listQueueItems({
+      session,
+      subdomain: 'acme',
+      pageId,
+      dbClient: mock as unknown as DatabaseClient,
+    });
+    expect(data).toEqual(routeJson);
+    expect(routeJson.items[1].media.name).toBe('photo.jpg');
+    expect(routeJson.queuedCount).toBe(1);
+    expect(routeJson.publishedCount).toBe(1);
+  });
+
+  it('queue items: route rejects an unknown status filter with 400', async () => {
+    // Query validation stays in the route (the INVALID_QUERY body
+    // carries zod `details` the data function cannot reproduce) —
+    // the data function takes the validated query instead.
+    const db = queueItemsDb();
+    const req = new NextRequest(
+      `http://localhost:3000/api/tenant/acme/publishing/queue?pageId=${pageId}&status=bogus`,
+      { headers: { cookie } }
+    );
+    const routeRes = await handleListQueueItems(req, 'acme', db);
+    expect(routeRes.status).toBe(400);
+    const body = await routeRes.json();
+    expect(body.error).toBe('INVALID_QUERY');
+    expect(body.details).toBeDefined();
+  });
+
+  function queueSlotsDb() {
+    return mockSqlDb([
+      ['FROM workspaces', [{ id: 'ws_123', owner_id: userId }]],
+      ['FROM destinations', [{ id: pageId, timezone: 'Asia/Karachi' }]],
+      [
+        'FROM posting_slots',
+        [
+          slotRowSql({}),
+          slotRowSql({
+            id: '66666666-6666-4666-a666-666666666665',
+            slot_time: '18:30',
+            allowed_formats: ['reel'],
+          }),
+        ],
+      ],
+    ]);
+  }
+
+  it('queue slots (SQL path): route and data function return identical JSON', async () => {
+    const db = queueSlotsDb();
+    const req = new NextRequest(
+      `http://localhost:3000/api/tenant/acme/pages/${pageId}/slots`,
+      { headers: { cookie } }
+    );
+    const routeRes = await handleListQueueSlots(req, 'acme', pageId, db);
+    expect(routeRes.status).toBe(200);
+    const routeJson = await routeRes.json();
+
+    const data = await listQueueSlots({
+      session,
+      subdomain: 'acme',
+      pageId,
+      dbClient: db,
+    });
+    expect(data).toEqual(routeJson);
+    expect(routeJson.slots).toHaveLength(2);
+    expect(routeJson.slots[0].timezone).toBe('Asia/Karachi');
+    expect(routeJson.slots[1].allowedFormats).toEqual(['reel']);
+  });
+
+  it('queue slots (Supabase path): route and data function return identical JSON', async () => {
+    const mock = queueSlotsSupabase({
+      destinations: [{ id: pageId, status: 'active', fb_status: null }],
+      queueRows: [],
+      slotRows: [
+        slotRowSupabase({}),
+        slotRowSupabase({
+          id: '66666666-6666-4666-a666-666666666665',
+          time_of_day: '18:30',
+          kind: ['reel'],
+        }),
+      ],
+      pageTimezone: 'Asia/Karachi',
+    });
+    const req = new NextRequest(
+      `http://localhost:3000/api/tenant/acme/pages/${pageId}/slots`,
+      { headers: { cookie } }
+    );
+    const routeRes = await handleListQueueSlots(
+      req,
+      'acme',
+      pageId,
+      mock as unknown as DatabaseClient
+    );
+    expect(routeRes.status).toBe(200);
+    const routeJson = await routeRes.json();
+
+    const data = await listQueueSlots({
+      session,
+      subdomain: 'acme',
+      pageId,
+      dbClient: mock as unknown as DatabaseClient,
+    });
+    expect(data).toEqual(routeJson);
+    expect(routeJson.slots).toHaveLength(2);
+    expect(routeJson.slots[0].timezone).toBe('Asia/Karachi');
+  });
+
+  it('queue slots: both answer 404 for a missing page', async () => {
+    const db = mockSqlDb([
+      ['FROM workspaces', [{ id: 'ws_123', owner_id: userId }]],
+      ['FROM destinations', []],
+      ['FROM posting_slots', []],
+    ]);
+    const req = new NextRequest(
+      `http://localhost:3000/api/tenant/acme/pages/${pageId}/slots`,
+      { headers: { cookie } }
+    );
+    const routeRes = await handleListQueueSlots(req, 'acme', pageId, db);
+    expect(routeRes.status).toBe(404);
+    expect(await routeRes.json()).toEqual({ error: 'Page not found' });
+
+    await expect(
+      listQueueSlots({ session, subdomain: 'acme', pageId, dbClient: db })
+    ).rejects.toMatchObject({ status: 404, message: 'Page not found' });
+  });
+
+  it('all six reads answer 401 without a session', async () => {
     const db = pagesListDb();
     const anonReq = (url: string) => new NextRequest(url);
     expect(
@@ -435,6 +874,29 @@ describe('spec 286 slice 1 — route/data-function parity', () => {
         )
       ).status
     ).toBe(401);
+    expect(
+      (
+        await handleListQueueItems(
+          anonReq(
+            `http://localhost:3000/api/tenant/acme/publishing/queue?pageId=${pageId}`
+          ),
+          'acme',
+          db
+        )
+      ).status
+    ).toBe(401);
+    expect(
+      (
+        await handleListQueueSlots(
+          anonReq(
+            `http://localhost:3000/api/tenant/acme/pages/${pageId}/slots`
+          ),
+          'acme',
+          pageId,
+          db
+        )
+      ).status
+    ).toBe(401);
     const byocRes = await getByoc(
       anonReq('http://localhost:3000/api/tenant/acme/settings/byoc'),
       { params: Promise.resolve({ subdomain: 'acme' }) }
@@ -449,6 +911,12 @@ describe('spec 286 slice 1 — route/data-function parity', () => {
     ).rejects.toMatchObject({ status: 401 });
     await expect(
       listFacebookAccounts({ session: null, subdomain: 'acme', dbClient: db })
+    ).rejects.toMatchObject({ status: 401 });
+    await expect(
+      listQueueItems({ session: null, subdomain: 'acme', pageId, dbClient: db })
+    ).rejects.toMatchObject({ status: 401 });
+    await expect(
+      listQueueSlots({ session: null, subdomain: 'acme', pageId, dbClient: db })
     ).rejects.toMatchObject({ status: 401 });
     await expect(
       getByocSettings({ session: null, subdomain: 'acme' })

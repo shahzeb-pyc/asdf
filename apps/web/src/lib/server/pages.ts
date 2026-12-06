@@ -15,6 +15,7 @@ import {
   FB_RATE_LIMITED_COOLDOWN_MS,
   isFacebookPageErrorStatus,
   ListFacebookPagesResponseSchema,
+  ListQueueSlotsResponseSchema,
   FacebookPageViewSchema,
   canAccessTenant,
   type DatabaseClient,
@@ -42,6 +43,7 @@ import {
   type ListFacebookPagesResponse,
   type PageDetailResponse,
 } from '@/lib/api/schemas/pages';
+import type { ListQueueSlotsResponse } from '@/lib/api/schemas/queue';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 /**
@@ -1595,4 +1597,153 @@ export async function getFacebookPageDetail(
   return PageDetailResponseSchema.parse(
     JSON.parse(JSON.stringify({ page, queueCounts }))
   );
+}
+
+/** Shared with the slots route's POST/PATCH handlers, which still live there. */
+export const DEFAULT_ALLOWED_FORMATS = ['text', 'image', 'reel', 'video', 'story'];
+
+/** Slot row as consumed here (spec 137 §3.7), in wire field names. */
+interface SlotRow {
+  id: string;
+  fb_page_id: string;
+  slot_time: string;
+  is_active: boolean;
+  allowed_formats?: string[] | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Shared with the slots route's POST/PATCH handlers, which still live there. */
+export async function fetchWorkspaceOwnerId(
+  client: DatabaseClient | SupabaseClient,
+  workspaceId: string
+): Promise<string | null> {
+  if ('query' in client && typeof (client as DatabaseClient).query === 'function') {
+    const rows = (await (client as DatabaseClient).query(
+      'SELECT owner_id FROM workspaces WHERE id = $1',
+      [workspaceId]
+    )) as Record<string, unknown>[];
+    const owner = rows?.[0]?.owner_id;
+    return typeof owner === 'string' ? owner : null;
+  }
+  const { data } = await (client as SupabaseClient)
+    .from('workspaces')
+    .select('owner_id')
+    .eq('id', workspaceId)
+    .maybeSingle();
+  return data?.owner_id ?? null;
+}
+
+export interface ListQueueSlotsInput {
+  /** Verified session (null when there is no/invalid cookie). */
+  session: SessionPayload | null;
+  subdomain: string;
+  pageId: string;
+  /** Test double / SQL client; production passes none (Supabase admin). */
+  dbClient?: DatabaseClient | SupabaseClient<Database> | undefined;
+}
+
+export async function listQueueSlots(
+  input: ListQueueSlotsInput
+): Promise<ListQueueSlotsResponse> {
+  const session = requireSession(input.session);
+  const { subdomain, pageId } = input;
+
+  // Tenant isolation check.
+  const access = canAccessTenant(session, subdomain);
+  if (!access.allowed) {
+    throw httpError(403, 'Forbidden');
+  }
+
+  const workspaceId = await resolveWorkspaceIdFromSession(session, subdomain, input.dbClient, session.role);
+  if (!workspaceId) {
+    throw httpError(404, 'Workspace not found');
+  }
+
+  let slotRows: SlotRow[] = [];
+  let pageTimezone = 'UTC';
+  let ownerId: string | null = null;
+
+  if (input.dbClient && 'query' in input.dbClient && typeof input.dbClient.query === 'function') {
+    // 1. Verify page exists and belongs to the workspace
+    const pageRows = (await input.dbClient.query(
+      "SELECT id, timezone FROM destinations WHERE id = $1 AND workspace_id = $2 AND platform = 'facebook'",
+      [pageId, workspaceId]
+    )) as Record<string, unknown>[];
+
+    if (!pageRows || pageRows.length === 0) {
+      throw httpError(404, 'Page not found');
+    }
+    pageTimezone = String(pageRows[0].timezone || 'UTC');
+    ownerId = await fetchWorkspaceOwnerId(input.dbClient, workspaceId);
+
+    // 2. Fetch slots for this page
+    slotRows = await input.dbClient.query<SlotRow>(
+      `SELECT id, destination_id AS fb_page_id, time_of_day AS slot_time, is_active, kind AS allowed_formats, created_at, updated_at
+       FROM posting_slots
+       WHERE destination_id = $1
+       ORDER BY time_of_day ASC`,
+      [pageId]
+    );
+  } else {
+    const supabase = (input.dbClient && 'from' in input.dbClient ? input.dbClient : getSupabaseAdminClient()) as SupabaseClient | null;
+    if (!supabase) {
+      throw httpError(500, 'Database service unavailable');
+    }
+
+    const { data: pageData, error: pageErr } = await supabase
+      .from('destinations')
+      .select('id, timezone')
+      .eq('id', pageId)
+      .eq('workspace_id', workspaceId)
+      .eq('platform', 'facebook')
+      .maybeSingle();
+
+    if (pageErr || !pageData) {
+      throw httpError(404, 'Page not found');
+    }
+    pageTimezone = String(pageData.timezone || 'UTC');
+    ownerId = await fetchWorkspaceOwnerId(supabase, workspaceId);
+
+    const { data: slotsData, error: slotsErr } = await supabase
+      .from('posting_slots')
+      .select('id, destination_id, time_of_day, is_active, kind, created_at, updated_at')
+      .eq('destination_id', pageId)
+      .order('time_of_day', { ascending: true });
+
+    if (slotsErr) {
+      throw httpError(500, slotsErr.message);
+    }
+    slotRows = (slotsData || []).map((s) => ({
+      id: s.id,
+      fb_page_id: s.destination_id,
+      slot_time: typeof s.time_of_day === 'string' ? s.time_of_day : String(s.time_of_day),
+      is_active: s.is_active,
+      allowed_formats: s.kind,
+      created_at: s.created_at,
+      updated_at: s.updated_at,
+    }));
+  }
+
+  const slots = slotRows.map((row) => ({
+    id: row.id,
+    userId: ownerId ?? session.userId,
+    pageId: row.fb_page_id,
+    slotTime: typeof row.slot_time === 'string' ? row.slot_time : String(row.slot_time),
+    timezone: pageTimezone,
+    isActive: Boolean(row.is_active),
+    allowedFormats: Array.isArray(row.allowed_formats) ? row.allowed_formats : DEFAULT_ALLOWED_FORMATS,
+    createdAt: new Date(row.created_at as string).toISOString(),
+    updatedAt: new Date(row.updated_at as string).toISOString(),
+  }));
+
+  const responsePayload = ListQueueSlotsResponseSchema.parse({
+    slots,
+    total: slots.length,
+  });
+
+  // The route answered with NextResponse.json, which serializes Date
+  // values to ISO strings; the data function returns that same wire
+  // shape, so the page receives exactly what the API used to return.
+  return JSON.parse(JSON.stringify(responsePayload)) as ListQueueSlotsResponse;
 }

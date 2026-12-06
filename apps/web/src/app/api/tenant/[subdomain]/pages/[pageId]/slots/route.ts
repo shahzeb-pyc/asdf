@@ -3,17 +3,26 @@ import {
   canAccessTenant,
   CreateQueueSlotRequestSchema,
   getSessionSecret,
-  ListQueueSlotsResponseSchema,
   PageQueueSlotSchema,
   UpdateQueueScheduleTimezoneRequestSchema,
   UpdateQueueScheduleTimezoneResponseSchema,
   verifySessionToken,
   type DatabaseClient,
+  type Database,
 } from '@fbuploadpro/contracts';
 import { getSupabaseAdminClient } from '@/lib/auth/clients';
 import { logServerError } from '@/lib/server-analytics';
 import { resolveWorkspaceIdFromSession } from '@/lib/server/workspace-resolver';
 import { refreshDestinationUnmatchedFlag } from '@/lib/server/unmatched-flag';
+import {
+  DEFAULT_ALLOWED_FORMATS,
+  fetchWorkspaceOwnerId,
+  listQueueSlots,
+} from '@/lib/server/pages';
+import {
+  tenantErrorResponse,
+  verifySessionCookie,
+} from '@/lib/server/tenant-session';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 /**
@@ -26,152 +35,25 @@ import type { SupabaseClient } from '@supabase/supabase-js';
  * is the user identity the wire contract has always reported).
  */
 
-const DEFAULT_ALLOWED_FORMATS = ['text', 'image', 'reel', 'video', 'story'];
-
-/** Slot row as consumed here (spec 137 §3.7), in wire field names. */
-interface SlotRow {
-  id: string;
-  fb_page_id: string;
-  slot_time: string;
-  is_active: boolean;
-  allowed_formats?: string[] | null;
-  created_at: string;
-  updated_at: string;
-}
-
-async function fetchWorkspaceOwnerId(
-  client: DatabaseClient | SupabaseClient,
-  workspaceId: string
-): Promise<string | null> {
-  if ('query' in client && typeof (client as DatabaseClient).query === 'function') {
-    const rows = (await (client as DatabaseClient).query(
-      'SELECT owner_id FROM workspaces WHERE id = $1',
-      [workspaceId]
-    )) as Record<string, unknown>[];
-    const owner = rows?.[0]?.owner_id;
-    return typeof owner === 'string' ? owner : null;
-  }
-  const { data } = await (client as SupabaseClient)
-    .from('workspaces')
-    .select('owner_id')
-    .eq('id', workspaceId)
-    .maybeSingle();
-  return data?.owner_id ?? null;
-}
-
+/**
+ * Thin transport wrapper (spec 286 slice 1 Part 2): verifies the
+ * session cookie and delegates the read to `listQueueSlots`. Kept
+ * as the exported seam the API tests call directly — the response
+ * is identical to before the move. POST/PATCH below stay inline.
+ */
 export async function handleListQueueSlots(
   request: NextRequest,
   subdomain: string,
   pageId: string,
-  dbClient?: DatabaseClient | SupabaseClient
+  dbClient?: DatabaseClient | SupabaseClient<Database>
 ): Promise<NextResponse> {
-  const sessionSecret = getSessionSecret();
-
-  const sessionCookie = request.cookies.get('fbup_session')?.value;
-  if (!sessionCookie) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
-
-  let session;
+  const session = await verifySessionCookie(request.cookies.toString());
   try {
-    session = await verifySessionToken(sessionCookie, sessionSecret);
-  } catch (_e) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const data = await listQueueSlots({ session, subdomain, pageId, dbClient });
+    return NextResponse.json(data);
+  } catch (error) {
+    return tenantErrorResponse(error);
   }
-
-  const access = canAccessTenant(session, subdomain);
-  if (!access.allowed) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
-  }
-
-  const workspaceId = await resolveWorkspaceIdFromSession(session, subdomain, dbClient, session.role);
-  if (!workspaceId) {
-    return NextResponse.json({ error: 'Workspace not found' }, { status: 404 });
-  }
-
-  let slotRows: SlotRow[] = [];
-  let pageTimezone = 'UTC';
-  let ownerId: string | null = null;
-
-  if (dbClient && 'query' in dbClient && typeof dbClient.query === 'function') {
-    // 1. Verify page exists and belongs to the workspace
-    const pageRows = (await dbClient.query(
-      "SELECT id, timezone FROM destinations WHERE id = $1 AND workspace_id = $2 AND platform = 'facebook'",
-      [pageId, workspaceId]
-    )) as Record<string, unknown>[];
-
-    if (!pageRows || pageRows.length === 0) {
-      return NextResponse.json({ error: 'Page not found' }, { status: 404 });
-    }
-    pageTimezone = String(pageRows[0].timezone || 'UTC');
-    ownerId = await fetchWorkspaceOwnerId(dbClient, workspaceId);
-
-    // 2. Fetch slots for this page
-    slotRows = await dbClient.query<SlotRow>(
-      `SELECT id, destination_id AS fb_page_id, time_of_day AS slot_time, is_active, kind AS allowed_formats, created_at, updated_at
-       FROM posting_slots
-       WHERE destination_id = $1
-       ORDER BY time_of_day ASC`,
-      [pageId]
-    );
-  } else {
-    const supabase = (dbClient && 'from' in dbClient ? dbClient : getSupabaseAdminClient()) as SupabaseClient | null;
-    if (!supabase) {
-      return NextResponse.json({ error: 'Database service unavailable' }, { status: 500 });
-    }
-
-    const { data: pageData, error: pageErr } = await supabase
-      .from('destinations')
-      .select('id, timezone')
-      .eq('id', pageId)
-      .eq('workspace_id', workspaceId)
-      .eq('platform', 'facebook')
-      .maybeSingle();
-
-    if (pageErr || !pageData) {
-      return NextResponse.json({ error: 'Page not found' }, { status: 404 });
-    }
-    pageTimezone = String(pageData.timezone || 'UTC');
-    ownerId = await fetchWorkspaceOwnerId(supabase, workspaceId);
-
-    const { data: slotsData, error: slotsErr } = await supabase
-      .from('posting_slots')
-      .select('id, destination_id, time_of_day, is_active, kind, created_at, updated_at')
-      .eq('destination_id', pageId)
-      .order('time_of_day', { ascending: true });
-
-    if (slotsErr) {
-      return NextResponse.json({ error: slotsErr.message }, { status: 500 });
-    }
-    slotRows = (slotsData || []).map((s) => ({
-      id: s.id,
-      fb_page_id: s.destination_id,
-      slot_time: typeof s.time_of_day === 'string' ? s.time_of_day : String(s.time_of_day),
-      is_active: s.is_active,
-      allowed_formats: s.kind,
-      created_at: s.created_at,
-      updated_at: s.updated_at,
-    }));
-  }
-
-  const slots = slotRows.map((row) => ({
-    id: row.id,
-    userId: ownerId ?? session.userId,
-    pageId: row.fb_page_id,
-    slotTime: typeof row.slot_time === 'string' ? row.slot_time : String(row.slot_time),
-    timezone: pageTimezone,
-    isActive: Boolean(row.is_active),
-    allowedFormats: Array.isArray(row.allowed_formats) ? row.allowed_formats : DEFAULT_ALLOWED_FORMATS,
-    createdAt: new Date(row.created_at as string).toISOString(),
-    updatedAt: new Date(row.updated_at as string).toISOString(),
-  }));
-
-  const responsePayload = ListQueueSlotsResponseSchema.parse({
-    slots,
-    total: slots.length,
-  });
-
-  return NextResponse.json(responsePayload);
 }
 
 export async function handleCreateQueueSlot(
