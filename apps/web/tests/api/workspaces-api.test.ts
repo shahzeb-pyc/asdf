@@ -80,7 +80,7 @@ describe('Workspaces API Routes (Spec 037 Supabase PostgREST)', () => {
     const json = await res.json();
     expect(json.workspaces).toEqual([
       {
-        id: 'ws-1',
+        id: '55555555-5555-4555-a555-555555555555',
         ownerId: userId,
         name: 'Acme',
         subdomain: 'acme',
