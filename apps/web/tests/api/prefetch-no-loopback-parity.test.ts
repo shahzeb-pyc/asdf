@@ -23,6 +23,7 @@ import { handleListQueueItems } from '../../src/app/api/tenant/[subdomain]/publi
 import { handleListQueueSlots } from '../../src/app/api/tenant/[subdomain]/pages/[pageId]/slots/route';
 import { GET as getByoc } from '../../src/app/api/tenant/[subdomain]/settings/byoc/route';
 import { GET as getPlatformCredentialsRoute } from '../../src/app/api/tenant/[subdomain]/settings/platform-credentials/[platform]/route';
+import { GET as getWorkspaces } from '../../src/app/api/workspaces/route';
 import {
   getFacebookPageDetail,
   listFacebookPages,
@@ -34,7 +35,7 @@ import {
   listFacebookAccounts,
   listThreadsAccounts,
 } from '../../src/lib/server/accounts';
-import { getByocSettings, getPlatformCredentials } from '../../src/lib/server/settings';
+import { getByocSettings, getPlatformCredentials, listWorkspaces } from '../../src/lib/server/settings';
 import { createMockSupabasePages } from '../helpers/mock-supabase-pages';
 import * as authClients from '@/lib/auth/clients';
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -1222,6 +1223,136 @@ describe('spec 286 — route/data-function parity', () => {
     ).rejects.toMatchObject({ status: 500, message: 'Failed to retrieve app details' });
   });
 
+  /** Supabase double for the workspaces list read: eq + order + await. */
+  function workspacesSupabase(
+    rows: Array<Record<string, unknown>>,
+    error: { message: string } | null = null
+  ) {
+    const makeChain = () => {
+      const chain: {
+        select: () => unknown;
+        eq: () => unknown;
+        order: () => Promise<{ data: unknown; error: unknown }>;
+      } = {
+        select: () => chain,
+        eq: () => chain,
+        order: () => Promise.resolve({ data: rows, error }),
+      };
+      return chain;
+    };
+    return {
+      from: () => makeChain(),
+    } as unknown as SupabaseClient;
+  }
+
+  const workspaceRow = (overrides: Record<string, unknown>) => ({
+    id: '44444444-4444-4444-a444-444444444444',
+    owner_id: userId,
+    name: 'Acme',
+    subdomain: 'acme',
+    created_at: '2026-10-01T00:00:00.000Z',
+    updated_at: '2026-12-01T00:00:00.000Z',
+    ...overrides,
+  });
+
+  it('workspaces list: route and data function return identical JSON', async () => {
+    const mock = workspacesSupabase([
+      workspaceRow({}),
+      workspaceRow({
+        id: '55555555-5555-4555-a555-555555555555',
+        name: 'Beta',
+        subdomain: 'beta',
+        created_at: undefined,
+        updated_at: undefined,
+      }),
+    ]);
+    vi.spyOn(authClients, 'getSupabaseAdminClient').mockReturnValue(mock as never);
+    const routeRes = await getWorkspaces(
+      new NextRequest('http://localhost:3000/api/workspaces', { headers: { cookie } })
+    );
+    expect(routeRes.status).toBe(200);
+    const routeJson = await routeRes.json();
+
+    const data = await listWorkspaces({ session });
+    expect(data).toEqual(routeJson);
+    expect(data).toEqual({
+      workspaces: [
+        {
+          id: '44444444-4444-4444-a444-444444444444',
+          ownerId: userId,
+          name: 'Acme',
+          subdomain: 'acme',
+          createdAt: '2026-10-01T00:00:00.000Z',
+          updatedAt: '2026-12-01T00:00:00.000Z',
+        },
+        {
+          id: '55555555-5555-4555-a555-555555555555',
+          ownerId: userId,
+          name: 'Beta',
+          subdomain: 'beta',
+          createdAt: undefined,
+          updatedAt: undefined,
+        },
+      ],
+    });
+  });
+
+  it('workspaces list answers 401 without a session', async () => {
+    const routeRes = await getWorkspaces(
+      new NextRequest('http://localhost:3000/api/workspaces')
+    );
+    expect(routeRes.status).toBe(401);
+    expect(await routeRes.json()).toEqual({ error: 'Unauthorized' });
+
+    await expect(listWorkspaces({ session: null })).rejects.toMatchObject({
+      status: 401,
+    });
+  });
+
+  it('workspaces list answers 401 for a suspended session', async () => {
+    // Part 1 asserts the data function only: the route still serves
+    // its own read here and gains the live-session check when it
+    // delegates in part 2 (same pattern as slice 2 Part 1).
+    const suspendedToken = await signSessionToken(
+      { ...sessionPayload, status: 'suspended' },
+      TEST_SECRET
+    );
+    const suspendedSession = await verifySessionToken(suspendedToken, TEST_SECRET);
+
+    await expect(
+      listWorkspaces({ session: suspendedSession })
+    ).rejects.toMatchObject({ status: 401 });
+  });
+
+  it('workspaces list answers 503 when the database client is unavailable', async () => {
+    vi.spyOn(authClients, 'getSupabaseAdminClient').mockReturnValue(null as never);
+    const routeRes = await getWorkspaces(
+      new NextRequest('http://localhost:3000/api/workspaces', { headers: { cookie } })
+    );
+    expect(routeRes.status).toBe(503);
+    expect(await routeRes.json()).toEqual({ error: 'Database service unavailable' });
+
+    await expect(listWorkspaces({ session })).rejects.toMatchObject({
+      status: 503,
+      message: 'Database service unavailable',
+    });
+  });
+
+  it('workspaces list answers 500 when the query fails', async () => {
+    const mock = workspacesSupabase([], { message: 'boom' });
+    vi.spyOn(authClients, 'getSupabaseAdminClient').mockReturnValue(mock as never);
+    const routeRes = await getWorkspaces(
+      new NextRequest('http://localhost:3000/api/workspaces', { headers: { cookie } })
+    );
+    expect(routeRes.status).toBe(500);
+    expect(await routeRes.json()).toEqual({ error: 'boom' });
+
+    await expect(listWorkspaces({ session })).rejects.toMatchObject({
+      status: 500,
+      message: 'boom',
+    });
+  });
+
   function queueItemsDb() {
     return mockSqlDb([
       ['FROM workspaces', [{ id: 'ws_123', owner_id: userId }]],
@@ -1458,9 +1589,12 @@ describe('spec 286 — route/data-function parity', () => {
     ).rejects.toMatchObject({ status: 404, message: 'Page not found' });
   });
 
-  it('all seven reads answer 401 without a session', async () => {
+  it('all eight reads answer 401 without a session', async () => {
     const db = pagesListDb();
     const anonReq = (url: string) => new NextRequest(url);
+    expect(
+      (await getWorkspaces(anonReq('http://localhost:3000/api/workspaces'))).status
+    ).toBe(401);
     expect(
       (await handleListPages(anonReq('http://localhost:3000/api/tenant/acme/pages'), 'acme', db)).status
     ).toBe(401);
@@ -1540,5 +1674,8 @@ describe('spec 286 — route/data-function parity', () => {
     await expect(
       getPlatformCredentials({ session: null, subdomain: 'acme', platform: 'threads' })
     ).rejects.toMatchObject({ status: 401 });
+    await expect(listWorkspaces({ session: null })).rejects.toMatchObject({
+      status: 401,
+    });
   });
 });
