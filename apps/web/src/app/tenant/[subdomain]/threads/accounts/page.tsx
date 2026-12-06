@@ -2,14 +2,13 @@
  * Threads accounts route — server component (Facebook Accounts
  * parity: server-first entry, interactive surface in the shell).
  *
- * The list page and the Threads platform credentials are fetched in
- * parallel here and dehydrated into the React Query cache the shell
- * reads from — zero fetch-on-mount for initial data, so the
- * OAuth-return notice effect runs with the list already loaded and
- * its name match can find the card. Both reads go through the
- * cookie-forwarding server variant of the typed API client; the BYOC
- * read shares the Settings surface's platform-credentials cache
- * entry for Threads.
+ * The list page is fetched here and dehydrated into the React Query
+ * cache the shell reads from — zero fetch-on-mount for initial data.
+ * The list read goes through the `lib/server` data function directly
+ * (spec 286 slice 2); the Threads platform credentials still loop back
+ * through the cookie-forwarding server variant of the typed API client
+ * (Part 2) — the BYOC read shares the Settings surface's
+ * platform-credentials cache entry for Threads.
  *
  * Failure handling: `prefetchQuery` never throws — a failed prefetch
  * simply leaves the key out of the dehydrated state and the shell's
@@ -29,9 +28,12 @@ import { PlatformCredentialsResponseSchema } from '@/lib/api/schemas/settings';
 import { DataHydration, queryKeys } from '@/lib/data';
 import {
   createServerQueryClient,
+  fetchServerFirst,
   prefetchServerQueries,
   serverApiFetch,
 } from '@/lib/data/server';
+import { listThreadsAccounts } from '@/lib/server/accounts';
+import { verifySessionCookie } from '@/lib/server/tenant-session';
 import { DEFAULT_PAGE_SIZE } from '@/lib/server/pagination';
 
 import ThreadsAccountsLoading from './loading';
@@ -52,6 +54,11 @@ export default async function ThreadsAccountsPage({
   const initialPage = Number.isFinite(rawPage) && rawPage >= 1 ? rawPage : 1;
 
   const queryClient = createServerQueryClient(subdomain);
+  // The server function below takes the verified session explicitly;
+  // a missing/invalid session throws there and leaves the key
+  // unhydrated, so the client refetches (and redirects) as before.
+  // The platform-credentials entry still loops back (Part 2).
+  const session = await verifySessionCookie();
   const state = await prefetchServerQueries(queryClient, [
     {
       queryKey: tenant.threadsAccounts.listPage({
@@ -61,15 +68,18 @@ export default async function ThreadsAccountsPage({
         status: 'all',
       }),
       queryFn: () =>
-        serverApiFetch(
-          buildUrl(buildTenantApiPath(subdomain, '/threads/accounts'), {
-            page: initialPage,
-            limit: DEFAULT_PAGE_SIZE,
-          }),
-          {
-            schema: ListThreadsAccountsResponseSchema,
-          }
-        ),
+        fetchServerFirst({
+          serverFn: () =>
+            listThreadsAccounts({
+              session,
+              subdomain,
+              page: initialPage,
+              limit: DEFAULT_PAGE_SIZE,
+              search: '',
+              status: 'all',
+            }),
+          schema: ListThreadsAccountsResponseSchema,
+        }),
     },
     {
       queryKey: tenant.settings.platformCredentials('threads'),
