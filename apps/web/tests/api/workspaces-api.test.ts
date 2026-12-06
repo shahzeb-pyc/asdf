@@ -50,7 +50,7 @@ describe('Workspaces API Routes (Spec 037 Supabase PostgREST)', () => {
   it('returns owned workspaces unchanged from GET', async () => {
     const rows = [
       {
-        id: 'ws-1',
+        id: '55555555-5555-4555-a555-555555555555',
         owner_id: userId,
         name: 'Acme',
         subdomain: 'acme',

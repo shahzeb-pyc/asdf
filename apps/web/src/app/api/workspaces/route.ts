@@ -12,6 +12,8 @@ import {
 import { getSupabaseAdminClient } from '@/lib/auth/clients';
 import { setSessionCookie } from '@/lib/auth/session';
 import { bodyTooLargeResponse, enforceIpRateLimit, readJsonBody } from '@/lib/request-body';
+import { listWorkspaces } from '@/lib/server/settings';
+import { tenantErrorResponse } from '@/lib/server/tenant-session';
 
 async function extractSession(request: NextRequest): Promise<SessionPayload | null> {
   const token = request.cookies.get('fbup_session')?.value;
@@ -24,41 +26,16 @@ async function extractSession(request: NextRequest): Promise<SessionPayload | nu
 }
 
 export async function GET(request: NextRequest): Promise<NextResponse> {
+  // Thin transport wrapper (spec 286 slice 3): the session is verified
+  // from the request cookie here, then the read delegates to
+  // `listWorkspaces`. Kept as the exported seam the API tests call
+  // directly — the response is identical to before the move.
   const session = await extractSession(request);
-  if (!session) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
-
-  const supabase = getSupabaseAdminClient();
-  if (!supabase) {
-    return NextResponse.json({ error: 'Database service unavailable' }, { status: 503 });
-  }
-
   try {
-    const { data: workspaces, error } = await supabase
-      .from('workspaces')
-      .select('id, owner_id, name, subdomain, created_at, updated_at')
-      .eq('owner_id', session.userId)
-      .order('created_at', { ascending: true });
-
-    if (error) {
-      console.error('[Workspaces API] Failed to fetch workspaces:', error);
-      return NextResponse.json({ error: error.message || 'Failed to fetch workspaces' }, { status: 500 });
-    }
-
-    const rows = (workspaces || []).map((w) => ({
-      id: w.id as string,
-      ownerId: w.owner_id as string,
-      name: w.name as string,
-      subdomain: w.subdomain as string,
-      createdAt: w.created_at as string | undefined,
-      updatedAt: w.updated_at as string | undefined,
-    }));
-
-    return NextResponse.json({ workspaces: rows });
-  } catch (err) {
-    console.error('[Workspaces API] Unhandled GET exception:', err);
-    return NextResponse.json({ error: 'Failed to retrieve workspaces' }, { status: 500 });
+    const data = await listWorkspaces({ session });
+    return NextResponse.json(data);
+  } catch (error) {
+    return tenantErrorResponse(error);
   }
 }
 
