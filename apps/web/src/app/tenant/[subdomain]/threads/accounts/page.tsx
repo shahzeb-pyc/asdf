@@ -4,10 +4,8 @@
  *
  * The list page is fetched here and dehydrated into the React Query
  * cache the shell reads from — zero fetch-on-mount for initial data.
- * The list read goes through the `lib/server` data function directly
- * (spec 286 slice 2); the Threads platform credentials still loop back
- * through the cookie-forwarding server variant of the typed API client
- * (Part 2) — the BYOC read shares the Settings surface's
+ * Both reads go through the `lib/server` data functions directly
+ * (spec 286 slice 2); the BYOC read shares the Settings surface's
  * platform-credentials cache entry for Threads.
  *
  * Failure handling: `prefetchQuery` never throws — a failed prefetch
@@ -22,7 +20,6 @@
  */
 import * as React from 'react';
 
-import { buildTenantApiPath } from '@/lib/api/client';
 import { ListThreadsAccountsResponseSchema } from '@fbuploadpro/contracts';
 import { PlatformCredentialsResponseSchema } from '@/lib/api/schemas/settings';
 import { DataHydration, queryKeys } from '@/lib/data';
@@ -30,9 +27,9 @@ import {
   createServerQueryClient,
   fetchServerFirst,
   prefetchServerQueries,
-  serverApiFetch,
 } from '@/lib/data/server';
 import { listThreadsAccounts } from '@/lib/server/accounts';
+import { getPlatformCredentials } from '@/lib/server/settings';
 import { verifySessionCookie } from '@/lib/server/tenant-session';
 import { DEFAULT_PAGE_SIZE } from '@/lib/server/pagination';
 
@@ -54,10 +51,9 @@ export default async function ThreadsAccountsPage({
   const initialPage = Number.isFinite(rawPage) && rawPage >= 1 ? rawPage : 1;
 
   const queryClient = createServerQueryClient(subdomain);
-  // The server function below takes the verified session explicitly;
+  // The server functions below take the verified session explicitly;
   // a missing/invalid session throws there and leaves the key
   // unhydrated, so the client refetches (and redirects) as before.
-  // The platform-credentials entry still loops back (Part 2).
   const session = await verifySessionCookie();
   const state = await prefetchServerQueries(queryClient, [
     {
@@ -84,12 +80,11 @@ export default async function ThreadsAccountsPage({
     {
       queryKey: tenant.settings.platformCredentials('threads'),
       queryFn: () =>
-        serverApiFetch(
-          buildTenantApiPath(subdomain, '/settings/platform-credentials/threads'),
-          {
-            schema: PlatformCredentialsResponseSchema,
-          }
-        ),
+        fetchServerFirst({
+          serverFn: () =>
+            getPlatformCredentials({ session, subdomain, platform: 'threads' }),
+          schema: PlatformCredentialsResponseSchema,
+        }),
     },
   ]);
 
