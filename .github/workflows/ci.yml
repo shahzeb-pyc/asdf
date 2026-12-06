@@ -456,19 +456,6 @@ jobs:
           CLAIM_RPC_PG_URL: postgres://postgres:postgres@localhost:5432/claim138_scale
         run: pnpm --filter @fbuploadpro/worker exec tsx tests/claim-rpc/db/run-migrations.ts
 
-      - name: Spec 138 claim-RPC scale rig — one claim < 5 s at certification shape (report-only)
-        env:
-          CLAIM_RPC_PG_URL: postgres://postgres:postgres@localhost:5432/claim138_scale
-        continue-on-error: true
-        run: |
-          set +e
-          pnpm --filter @fbuploadpro/worker exec tsx tests/claim-rpc/scale.ts
-          rc=$?
-          if [ $rc -ne 0 ]; then
-            echo "::warning title=SQL Rigs scale rig failed::The claim-RPC scale rig failed (report-only since spec 176; see the step log for the cause — a scale-bound breach is the known hosted-runner variance flake)."
-          fi
-          exit 0
-
       - name: ADU RPC-grants rig — apply bootstrap + migrations
         env:
           ADU_RPC_GRANTS_PG_URL: postgres://postgres:postgres@localhost:5432/adurpc
@@ -478,4 +465,23 @@ jobs:
         env:
           ADU_RPC_GRANTS_PG_URL: postgres://postgres:postgres@localhost:5432/adurpc
         run: pnpm --filter @fbuploadpro/worker exec tsx tests/adu-rpc-grants/check.ts
+
+      # Runs LAST in this job (spec 290, owner-ordered 2026-12-06): the
+      # scale step's warm-up claim stalls for 18–25 min on CI, which twice
+      # killed the job before the gating ADU grants rig above could run.
+      # The step-level `timeout 600` bounds a hang at ~10 min; it stays
+      # report-only (continue-on-error) so a failure is a warning, never
+      # a job failure.
+      - name: Spec 138 claim-RPC scale rig — one claim < 5 s at certification shape (report-only)
+        env:
+          CLAIM_RPC_PG_URL: postgres://postgres:postgres@localhost:5432/claim138_scale
+        continue-on-error: true
+        run: |
+          set +e
+          timeout 600 pnpm --filter @fbuploadpro/worker exec tsx tests/claim-rpc/scale.ts
+          rc=$?
+          if [ $rc -ne 0 ]; then
+            echo "::warning title=SQL Rigs scale rig failed::The claim-RPC scale rig failed (report-only since spec 176; see the step log for the cause — a scale-bound breach is the known hosted-runner variance flake)."
+          fi
+          exit 0
 
