@@ -1,15 +1,18 @@
 /**
- * Spec 286 slice 1 — no-self-fetch: the converted Schedule prefetches
- * load from the server functions, never from the worker's own public
- * host. With global fetch stubbed to throw, the converted entries
- * must still hydrate; the list page (fully converted) must not call
- * fetch at all. If a page goes back to `serverApiFetch` for one of
- * these queries, its entry fails to hydrate here.
+ * Spec 286 slices 1–2 — no-self-fetch: the converted Schedule and
+ * Threads-accounts prefetches load from the server functions, never
+ * from the worker's own public host. With global fetch stubbed to
+ * throw, the converted entries must still hydrate; the list page
+ * (fully converted) must not call fetch at all. If a page goes back
+ * to `serverApiFetch` for one of these queries, its entry fails to
+ * hydrate here. The Threads accounts page's credentials entry still
+ * loops back (slice 2 Part 2) — it is the only fetch on that page.
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { signSessionToken, type SessionPayload } from '@fbuploadpro/contracts';
 import TenantInAppSchedulePage from '../../src/app/tenant/[subdomain]/inapp-schedule/page';
 import TenantInAppScheduleDetailPage from '../../src/app/tenant/[subdomain]/inapp-schedule/[pageId]/page';
+import TenantThreadsAccountsPage from '../../src/app/tenant/[subdomain]/threads/accounts/page';
 import { queryKeys } from '../../src/lib/data';
 import { createMockSupabasePages } from '../helpers/mock-supabase-pages';
 import * as authClients from '@/lib/auth/clients';
@@ -163,7 +166,7 @@ function findQuery(state: { queries: DehydratedQuery[] }, key: unknown) {
   return state.queries.find((q) => JSON.stringify(q.queryKey) === wanted);
 }
 
-describe('spec 286 slice 1 — converted prefetches never self-fetch', () => {
+describe('spec 286 — converted prefetches never self-fetch', () => {
   let fetchSpy: ReturnType<typeof vi.fn>;
 
   beforeEach(async () => {
@@ -283,5 +286,46 @@ describe('spec 286 slice 1 — converted prefetches never self-fetch', () => {
     expect(slotsEntry?.state.data).toEqual({ slots: [], total: 0 });
 
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('threads accounts page hydrates the list entry server-side', async () => {
+    const element = (await TenantThreadsAccountsPage({
+      params: Promise.resolve({ subdomain: 'acme' }),
+      searchParams: Promise.resolve({}),
+    })) as unknown as { props: { state: { queries: DehydratedQuery[] } } };
+    const state = element.props.state;
+    const tenant = queryKeys.tenant('acme');
+
+    // The list entry hydrates with the rows — no loopback happened for
+    // it. If it goes back to `serverApiFetch`, it fails to hydrate
+    // here (and TanStack drops the failed entry entirely).
+    const listEntry = findQuery(
+      state,
+      tenant.threadsAccounts.listPage({
+        page: 1,
+        limit: 30,
+        search: '',
+        status: 'all',
+      })
+    );
+    expect(listEntry?.state.status).toBe('success');
+    expect(listEntry?.state.data).toEqual({
+      accounts: [],
+      total: 0,
+      page: 1,
+      limit: 30,
+      totalPages: 0,
+      healthCounts: { connected: 0, expired: 0, error: 0 },
+    });
+
+    // The credentials entry still loops back (Part 2): it is dropped
+    // from the dehydrated state, and it is the only fetch on the
+    // page — the list entry made none.
+    const credentialsEntry = findQuery(
+      state,
+      tenant.settings.platformCredentials('threads')
+    );
+    expect(credentialsEntry).toBeUndefined();
+    expect(fetchSpy).toHaveBeenCalled();
   });
 });

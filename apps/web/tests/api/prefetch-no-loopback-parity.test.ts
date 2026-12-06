@@ -1,9 +1,10 @@
 /**
- * Spec 286 slice 1 — parity: each data function returns exactly what its
- * API route returned, on the same fixture/seed. The routes delegate to
- * the data functions, so a drift between them fails here. This is the
- * test that must fail if a page ever goes back to `serverApiFetch` for
- * these queries (see the no-self-fetch test alongside it).
+ * Spec 286 slices 1–2 — parity: each data function returns exactly
+ * what its API route returned, on the same fixture/seed. The routes
+ * delegate to the data functions, so a drift between them fails
+ * here. This is the test that must fail if a page ever goes back to
+ * `serverApiFetch` for these queries (see the no-self-fetch test
+ * alongside it).
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { NextRequest } from 'next/server';
@@ -17,6 +18,7 @@ import {
 import { handleListPages } from '../../src/app/api/tenant/[subdomain]/pages/route';
 import { handleGetPage } from '../../src/app/api/tenant/[subdomain]/pages/[pageId]/route';
 import { handleListAccounts } from '../../src/app/api/tenant/[subdomain]/accounts/route';
+import { handleListThreadsAccounts } from '../../src/app/api/tenant/[subdomain]/threads/accounts/route';
 import { handleListQueueItems } from '../../src/app/api/tenant/[subdomain]/publishing/queue/route';
 import { handleListQueueSlots } from '../../src/app/api/tenant/[subdomain]/pages/[pageId]/slots/route';
 import { GET as getByoc } from '../../src/app/api/tenant/[subdomain]/settings/byoc/route';
@@ -29,6 +31,7 @@ import { listQueueItems } from '../../src/lib/server/queue';
 import {
   listAllFacebookAccounts,
   listFacebookAccounts,
+  listThreadsAccounts,
 } from '../../src/lib/server/accounts';
 import { getByocSettings } from '../../src/lib/server/settings';
 import { createMockSupabasePages } from '../helpers/mock-supabase-pages';
@@ -316,7 +319,7 @@ function queueSlotsSupabase(opts: {
   return { from: (table: string) => builder(table) } as unknown as SupabaseClient;
 }
 
-describe('spec 286 slice 1 — route/data-function parity', () => {
+describe('spec 286 — route/data-function parity', () => {
   let cookie: string;
   let session: SessionPayload;
 
@@ -532,6 +535,331 @@ describe('spec 286 slice 1 — route/data-function parity', () => {
       status: 400,
       message: 'Unknown status filter: bogus',
     });
+  });
+
+  /**
+   * Supabase double for the Threads accounts read: workspaces
+   * (resolver lookup), social_accounts (head counts, ranged slices,
+   * expiry-sync update), destinations (per-account handles).
+   * Conditions are evaluated like PostgREST: every chained filter
+   * must hold, and an `.or(...)` group holds when any of its
+   * comma-separated conditions holds.
+   */
+  function threadsAccountsSupabase(opts: {
+    workspaceId: string;
+    threadsRows: Array<Record<string, unknown>>;
+    facebookRows?: Array<Record<string, unknown>>;
+    destinationRows?: Array<Record<string, unknown>>;
+  }) {
+    const evalCond = (row: Record<string, unknown>, cond: string): boolean => {
+      const m = cond.match(/^([^.]+)\.(eq|lt|gt|lte|gte|is)\.(.+)$/);
+      if (!m) return false;
+      const [, field, op, raw] = m as [string, string, string, string];
+      const value = row[field];
+      if (op === 'is') return raw === 'null' ? value == null : value === raw;
+      if (op === 'eq') return String(value) === raw;
+      if (value == null) return false;
+      const a = Date.parse(String(value));
+      const b = Date.parse(raw);
+      if (Number.isNaN(a) || Number.isNaN(b)) return false;
+      if (op === 'lt') return a < b;
+      if (op === 'gt') return a > b;
+      if (op === 'lte') return a <= b;
+      return a >= b;
+    };
+
+    const builder = (table: string) => {
+      const predicates: Array<(row: Record<string, unknown>) => boolean> = [];
+      let head = false;
+      let range: [number, number] | null = null;
+      let orderDesc = false;
+      const chain: Record<string, unknown> = {
+        select: (_columns: string, selOpts?: { head?: boolean; count?: string }) => {
+          head = selOpts?.head === true;
+          return chain;
+        },
+        eq: (column: string, value: unknown) => {
+          predicates.push((row) => row[column] === value);
+          return chain;
+        },
+        neq: (column: string, value: unknown) => {
+          predicates.push((row) => row[column] !== value);
+          return chain;
+        },
+        gt: (column: string, value: unknown) => {
+          predicates.push((row) => evalCond(row, `${column}.gt.${String(value)}`));
+          return chain;
+        },
+        lt: (column: string, value: unknown) => {
+          predicates.push((row) => evalCond(row, `${column}.lt.${String(value)}`));
+          return chain;
+        },
+        gte: (column: string, value: unknown) => {
+          predicates.push((row) => evalCond(row, `${column}.gte.${String(value)}`));
+          return chain;
+        },
+        lte: (column: string, value: unknown) => {
+          predicates.push((row) => evalCond(row, `${column}.lte.${String(value)}`));
+          return chain;
+        },
+        ilike: (column: string, pattern: string) => {
+          const needle = pattern.replace(/%/g, '').toLowerCase();
+          predicates.push((row) =>
+            String(row[column] ?? '').toLowerCase().includes(needle)
+          );
+          return chain;
+        },
+        in: (column: string, values: unknown[]) => {
+          predicates.push((row) => (values as unknown[]).includes(row[column]));
+          return chain;
+        },
+        or: (orStr: string) => {
+          const conds = orStr.split(',');
+          predicates.push((row) => conds.some((c) => evalCond(row, c)));
+          return chain;
+        },
+        order: (column: string, options?: { ascending?: boolean }) => {
+          orderDesc = column === 'created_at' && options?.ascending === false;
+          return chain;
+        },
+        range: (from: number, to: number) => {
+          range = [from, to];
+          return chain;
+        },
+        update: (_values: Record<string, unknown>) => chain,
+        maybeSingle: async () => {
+          if (table === 'workspaces') {
+            const rows = [
+              { id: opts.workspaceId, subdomain: 'acme', owner_id: userId },
+            ].filter((row) => predicates.every((p) => p(row)));
+            return { data: rows[0] ?? null, error: null };
+          }
+          return { data: null, error: null };
+        },
+      };
+      (chain as { then: unknown }).then = (
+        onFulfilled: (value: unknown) => unknown,
+        onRejected?: (reason: unknown) => unknown
+      ) => {
+        let rows: Array<Record<string, unknown>> = [];
+        if (table === 'social_accounts') {
+          rows = [...opts.threadsRows, ...(opts.facebookRows ?? [])].filter((row) =>
+            predicates.every((p) => p(row))
+          );
+        } else if (table === 'destinations') {
+          rows = [...(opts.destinationRows ?? [])].filter((row) =>
+            predicates.every((p) => p(row))
+          );
+        }
+        if (orderDesc) {
+          rows = [...rows].sort(
+            (a, b) =>
+              Date.parse(String(b.created_at)) - Date.parse(String(a.created_at))
+          );
+        }
+        let result: unknown;
+        if (head) {
+          result = { data: [], count: rows.length, error: null };
+        } else if (range) {
+          result = { data: rows.slice(range[0], range[1] + 1), error: null };
+        } else {
+          result = { data: rows, error: null };
+        }
+        return Promise.resolve(result).then(onFulfilled, onRejected);
+      };
+      return chain;
+    };
+    return { from: (table: string) => builder(table) } as unknown as SupabaseClient;
+  }
+
+  const threadsWorkspaceId = '22222222-2222-4222-a222-222222222222';
+  const cedarId = '44444444-4444-4444-a444-444444444444';
+  const paulId = '55555555-5555-4555-a555-555555555555';
+  const willowId = '66666666-6666-4666-a666-666666666666';
+
+  function threadsSeed() {
+    const base = (overrides: Record<string, unknown>) => ({
+      workspace_id: threadsWorkspaceId,
+      platform: 'threads',
+      ...overrides,
+    });
+    return threadsAccountsSupabase({
+      workspaceId: threadsWorkspaceId,
+      threadsRows: [
+        base({
+          id: cedarId,
+          external_account_id: 'threads_cedar',
+          display_name: 'Connected Cedar',
+          avatar_url: null,
+          status: 'active',
+          token_expires_at: null,
+          created_at: '2026-12-01T00:00:00.000Z',
+          updated_at: '2026-12-01T00:00:00.000Z',
+        }),
+        base({
+          id: paulId,
+          external_account_id: 'threads_paul',
+          display_name: 'Past Token Paul',
+          avatar_url: null,
+          status: 'active',
+          token_expires_at: '2026-11-01T00:00:00.000Z',
+          created_at: '2026-12-02T00:00:00.000Z',
+          updated_at: '2026-12-02T00:00:00.000Z',
+        }),
+        base({
+          id: willowId,
+          external_account_id: 'threads_willow',
+          display_name: 'Expired Willow',
+          avatar_url: null,
+          status: 'expired',
+          token_expires_at: null,
+          created_at: '2026-12-03T00:00:00.000Z',
+          updated_at: '2026-12-03T00:00:00.000Z',
+        }),
+        base({
+          id: '77777777-7777-4777-a777-777777777777',
+          external_account_id: 'threads_dan',
+          display_name: 'Disconnected Dan',
+          avatar_url: null,
+          status: 'disconnected',
+          token_expires_at: null,
+          created_at: '2026-12-04T00:00:00.000Z',
+          updated_at: '2026-12-04T00:00:00.000Z',
+        }),
+      ],
+      facebookRows: [
+        {
+          workspace_id: threadsWorkspaceId,
+          platform: 'facebook',
+          id: '88888888-8888-4888-a888-888888888888',
+          external_account_id: 'fb_felix',
+          display_name: 'Facebook Felix',
+          avatar_url: null,
+          status: 'active',
+          token_expires_at: null,
+          created_at: '2026-12-05T00:00:00.000Z',
+          updated_at: '2026-12-05T00:00:00.000Z',
+        },
+      ],
+      destinationRows: [
+        {
+          account_id: cedarId,
+          handle: 'cedar',
+          status: 'active',
+          workspace_id: threadsWorkspaceId,
+          platform: 'threads',
+        },
+      ],
+    });
+  }
+
+  it('threads accounts list: route and data function return identical JSON', async () => {
+    const mock = threadsSeed();
+    const req = new NextRequest(
+      'http://localhost:3000/api/tenant/acme/threads/accounts',
+      { headers: { cookie } }
+    );
+    const routeRes = await handleListThreadsAccounts(req, 'acme', mock as never);
+    expect(routeRes.status).toBe(200);
+    const routeJson = await routeRes.json();
+
+    const data = await listThreadsAccounts({
+      session,
+      subdomain: 'acme',
+      dbClient: mock as unknown as SupabaseClient,
+    });
+    expect(data).toEqual(routeJson);
+    // Expired first (newest expired first), then the rest newest first;
+    // the disconnected row stays hidden (spec 249) and the Facebook
+    // account never leaks into the Threads list.
+    expect(routeJson.total).toBe(3);
+    expect(routeJson.healthCounts).toEqual({ connected: 1, expired: 2, error: 0 });
+    expect(routeJson.accounts.map((a: Record<string, unknown>) => a.displayName)).toEqual([
+      'Expired Willow',
+      'Past Token Paul',
+      'Connected Cedar',
+    ]);
+    expect(routeJson.accounts[0].status).toBe('expired');
+    expect(routeJson.accounts[1].status).toBe('expired');
+    expect(
+      routeJson.accounts.some(
+        (a: Record<string, unknown>) => a.displayName === 'Facebook Felix'
+      )
+    ).toBe(false);
+    expect(
+      routeJson.accounts.some(
+        (a: Record<string, unknown>) => a.displayName === 'Disconnected Dan'
+      )
+    ).toBe(false);
+    // The handle, profile link, and destination count ride on the row.
+    const cedar = routeJson.accounts.find(
+      (a: Record<string, unknown>) => a.displayName === 'Connected Cedar'
+    );
+    expect(cedar.handle).toBe('cedar');
+    expect(cedar.accountLink).toBe('https://threads.com/@cedar');
+    expect(cedar.connectedDestinationsCount).toBe(1);
+    expect(routeJson.accounts[0].handle).toBeNull();
+  });
+
+  it('threads accounts: status=expired returns only the expired bucket', async () => {
+    const mock = threadsSeed();
+    const req = new NextRequest(
+      'http://localhost:3000/api/tenant/acme/threads/accounts?status=expired',
+      { headers: { cookie } }
+    );
+    const routeRes = await handleListThreadsAccounts(req, 'acme', mock as never);
+    expect(routeRes.status).toBe(200);
+    const routeJson = await routeRes.json();
+
+    const data = await listThreadsAccounts({
+      session,
+      subdomain: 'acme',
+      status: 'expired',
+      dbClient: mock as unknown as SupabaseClient,
+    });
+    expect(data).toEqual(routeJson);
+    expect(routeJson.total).toBe(2);
+    expect(routeJson.healthCounts).toEqual({ connected: 0, expired: 2, error: 0 });
+    expect(routeJson.accounts.map((a: Record<string, unknown>) => a.displayName)).toEqual([
+      'Expired Willow',
+      'Past Token Paul',
+    ]);
+  });
+
+  it('threads accounts: search filters by display name', async () => {
+    const mock = threadsSeed();
+    const req = new NextRequest(
+      'http://localhost:3000/api/tenant/acme/threads/accounts?search=willow',
+      { headers: { cookie } }
+    );
+    const routeRes = await handleListThreadsAccounts(req, 'acme', mock as never);
+    expect(routeRes.status).toBe(200);
+    const routeJson = await routeRes.json();
+
+    const data = await listThreadsAccounts({
+      session,
+      subdomain: 'acme',
+      search: 'willow',
+      dbClient: mock as unknown as SupabaseClient,
+    });
+    expect(data).toEqual(routeJson);
+    expect(routeJson.total).toBe(1);
+    expect(routeJson.accounts[0].displayName).toBe('Expired Willow');
+  });
+
+  it('threads accounts list answers 401 without a session', async () => {
+    const mock = threadsSeed();
+    const req = new NextRequest('http://localhost:3000/api/tenant/acme/threads/accounts');
+    const routeRes = await handleListThreadsAccounts(req, 'acme', mock as never);
+    expect(routeRes.status).toBe(401);
+
+    await expect(
+      listThreadsAccounts({
+        session: null,
+        subdomain: 'acme',
+        dbClient: mock as unknown as SupabaseClient,
+      })
+    ).rejects.toMatchObject({ status: 401 });
   });
 
   function byocSupabase(credentialsRow: Record<string, unknown> | null) {

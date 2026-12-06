@@ -22,7 +22,7 @@
  */
 import * as React from 'react';
 
-import { buildTenantApiPath, buildUrl } from '@/lib/api/client';
+import { buildTenantApiPath } from '@/lib/api/client';
 import { ListThreadsAccountsResponseSchema } from '@fbuploadpro/contracts';
 import { PlatformCredentialsResponseSchema } from '@/lib/api/schemas/settings';
 import { DataHydration, queryKeys } from '@/lib/data';
