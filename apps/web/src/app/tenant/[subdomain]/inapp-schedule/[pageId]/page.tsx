@@ -11,11 +11,11 @@
  *
  * Server-first pattern (spec 137 §3.2.4): page detail, the pages list
  * (the detail fallback), queue items, and posting slots are fetched in
- * parallel here through the cookie-forwarding server variant of the
- * typed API client and dehydrated into the React Query cache the shell
- * and the slotted 132/134 panels read from — the frame's repeated slots
- * reads collapse to one cache entry (spec §8.1). Zero fetch-on-mount
- * for initial data; the route holds zero `fetch(` of its own.
+ * parallel here through the `lib/server` data functions and dehydrated
+ * into the React Query cache the shell and the slotted 132/134 panels
+ * read from — the frame's repeated slots reads collapse to one cache
+ * entry (spec §8.1). Zero fetch-on-mount for initial data; the route
+ * holds zero `fetch(` of its own.
  *
  * Failure handling: `prefetchServerQueries` never throws — a failed
  * prefetch simply leaves the key out of the dehydrated state and the
@@ -26,7 +26,6 @@
 
 import * as React from 'react';
 
-import { buildTenantApiPath } from '@/lib/api/client';
 import {
   ListFacebookPagesResponseSchema,
   PageDetailResponseSchema,
@@ -40,9 +39,13 @@ import {
   createServerQueryClient,
   fetchServerFirst,
   prefetchServerQueries,
-  serverApiFetch,
 } from '@/lib/data/server';
-import { getFacebookPageDetail, listFacebookPages } from '@/lib/server/pages';
+import {
+  getFacebookPageDetail,
+  listFacebookPages,
+  listQueueSlots,
+} from '@/lib/server/pages';
+import { listQueueItems } from '@/lib/server/queue';
 import { verifySessionCookie } from '@/lib/server/tenant-session';
 
 import PageDetailLoading from './loading';
@@ -88,15 +91,16 @@ export default async function TenantInAppScheduleDetailPage({
     {
       queryKey: tenant.queue.items(pageId),
       queryFn: () =>
-        serverApiFetch(
-          `${buildTenantApiPath(subdomain, '/publishing/queue')}?pageId=${encodeURIComponent(pageId)}`,
-          { schema: ListQueueItemsResponseSchema }
-        ),
+        fetchServerFirst({
+          serverFn: () => listQueueItems({ session, subdomain, pageId }),
+          schema: ListQueueItemsResponseSchema,
+        }),
     },
     {
       queryKey: tenant.pages.slots(pageId),
       queryFn: () =>
-        serverApiFetch(buildTenantApiPath(subdomain, `/pages/${pageId}/slots`), {
+        fetchServerFirst({
+          serverFn: () => listQueueSlots({ session, subdomain, pageId }),
           schema: ListQueueSlotsResponseSchema,
         }),
     },
