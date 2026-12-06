@@ -943,7 +943,8 @@ function AduHubPageInner({ subdomain }: { subdomain: string }) {
         </div>
         <Select value={statusFilter} onValueChange={(v) => updateHubState({ status: v, page: 1 })}>
           <SelectTrigger aria-label="Filter by status" className="rounded-full border-line-strong bg-panel shadow-card data-[size=default]:h-control-lg"><SelectValue /></SelectTrigger>
-          <SelectContent>
+          {/* Spec 291: cap the status menu at ~7 rows (max-h-72); the rest scrolls inside the menu. */}
+          <SelectContent className="max-h-72">
             <SelectItem value="All Statuses">All Statuses</SelectItem>
             <SelectGroup>
               <SelectLabel>Posting</SelectLabel>
