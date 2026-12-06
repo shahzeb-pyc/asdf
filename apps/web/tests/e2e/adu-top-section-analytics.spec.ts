@@ -1,0 +1,418 @@
+/**
+ * ADU hub top section remake, Analytics style (spec 283).
+ *
+ * The top of the hub — header, Overview hero, filters, status tabs,
+ * pagination — is rebuilt on the Analytics idiom: big bold title with
+ * no subtitle, a ring plan pill beside Add Page, an open
+ * border-divided four-stat Overview row, pill filters with a grouped
+ * status menu, status tabs on their own row below the filters, and a
+ * centered pagination row at the bottom.
+ *
+ * Hermetic, per the spec 137-A3 pattern: the shared fixture boundary
+ * serves the layout, and the ADU hub list route registered below —
+ * after the shared fixtures, so it takes precedence — serves three
+ * configs plus the five-field stats. The entitlement route serves a
+ * paid cap (2,932 / 5,000) so the ring pill renders. No live
+ * network, no real backend. The production build itself (routing,
+ * middleware session verification, tenant layout, components) runs
+ * for real.
+ *
+ * Every claim is measured with computed layout, not asserted from
+ * markup: font sizes against the tokens, the hero row's four cells
+ * sharing one top at both viewports, control heights, the tabs row
+ * below the filters and right-aligned, the pagination row's centre
+ * against the viewport centre.
+ */
+import { test, expect } from '@playwright/test';
+import { createFixtureState, installApiFixtures } from './fixtures/api';
+import { SESSION_COOKIE, TENANT } from './fixtures/tenant';
+
+const CONFIGS = [
+  {
+    id: 'cfg-1',
+    destinationId: 'dest-1',
+    destinationName: 'Ellie Blossom',
+    destinationExternalId: '432724216597352',
+    destinationAvatarUrl: null,
+    sourcePlatform: 'tiktok',
+    sourceUsername: 'sdf',
+    sourceIdentity: '@sdf',
+    sourceLink: 'https://www.tiktok.com/@sdf',
+    destinationStatus: 'active',
+    accountName: 'Shahzeb Malik',
+    status: 'active',
+    displayStatus: 'Active posting',
+    timezone: 'Asia/Karachi',
+    followersCount: 150,
+    followersGained: 150,
+    followersUpdatedAt: null,
+    createdAt: '2026-11-02T10:00:00.000Z',
+    postedCount: 12,
+    pendingCount: 5,
+    failedCount: 2,
+    postedToday: 0,
+    pendingToday: 1,
+    failedToday: 0,
+    postsPerDay: 1,
+  },
+  {
+    id: 'cfg-2',
+    destinationId: 'dest-2',
+    destinationName: 'Basit khan',
+    destinationExternalId: '100000000000002',
+    destinationAvatarUrl: null,
+    sourcePlatform: 'tiktok',
+    sourceUsername: 'dreamingartsus',
+    sourceIdentity: '@dreamingartsus.com',
+    sourceLink: 'https://www.tiktok.com/@dreamingartsus',
+    destinationStatus: 'active',
+    accountName: 'Luna Olive',
+    status: 'active',
+    displayStatus: 'Active posting',
+    timezone: 'Asia/Karachi',
+    followersCount: 2,
+    followersGained: 2,
+    followersUpdatedAt: null,
+    createdAt: '2026-11-08T10:00:00.000Z',
+    postedCount: 1,
+    pendingCount: 998,
+    failedCount: 2,
+    postedToday: 0,
+    pendingToday: 4,
+    failedToday: 0,
+    postsPerDay: 1,
+  },
+  {
+    id: 'cfg-3',
+    destinationId: 'dest-3',
+    destinationName: 'Amira Shah',
+    destinationExternalId: '100000000000003',
+    destinationAvatarUrl: null,
+    sourcePlatform: 'tiktok',
+    sourceUsername: 'amira',
+    sourceIdentity: '@amira',
+    sourceLink: 'https://www.tiktok.com/@amira',
+    destinationStatus: 'paused',
+    accountName: 'Shahzeb Malik',
+    status: 'paused',
+    displayStatus: 'Paused',
+    timezone: 'Asia/Karachi',
+    followersCount: 80,
+    followersGained: 80,
+    followersUpdatedAt: null,
+    createdAt: '2026-11-05T10:00:00.000Z',
+    postedCount: 128,
+    pendingCount: 42,
+    failedCount: 9,
+    postedToday: 3,
+    pendingToday: 0,
+    failedToday: 1,
+    postsPerDay: 1,
+  },
+];
+
+const PAID_ENTITLEMENT = {
+  plan: 'paid',
+  active: true,
+  counts: { facebook: 5000, instagram: 0, threads: 0, x: 0, tiktok: 0, youtube: 0 },
+  usage: { facebook: 2932, instagram: 0, threads: 0, x: 0, tiktok: 0, youtube: 0 },
+  periodEndsAt: '2027-01-01T00:00:00.000Z',
+  periodStartsAt: '2026-12-01T00:00:00.000Z',
+  canPost: true,
+  readOnly: false,
+  reason: null,
+  hasPriorPeriod: true,
+};
+
+/** Serves the ADU hub list + stats endpoints and the paid entitlement for this spec. */
+async function installAduHubFixtures(page: import('@playwright/test').Page) {
+  await page.route(
+    (url) => url.pathname === `/api/tenant/${TENANT.subdomain}/auto-download-upload`,
+    (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          configs: CONFIGS,
+          stats: { totalPages: 3, activePages: 2, followersGained: 232, totalFollowers: 232, errorPages: 1 },
+          totalPages: 2,
+          page: 1,
+        }),
+      }),
+  );
+  await page.route(
+    (url) => url.pathname === `/api/tenant/${TENANT.subdomain}/billing/entitlement`,
+    (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(PAID_ENTITLEMENT),
+      }),
+  );
+}
+
+const within1px = (a: number, b: number) => Math.abs(a - b) < 1;
+
+async function token(page: import('@playwright/test').Page, name: string) {
+  return page.evaluate(
+    (varName) =>
+      getComputedStyle(document.documentElement).getPropertyValue(varName).trim(),
+    name,
+  );
+}
+
+/** Resolve a colour token to its computed rgb() value, via a probe
+ *  element — the raw variable text may be hex while computed
+ *  colours are always rgb(). */
+async function resolvedColor(page: import('@playwright/test').Page, name: string) {
+  return page.evaluate((varName) => {
+    const probe = document.createElement('div');
+    probe.style.color = `var(${varName})`;
+    document.body.appendChild(probe);
+    const color = getComputedStyle(probe).color;
+    probe.remove();
+    return color;
+  }, name);
+}
+
+async function box(page: import('@playwright/test').Page, testId: string) {
+  return page.getByTestId(testId).evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    return { x: rect.x, y: rect.y + window.scrollY, width: rect.width, height: rect.height };
+  });
+}
+
+for (const viewport of [
+  { name: 'desktop', width: 1280, height: 900 },
+  { name: 'phone', width: 390, height: 844 },
+]) {
+  test.describe(`ADU top section Analytics — ${viewport.name} (${viewport.width}px)`, () => {
+    test.beforeEach(async ({ page, context }) => {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await context.addCookies([SESSION_COOKIE]);
+      const state = createFixtureState();
+      await installApiFixtures(page, state);
+      await installAduHubFixtures(page);
+    });
+
+    test('header, hero, filters, tabs and centered pagination', async ({ page }) => {
+      await page.goto(`/tenant/${TENANT.subdomain}/auto-download-upload`);
+      await expect(page.getByTestId('adu-page-card-cfg-1')).toBeVisible();
+      // Settle webfonts before measuring — a font swap mid-test
+      // would move text by a fraction of a pixel.
+      await page.evaluate(() => document.fonts.ready);
+
+      // Header: big bold title at the xxxl token, no subtitle, and
+      // the ring pill beside Add Page with the used/total text.
+      const heading = page.getByRole('heading', { name: 'Auto Download/Upload' });
+      await expect(heading).toBeVisible();
+      const headingStyle = await heading.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return { fontSize: style.fontSize, fontWeight: style.fontWeight };
+      });
+      expect(headingStyle.fontSize).toBe(await token(page, '--font-size-xxxl'));
+      expect(headingStyle.fontWeight).toBe('700');
+      await expect(
+        page.getByText('Connected Facebook pages for automated reel download and posting.'),
+      ).toHaveCount(0);
+      const pill = page.getByTestId('feature-cap-pill');
+      await expect(pill).toBeVisible();
+      await expect(pill).toContainText('2,932 / 5,000 pages');
+      expect(
+        await page
+          .getByTestId('feature-cap-pill-ring-arc')
+          .evaluate((el) => el.getAttribute('stroke-dasharray')),
+      ).toBe('25.8 44');
+      // The pill sits in the same actions row as Add Page: its
+      // vertical centre falls inside the button's span.
+      const addPageBox = await page
+        .getByRole('button', { name: 'Add Page' })
+        .evaluate((el) => {
+          const rect = el.getBoundingClientRect();
+          return { top: rect.top, bottom: rect.bottom };
+        });
+      const pillCenterY = await pill.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        return rect.top + rect.height / 2;
+      });
+      expect(pillCenterY).toBeGreaterThanOrEqual(addPageBox.top);
+      expect(pillCenterY).toBeLessThanOrEqual(addPageBox.bottom);
+
+      // Overview hero: four stats in order, one row at every width,
+      // open border-divided row (no Card box), gained in emerald
+      // with a leading +.
+      const overview = page.getByTestId('adu-hub-overview');
+      await expect(overview).toBeVisible();
+      const overviewText = (await overview.textContent()) ?? '';
+      expect(overviewText.indexOf('Total Pages')).toBeLessThan(overviewText.indexOf('Active Pages'));
+      expect(overviewText.indexOf('Active Pages')).toBeLessThan(overviewText.indexOf('Followers Gained'));
+      expect(overviewText.indexOf('Followers Gained')).toBeLessThan(overviewText.indexOf('Total Followers'));
+      const statIds = [
+        'adu-overview-stat-total-pages',
+        'adu-overview-stat-active-pages',
+        'adu-overview-stat-followers-gained',
+        'adu-overview-stat-total-followers',
+      ];
+      const statBoxes = [];
+      for (const id of statIds) {
+        statBoxes.push(await box(page, id));
+      }
+      // One row: all four cells share a top, lefts increase.
+      for (let i = 1; i < statBoxes.length; i++) {
+        expect(within1px(statBoxes[i].y, statBoxes[0].y)).toBe(true);
+        expect(statBoxes[i].x).toBeGreaterThan(statBoxes[i - 1].x);
+      }
+      await expect(page.getByTestId('adu-overview-stat-total-pages')).toContainText('3');
+      await expect(page.getByTestId('adu-overview-stat-active-pages')).toContainText('2');
+      await expect(page.getByTestId('adu-overview-stat-followers-gained')).toContainText('+232');
+      await expect(page.getByTestId('adu-overview-stat-total-followers')).toContainText('232');
+      const gainedStyle = await page
+        .getByTestId('adu-overview-stat-followers-gained')
+        .locator('p')
+        .evaluate((el) => getComputedStyle(el).color);
+      expect(gainedStyle).toBe(await resolvedColor(page, '--color-brand-emerald'));
+      // Open row, not a Card: 1px top/bottom borders, no shadow,
+      // transparent background.
+      const heroRow = await overview
+        .locator('div.grid')
+        .evaluate((el) => {
+          const style = getComputedStyle(el);
+          return {
+            borderTopWidth: style.borderTopWidth,
+            borderBottomWidth: style.borderBottomWidth,
+            boxShadow: style.boxShadow,
+            backgroundColor: style.backgroundColor,
+          };
+        });
+      expect(heroRow.borderTopWidth).toBe('1px');
+      expect(heroRow.borderBottomWidth).toBe('1px');
+      expect(heroRow.boxShadow).toBe('none');
+      expect(heroRow.backgroundColor).toBe('rgba(0, 0, 0, 0)');
+
+      // Filters: pill controls at the large control height, search
+      // with a clear button once text is typed.
+      const search = page.getByLabel('Search pages or sources');
+      const controlHeight = await token(page, '--component-control-height-lg');
+      const searchBox = await search.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        const style = getComputedStyle(el);
+        return { height: rect.height, radius: style.borderTopLeftRadius };
+      });
+      expect(within1px(searchBox.height, parseFloat(controlHeight))).toBe(true);
+      expect(searchBox.radius).toBe('9999px');
+      for (const label of ['Filter by status', 'Sort pages']) {
+        const triggerBox = await page.getByLabel(label).evaluate((el) => {
+          const rect = el.getBoundingClientRect();
+          const style = getComputedStyle(el);
+          return { height: rect.height, radius: style.borderTopLeftRadius };
+        });
+        expect(within1px(triggerBox.height, parseFloat(controlHeight))).toBe(true);
+        expect(triggerBox.radius).toBe('9999px');
+      }
+      await expect(page.getByTestId('adu-search-clear-btn')).toHaveCount(0);
+      await search.fill('ellie');
+      await expect(page.getByTestId('adu-search-clear-btn')).toBeVisible();
+      await page.getByTestId('adu-search-clear-btn').click();
+      await expect(search).toHaveValue('');
+      await expect(page.getByTestId('adu-search-clear-btn')).toHaveCount(0);
+
+      // Status menu: grouped under Posting and Errors, tick on the
+      // selected item; picking Error lights the Error tab (shared
+      // state), and the tab and the dropdown stay in sync.
+      await page.getByLabel('Filter by status').click();
+      await expect(page.getByText('Posting', { exact: true })).toBeVisible();
+      await expect(page.getByText('Errors', { exact: true })).toBeVisible();
+      await page.getByRole('option', { name: 'Error', exact: true }).click();
+      await expect(page).toHaveURL(/status=Error/);
+      await expect(page.getByTestId('adu-status-tab-error')).toHaveAttribute('aria-selected', 'true');
+      await expect(page.getByLabel('Filter by status')).toContainText('Error');
+      // A specific error status in the dropdown still lights the
+      // Error tab.
+      await page.getByLabel('Filter by status').click();
+      await page.getByRole('option', { name: 'Invalid Token', exact: true }).click();
+      await expect(page).toHaveURL(/status=Invalid\+Token/);
+      await expect(page.getByTestId('adu-status-tab-error')).toHaveAttribute('aria-selected', 'true');
+      // Back to All via the tab: the dropdown follows. All is the
+      // default status, so the URL carries no status param at all.
+      await page.getByTestId('adu-status-tab-all').click();
+      await expect(page).toHaveURL(/\/tenant\/e2e\/auto-download-upload$/);
+      await expect(page.getByLabel('Filter by status')).toContainText('All Statuses');
+
+      // Sort menu offers Most Followers Gained.
+      await page.getByLabel('Sort pages').click();
+      await expect(page.getByRole('option', { name: 'Most Followers Gained' })).toBeVisible();
+      await page.getByRole('option', { name: 'Most Followers Gained' }).click();
+      await expect(page).toHaveURL(/sort=Most\+Followers\+Gained/);
+
+      // Tabs: their own row below the filters, right-aligned, Error
+      // carrying the red count.
+      const tabs = page.getByTestId('adu-status-tabs');
+      await expect(tabs).toBeVisible();
+      const filtersRow = await search.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        return { bottom: rect.bottom + window.scrollY };
+      });
+      const tabsRow = await tabs.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        return { top: rect.top + window.scrollY, right: rect.right };
+      });
+      expect(tabsRow.top).toBeGreaterThan(filtersRow.bottom);
+      // Right-aligned: the tabs row ends at the hub container's
+      // content-box right edge (border box minus its padding).
+      const containerBox = await page
+        .getByTestId('adu-hub-overview')
+        .evaluate((el) => {
+          // The overview and the tabs share the hub's max-width
+          // container; the tabs row ends at its right edge.
+          let parent: HTMLElement | null = el.parentElement;
+          while (parent && !parent.className.includes('max-w-300')) parent = parent.parentElement;
+          const rect = parent!.getBoundingClientRect();
+          const style = getComputedStyle(parent!);
+          return {
+            left: rect.left,
+            right: rect.right,
+            paddingLeft: parseFloat(style.paddingLeft),
+            paddingRight: parseFloat(style.paddingRight),
+          };
+        });
+      expect(within1px(tabsRow.right, containerBox.right - containerBox.paddingRight)).toBe(true);
+      await expect(page.getByTestId('adu-status-tab-error')).toContainText('(1)');
+      const errorCountStyle = await page
+        .getByTestId('adu-status-tab-error')
+        .locator('.text-signal-critical')
+        .evaluate((el) => getComputedStyle(el).color);
+      expect(errorCountStyle).toBe(await resolvedColor(page, '--color-signal-critical'));
+
+      // Pagination: centered at the bottom, below the cards. Centred
+      // within the hub container's content box — not against the
+      // viewport centre, which a desktop layout scrollbar shifts.
+      // The CONTENT span is measured (first to last child), not the
+      // row's own box: the row is full-width either way, so its box
+      // centre cannot catch a missing justify-center.
+      const pagination = page.getByTestId('adu-hub-pagination');
+      await expect(pagination).toBeVisible();
+      await expect(pagination).toContainText('Page 1 of 2');
+      const paginationBox = await pagination.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        const first = el.firstElementChild!.getBoundingClientRect();
+        const last = el.lastElementChild!.getBoundingClientRect();
+        return {
+          top: rect.top + window.scrollY,
+          centerX: (first.left + last.right) / 2,
+        };
+      });
+      const lastCardBox = await box(page, 'adu-page-card-cfg-3');
+      expect(paginationBox.top).toBeGreaterThan(lastCardBox.y + lastCardBox.height);
+      const containerCenterX =
+        (containerBox.left + containerBox.paddingLeft + containerBox.right - containerBox.paddingRight) / 2;
+      expect(within1px(paginationBox.centerX, containerCenterX)).toBe(true);
+
+      if (viewport.name === 'phone') {
+        const overflow = await page.evaluate(
+          () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        );
+        expect(overflow).toBe(0);
+      }
+    });
+  });
+}

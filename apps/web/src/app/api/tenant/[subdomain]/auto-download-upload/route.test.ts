@@ -160,7 +160,7 @@ function makeRouteFake(options: RouteFakeOptions = {}) {
   const rpcCalls: string[] = [];
   const rpcArgs: Array<{ name: string; args: unknown }> = [];
   const listRows = options.listRows ?? [configRow('c1', 100), configRow('c2', 300)];
-  const statsRows = options.statsRows ?? [{ total_count: 2, total_followers_sum: 400, net_gained_sum: 380 }];
+  const statsRows = options.statsRows ?? [{ total_count: 2, total_followers_sum: 400, net_gained_sum: 380, active_pages: 1, error_pages: 1 }];
   const counts = { pipeline: 2, published: 1, failed: 0 };
   let gate: Promise<void> | null = null;
   let poll: ReturnType<typeof setInterval> | null = null;
@@ -244,7 +244,7 @@ describe('ADU hub list GET (adu-opt-a F2/F6/F7)', () => {
     expect(body.total).toBe(2);
     expect(body.page).toBe(1);
     expect(body.totalPages).toBe(1);
-    expect(body.stats).toEqual({ totalPages: 2, followersGained: 380, totalFollowers: 400 });
+    expect(body.stats).toEqual({ totalPages: 2, activePages: 1, followersGained: 380, totalFollowers: 400, errorPages: 1 });
     expect(body.configs).toHaveLength(2);
     expect(body.configs[0].accountName).toBe('Test Account');
     expect(body.configs[0].pendingCount).toBe(2);
@@ -288,6 +288,29 @@ describe('ADU hub list GET (adu-opt-a F2/F6/F7)', () => {
     });
   });
 
+  it("passes status=Error straight through as the error-group sentinel (spec 283)", async () => {
+    const db = makeRouteFake();
+    mocks.aduContext.mockResolvedValue({
+      context: { workspaceId: 'ws-1', supabase: db },
+    });
+    const res = await GET(
+      getRequest('http://localhost/api/tenant/ws1/auto-download-upload?status=Error'),
+      getParams(),
+    );
+    expect(res.status).toBe(200);
+    // 'Error' is not a single config status — it is the tab's group
+    // value, and the RPCs expand it to the 11 error statuses plus
+    // sync errors. It must reach them verbatim, never through
+    // statusFilterToValue (which maps single labels only and would
+    // drop it to no filter at all).
+    expect(db.rpcArgs.find((c) => c.name === 'adu_hub_list')?.args).toMatchObject({
+      p_status: 'Error',
+    });
+    expect(db.rpcArgs.find((c) => c.name === 'adu_hub_stats')?.args).toMatchObject({
+      p_status: 'Error',
+    });
+  });
+
   it('a malformed list row fails loud (F21 boundary validation)', async () => {
     const { total_count: _dropped, ...badRow } = configRow('c1', 100);
     const db = makeRouteFake({ listRows: [badRow, configRow('c2', 300)] });
@@ -316,7 +339,7 @@ describe('ADU hub list GET (adu-opt-a F2/F6/F7)', () => {
     const body = await res.json();
     expect(res.status).toBe(200);
     expect(body.configs).toHaveLength(2);
-    expect(body.stats).toEqual({ totalPages: 2, followersGained: 0, totalFollowers: 0 });
+    expect(body.stats).toEqual({ totalPages: 2, followersGained: 0, totalFollowers: 0, activePages: 0, errorPages: 0 });
   });
 
   it('stats=only: stats alone, no list RPC, no configs key', async () => {
@@ -331,7 +354,7 @@ describe('ADU hub list GET (adu-opt-a F2/F6/F7)', () => {
     const body = await res.json();
     expect(res.status).toBe(200);
     expect(body).toEqual({
-      stats: { totalPages: 2, followersGained: 380, totalFollowers: 400 },
+      stats: { totalPages: 2, activePages: 1, followersGained: 380, totalFollowers: 400, errorPages: 1 },
     });
     expect(db.rpcCalls).toEqual(['adu_hub_stats']);
   });
@@ -365,7 +388,7 @@ describe('ADU hub list GET (adu-opt-a F2/F6/F7)', () => {
     const body = await res.json();
     expect(res.status).toBe(200);
     expect(body.configs).toHaveLength(2);
-    expect(body.stats).toEqual({ totalPages: 2, followersGained: 380, totalFollowers: 400 });
+    expect(body.stats).toEqual({ totalPages: 2, activePages: 1, followersGained: 380, totalFollowers: 400, errorPages: 1 });
     expect(db.rpcCalls).toEqual(['adu_hub_list', 'adu_hub_stats', 'adu_config_counts']);
   });
 
@@ -388,7 +411,7 @@ describe('ADU hub list GET (adu-opt-a F2/F6/F7)', () => {
         ),
       ]);
       expect(body.configs).toHaveLength(2);
-      expect(body.stats).toEqual({ totalPages: 2, followersGained: 380, totalFollowers: 400 });
+      expect(body.stats).toEqual({ totalPages: 2, activePages: 1, followersGained: 380, totalFollowers: 400, errorPages: 1 });
     } finally {
       db._stopGate();
     }
@@ -439,7 +462,7 @@ describe('ADU hub list GET (adu-opt-a F2/F6/F7)', () => {
     const body = await res.json();
     expect(res.status).toBe(200);
     expect(body.configs).toHaveLength(2);
-    expect(body.stats).toEqual({ totalPages: 2, followersGained: 0, totalFollowers: 0 });
+    expect(body.stats).toEqual({ totalPages: 2, followersGained: 0, totalFollowers: 0, activePages: 0, errorPages: 0 });
   });
 
   it('stats=only fails loud on a stats error', async () => {
@@ -467,7 +490,7 @@ describe('ADU hub list GET (adu-opt-a F2/F6/F7)', () => {
     const body = await res.json();
     expect(res.status).toBe(200);
     expect(body).toEqual({
-      stats: { totalPages: 0, followersGained: 0, totalFollowers: 0 },
+      stats: { totalPages: 0, followersGained: 0, totalFollowers: 0, activePages: 0, errorPages: 0 },
       migrationMissing: true,
     });
   });

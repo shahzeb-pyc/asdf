@@ -81,7 +81,7 @@ function stubFetch(configs: unknown[]) {
       status: 200,
       json: async () => ({
         configs,
-        stats: { totalPages: configs.length, followersGained: 4000, totalFollowers: 5000 },
+        stats: { totalPages: configs.length, activePages: configs.length, followersGained: 4000, totalFollowers: 5000, errorPages: 0 },
         totalPages: 1,
         migrationMissing: false,
       }),

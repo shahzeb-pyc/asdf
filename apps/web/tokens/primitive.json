@@ -453,6 +453,11 @@
         "$type": "dimension",
         "$value": "12.92px"
       },
+      "overview-stat": {
+        "$description": "Fluid Overview stat value — ADU hub Overview row (spec 283). Scales with the viewport so all four stats stay in one row on phones: 15px floor, 4.4vw, 40px cap. The only fluid step in the type scale; do not reuse for other sizes without a design decision.",
+        "$type": "dimension",
+        "$value": "clamp(15px, 4.4vw, 40px)"
+      },
       "xl": {
         "$description": "h3 (20.31px × 14/13)",
         "$type": "dimension",

@@ -103,6 +103,7 @@
   --text-xl: var(--font-size-xl);
   --text-xxl: var(--font-size-xxl);
   --text-xxxl: var(--font-size-xxxl);
+  --text-overview-stat: var(--font-size-overview-stat);
   --leading-body: var(--font-line-height-body);
   --leading-heading: var(--font-line-height-heading);
   --leading-heading-loose: var(--font-line-height-heading-loose);

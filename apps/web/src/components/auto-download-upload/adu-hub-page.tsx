@@ -6,12 +6,11 @@ import Image from 'next/image';
 import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { MoveUpRightIcon, PlusIcon, SearchIcon } from 'lucide-react';
+import { MoveUpRightIcon, PlusIcon, SearchIcon, XIcon } from 'lucide-react';
 import { parseAduBulkPaste, ADU_STATUS_FILTER_OPTIONS } from '@fbuploadpro/contracts';
 import { formatSlotDisplay } from '@/components/pages/dedicated/posting-times/posting-time-utils';
 import { Banner } from '@/components/shared/ui/banner';
 import { Button } from '@/components/shared/ui/button';
-import { Card, CardContent } from '@/components/shared/ui/card';
 import { Checkbox } from '@/components/shared/ui/checkbox';
 import {
   Dialog,
@@ -26,7 +25,9 @@ import { Input } from '@/components/shared/ui/input';
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from '@/components/shared/ui/select';
@@ -51,7 +52,7 @@ import { getUserInitials } from '@/lib/user-initials';
 import { formatFollowersUpdatedAt } from '@/lib/format-followers-updated-at';
 import { useDebouncedValue } from '@/lib/use-debounced-value';
 import { cn } from '@/lib/utils';
-import { FeatureCapText, useFeatureCap } from '@/components/billing/feature-cap';
+import { FeatureCapPill, useFeatureCap } from '@/components/billing/feature-cap';
 
 // The Pages timezone picker loads on demand, not in the ADU hub
 // page's first-load bundle: the picker component is only needed
@@ -181,7 +182,43 @@ function AduFixedTimeField({
 }
 
 const STATUS_OPTIONS = ADU_STATUS_FILTER_OPTIONS;
-const SORT_OPTIONS = ['Newest First', 'Most Followers', 'Least Followers'] as const;
+const SORT_OPTIONS = ['Newest First', 'Most Followers', 'Most Followers Gained', 'Least Followers'] as const;
+
+/**
+ * Status tabs (spec 283): the Accounts filter bar's typographic tabs,
+ * on their own row below the filters. The tabs and the status dropdown
+ * share one filter state (`statusFilter`): a tab sets the dropdown's
+ * value and a dropdown pick activates the matching tab. 'Error' is a
+ * group value — the 11 error statuses plus sync errors — with no
+ * single config status; the route passes it to the RPCs as the group
+ * sentinel. A specific error status picked in the dropdown still
+ * lights the Error tab.
+ */
+const ADU_STATUS_TABS = [
+  { value: 'All Statuses', label: 'All' },
+  { value: 'Active', label: 'Active' },
+  { value: 'Paused', label: 'Paused' },
+  { value: 'Completed', label: 'Completed' },
+  { value: 'Error', label: 'Error' },
+] as const;
+
+const ADU_ERROR_STATUS_LABELS: readonly string[] = [
+  'Verification Req.',
+  'Rate Limited',
+  'Page Not Accessible',
+  'Invalid Token',
+  'Invalid Username',
+  'Creator Suspended',
+  '2FA Req. on BM',
+  'Check Dev App',
+  'Account Suspended',
+  'Missing Page Access',
+  'Missing Permission',
+];
+
+/** Every status value the URL may carry: the dropdown's 15 plus the
+ *  'Error' group value the tabs set. */
+const ADU_STATUS_URL_VALUES: readonly string[] = [...STATUS_OPTIONS, 'Error'];
 const PAGE_SORT_OPTIONS = ['Default order', 'Highest first', 'Lowest first'] as const;
 type PageSort = (typeof PAGE_SORT_OPTIONS)[number];
 const PLATFORMS = ['instagram', 'youtube', 'tiktok', 'facebook'] as const;
@@ -250,11 +287,13 @@ export async function fetchAduOptions(subdomain: string): Promise<{
 
 export interface AduHubStats {
   totalPages: number;
+  activePages: number;
   followersGained: number;
   totalFollowers: number;
+  errorPages: number;
 }
 
-const EMPTY_ADU_HUB_STATS: AduHubStats = { totalPages: 0, followersGained: 0, totalFollowers: 0 };
+const EMPTY_ADU_HUB_STATS: AduHubStats = { totalPages: 0, activePages: 0, followersGained: 0, totalFollowers: 0, errorPages: 0 };
 
 /**
  * Hub list fetch (F5/F6): one page of configs for the current filters.
@@ -686,7 +725,7 @@ const ADU_HUB_DEFAULT_SORT = 'Newest First';
 export function resolveAduHubSearchParams(searchParams: URLSearchParams): AduHubUrlState {
   const q = searchParams.get('q') ?? '';
   const rawStatus = searchParams.get('status') ?? ADU_HUB_DEFAULT_STATUS;
-  const status = (STATUS_OPTIONS as readonly string[]).includes(rawStatus)
+  const status = ADU_STATUS_URL_VALUES.includes(rawStatus)
     ? rawStatus
     : ADU_HUB_DEFAULT_STATUS;
   const rawSort = searchParams.get('sort') ?? ADU_HUB_DEFAULT_SORT;
@@ -833,52 +872,131 @@ function AduHubPageInner({ subdomain }: { subdomain: string }) {
   const hasActiveFilter = debouncedQuery !== '' || statusFilter !== ADU_HUB_DEFAULT_STATUS;
 
   return (
-    <div className="mx-auto box-border flex w-full max-w-300 flex-col gap-6 px-6 py-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="flex min-w-0 flex-col gap-1">
-          <h1 className="text-lg leading-heading font-semibold text-ink">Auto Download/Upload</h1>
-          <p className="text-body text-ink-sub">Connected Facebook pages for automated reel download and posting.</p>
-          {facebookCap ? (
-            <FeatureCapText cap={facebookCap} platform="facebook" />
-          ) : null}
+    <div className="mx-auto box-border flex w-full max-w-300 flex-col gap-6 px-4 py-6 sm:px-6">
+      <header className="flex flex-col gap-5 pb-8 md:flex-row md:items-end md:justify-between">
+        <div className="min-w-0">
+          <h1 className="text-xxxl font-bold tracking-h1 text-ink">Auto Download/Upload</h1>
         </div>
-        <Button type="button" onClick={() => setDialogOpen(true)} disabled={facebookCap?.atCap ?? false}>
-          <PlusIcon aria-hidden /><span>Add Page</span>
-        </Button>
-      </div>
+        <div className="flex flex-wrap items-center gap-3">
+          {facebookCap ? (
+            <FeatureCapPill cap={facebookCap} platform="facebook" />
+          ) : null}
+          <Button type="button" onClick={() => setDialogOpen(true)} disabled={facebookCap?.atCap ?? false}>
+            <PlusIcon aria-hidden /><span>Add Page</span>
+          </Button>
+        </div>
+      </header>
 
       {migrationMissing ? (
         <Banner variant="warning" title="ADU tables are not created yet" description="Apply migration 20261030120001_adu.sql to the database, then refresh this page. Until then, no ADU pages can be added." />
       ) : null}
       {error ? <Banner variant="critical" title="Could not load pages" description={error} /> : null}
 
-      <Card className="py-0">
-        <CardContent className="px-0">
-          <div className="grid divide-y divide-line sm:grid-cols-3 sm:divide-x sm:divide-y-0">
-            {[
-              { label: 'Total Pages', value: stats.totalPages },
-              { label: 'Followers Gained', value: stats.followersGained },
-              { label: 'Total Followers', value: stats.totalFollowers },
-            ].map((stat) => (
-              <div key={stat.label} className="px-6 py-4">
-                <p className="text-metadata font-medium text-ink-dim">{stat.label}</p>
-                <p className="mt-1 text-xxxl leading-heading font-bold text-ink">{stat.value}</p>
+      <div data-testid="adu-hub-overview">
+        <h2 className="mb-4 text-xs font-bold uppercase tracking-caption text-ink-dim">Overview</h2>
+        <div className="grid grid-cols-4 divide-x divide-line border-y border-line">
+          {[
+            { label: 'Total Pages', value: stats.totalPages, dotClass: 'bg-ink-dim', valueClass: 'text-ink', testId: 'adu-overview-stat-total-pages' },
+            { label: 'Active Pages', value: stats.activePages, dotClass: 'bg-brand-gold', valueClass: 'text-ink', testId: 'adu-overview-stat-active-pages' },
+            { label: 'Followers Gained', value: stats.followersGained, dotClass: 'bg-brand-emerald', valueClass: 'text-brand-emerald', testId: 'adu-overview-stat-followers-gained', gained: true },
+            { label: 'Total Followers', value: stats.totalFollowers, dotClass: 'bg-link', valueClass: 'text-ink', testId: 'adu-overview-stat-total-followers' },
+          ].map((stat, index) => (
+            <div
+              key={stat.label}
+              data-testid={stat.testId}
+              className={index === 0 ? 'px-1.5 py-5 sm:px-4 sm:py-6 lg:pr-7' : index === 3 ? 'px-1.5 py-5 sm:px-4 sm:py-6 lg:pl-7' : 'px-1.5 py-5 sm:px-4 sm:py-6 lg:px-7'}
+            >
+              <div className="flex items-center gap-2 text-body font-semibold text-ink-sub">
+                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${stat.dotClass}`} aria-hidden="true" />
+                <span>{stat.label}</span>
               </div>
-            ))}
-          </div>
-        </CardContent>
-      </Card>
+              <p className={`mt-2.5 text-overview-stat leading-none font-bold tracking-display tabular-nums ${stat.valueClass}`}>
+                {stat.gained && stat.value > 0 ? '+' : ''}{stat.value.toLocaleString('en-US')}
+              </p>
+            </div>
+          ))}
+        </div>
+      </div>
 
       <div className="flex flex-wrap items-center gap-3">
-        <Input type="search" aria-label="Search pages or sources" placeholder="Search pages or sources…" value={searchQuery} onChange={(e) => updateHubState({ q: e.target.value, page: 1 })} className="min-w-55 flex-1 sm:max-w-80" />
+        <div className="relative min-w-55 flex-1 sm:max-w-80">
+          <SearchIcon className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-ink-dim" aria-hidden />
+          <Input
+            type="search"
+            aria-label="Search pages or sources"
+            placeholder="Search pages or sources…"
+            value={searchQuery}
+            onChange={(e) => updateHubState({ q: e.target.value, page: 1 })}
+            className="h-control-lg rounded-full border-line-strong bg-panel pr-10 pl-10 shadow-card"
+          />
+          {searchQuery !== '' ? (
+            <button
+              type="button"
+              aria-label="Clear search"
+              data-testid="adu-search-clear-btn"
+              onClick={() => updateHubState({ q: '', page: 1 })}
+              className="absolute right-1.5 top-1/2 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-full text-ink-dim outline-none hover:bg-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-link"
+            >
+              <XIcon className="size-4" aria-hidden />
+            </button>
+          ) : null}
+        </div>
         <Select value={statusFilter} onValueChange={(v) => updateHubState({ status: v, page: 1 })}>
-          <SelectTrigger aria-label="Filter by status"><SelectValue /></SelectTrigger>
-          <SelectContent>{STATUS_OPTIONS.map((o) => <SelectItem key={o} value={o}>{o}</SelectItem>)}</SelectContent>
+          <SelectTrigger aria-label="Filter by status" className="rounded-full border-line-strong bg-panel shadow-card data-[size=default]:h-control-lg"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="All Statuses">All Statuses</SelectItem>
+            <SelectGroup>
+              <SelectLabel>Posting</SelectLabel>
+              <SelectItem value="Active">Active</SelectItem>
+              <SelectItem value="Paused">Paused</SelectItem>
+              <SelectItem value="Completed">Completed</SelectItem>
+            </SelectGroup>
+            <SelectGroup>
+              <SelectLabel>Errors</SelectLabel>
+              <SelectItem value="Error">Error</SelectItem>
+              {ADU_ERROR_STATUS_LABELS.map((label) => (
+                <SelectItem key={label} value={label}>{label}</SelectItem>
+              ))}
+            </SelectGroup>
+          </SelectContent>
         </Select>
         <Select value={sort} onValueChange={(v) => updateHubState({ sort: v, page: 1 })}>
-          <SelectTrigger aria-label="Sort pages"><SelectValue /></SelectTrigger>
+          <SelectTrigger aria-label="Sort pages" className="rounded-full border-line-strong bg-panel shadow-card data-[size=default]:h-control-lg"><SelectValue /></SelectTrigger>
           <SelectContent>{SORT_OPTIONS.map((o) => <SelectItem key={o} value={o}>{o}</SelectItem>)}</SelectContent>
         </Select>
+      </div>
+
+      <div className="mt-3 flex justify-end">
+        <div role="tablist" aria-label="Filter pages by status" data-testid="adu-status-tabs" className="flex items-center gap-4">
+          {ADU_STATUS_TABS.map((tab) => {
+            const isActive =
+              statusFilter === tab.value ||
+              (tab.value === 'Error' && ADU_ERROR_STATUS_LABELS.includes(statusFilter));
+            return (
+              <button
+                key={tab.value}
+                type="button"
+                role="tab"
+                data-testid={`adu-status-tab-${tab.value === 'All Statuses' ? 'all' : tab.value.toLowerCase()}`}
+                aria-selected={isActive}
+                onClick={() => updateHubState({ status: tab.value, page: 1 })}
+                className={cn(
+                  '-mb-px inline-flex min-h-11 items-center gap-1 border-b-2 px-0 py-1 text-body outline-none transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-link',
+                  isActive
+                    ? 'border-link font-semibold text-ink'
+                    : 'border-transparent font-medium text-ink-sub hover:text-ink',
+                )}
+              >
+                <span>{tab.label}</span>
+                {tab.value === 'Error' && stats.errorPages > 0 ? (
+                  <span className="text-metadata font-semibold text-signal-critical">
+                    ({stats.errorPages})
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {loading ? (
@@ -899,7 +1017,7 @@ function AduHubPageInner({ subdomain }: { subdomain: string }) {
             ))}
           </div>
           {totalPages > 1 ? (
-            <div className="flex items-center gap-2">
+            <div data-testid="adu-hub-pagination" className="mt-6 flex items-center justify-center gap-2">
               <Button type="button" variant="outline" disabled={page <= 1 || isFetchingPage} onClick={() => updateHubState({ page: page - 1 })}>Previous</Button>
               <span className="text-body text-ink-sub">Page {page} of {totalPages}</span>
               <Button type="button" variant="outline" disabled={page >= totalPages || isFetchingPage} onClick={() => updateHubState({ page: page + 1 })}>Next</Button>

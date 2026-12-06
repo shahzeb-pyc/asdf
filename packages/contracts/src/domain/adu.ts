@@ -875,15 +875,21 @@ export type AduHubListRow = z.infer<typeof AduHubListRowSchema>;
  * The one row of the unified `adu_hub_stats` (F21): total_count is
  * the filtered config count, total_followers_sum the sum of
  * current_followers, net_gained_sum the sum of net growth floored
- * at 0 per config. Validated at the RPC boundary alongside the list
- * rows; a malformed stats row reads as a stats failure (logged and
- * zeroed on the default path, loud on stats=only), never as wrong
- * numbers.
+ * at 0 per config. Spec 283 adds active_pages (configs with status
+ * 'active' inside the same filtered set) and error_pages (configs
+ * in an error state — one of the 11 error statuses, or sync_status
+ * 'error' — inside the search set IGNORING the status filter, so
+ * the Error tab count stays meaningful while a status is selected).
+ * Validated at the RPC boundary alongside the list rows; a malformed
+ * stats row reads as a stats failure (logged and zeroed on the
+ * default path, loud on stats=only), never as wrong numbers.
  */
 export const AduHubStatsRowSchema = z.object({
   total_count: z.number().int().nonnegative(),
   total_followers_sum: z.number().int().nonnegative(),
   net_gained_sum: z.number().int().nonnegative(),
+  active_pages: z.number().int().nonnegative(),
+  error_pages: z.number().int().nonnegative(),
 });
 export type AduHubStatsRow = z.infer<typeof AduHubStatsRowSchema>;
 
