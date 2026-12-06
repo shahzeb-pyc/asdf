@@ -965,10 +965,10 @@ function AduHubPageInner({ subdomain }: { subdomain: string }) {
           <SelectTrigger aria-label="Sort pages" className="rounded-full border-line-strong bg-panel shadow-card data-[size=default]:h-control-lg"><SelectValue /></SelectTrigger>
           <SelectContent>{SORT_OPTIONS.map((o) => <SelectItem key={o} value={o}>{o}</SelectItem>)}</SelectContent>
         </Select>
-      </div>
-
-      <div className="mt-3 flex justify-end">
-        <div role="tablist" aria-label="Filter pages by status" data-testid="adu-status-tabs" className="flex items-center gap-4">
+        {/* Spec 292: the status tabs share this filter row, right-aligned
+            at its end; on narrow screens they wrap below instead of
+            squeezing the controls. */}
+        <div role="tablist" aria-label="Filter pages by status" data-testid="adu-status-tabs" className="ml-auto flex items-center gap-4">
           {ADU_STATUS_TABS.map((tab) => {
             const isActive =
               statusFilter === tab.value ||
