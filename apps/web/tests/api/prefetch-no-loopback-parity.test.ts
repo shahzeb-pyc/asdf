@@ -884,6 +884,24 @@ describe('spec 286 — route/data-function parity', () => {
     } as unknown as SupabaseClient;
   }
 
+  function byocSupabaseNoWorkspace() {
+    const chain = (result: { data: unknown; error: unknown }) => {
+      const builder: {
+        eq: () => unknown;
+        maybeSingle: () => Promise<{ data: unknown; error: unknown }>;
+      } = {
+        eq: () => builder,
+        maybeSingle: () => Promise.resolve(result),
+      };
+      return builder;
+    };
+    return {
+      from: () => ({
+        select: () => chain({ data: null, error: null }),
+      }),
+    } as unknown as SupabaseClient;
+  }
+
   it('byoc settings (no credentials): route and data function return identical JSON', async () => {
     const mock = byocSupabase(null);
     vi.spyOn(authClients, 'getSupabaseAdminClient').mockReturnValue(mock as never);
@@ -1018,6 +1036,181 @@ describe('spec 286 — route/data-function parity', () => {
     expect(data.lastTestedAt).toBe('2026-10-14T10:00:00Z');
     expect(data.connectedAt).toBe('2026-10-14T09:00:00Z');
     expect(JSON.stringify(data)).not.toContain('instagram-secret-999');
+  });
+
+  it('platform credentials answers 401 without a session', async () => {
+    const routeRes = await getPlatformCredentialsRoute(
+      new NextRequest(
+        'http://localhost:3000/api/tenant/acme/settings/platform-credentials/threads'
+      ),
+      { params: Promise.resolve({ subdomain: 'acme', platform: 'threads' }) }
+    );
+    expect(routeRes.status).toBe(401);
+    expect(await routeRes.json()).toEqual({ error: 'Unauthorized' });
+
+    await expect(
+      getPlatformCredentials({ session: null, subdomain: 'acme', platform: 'threads' })
+    ).rejects.toMatchObject({ status: 401 });
+  });
+
+  it('platform credentials answers 401 for a suspended session', async () => {
+    const suspendedToken = await signSessionToken(
+      { ...sessionPayload, status: 'suspended' },
+      TEST_SECRET
+    );
+    const suspendedCookie = `fbup_session=${suspendedToken}`;
+    const suspendedSession = await verifySessionToken(suspendedToken, TEST_SECRET);
+    const routeRes = await getPlatformCredentialsRoute(
+      new NextRequest(
+        'http://localhost:3000/api/tenant/acme/settings/platform-credentials/threads',
+        { headers: { cookie: suspendedCookie } }
+      ),
+      { params: Promise.resolve({ subdomain: 'acme', platform: 'threads' }) }
+    );
+    expect(routeRes.status).toBe(401);
+    expect(await routeRes.json()).toEqual({ error: 'Unauthorized' });
+
+    await expect(
+      getPlatformCredentials({
+        session: suspendedSession,
+        subdomain: 'acme',
+        platform: 'threads',
+      })
+    ).rejects.toMatchObject({ status: 401 });
+  });
+
+  it('platform credentials answers 403 for a foreign tenant', async () => {
+    const routeRes = await getPlatformCredentialsRoute(
+      new NextRequest(
+        'http://localhost:3000/api/tenant/other-brand/settings/platform-credentials/threads',
+        { headers: { cookie } }
+      ),
+      { params: Promise.resolve({ subdomain: 'other-brand', platform: 'threads' }) }
+    );
+    expect(routeRes.status).toBe(403);
+    expect(await routeRes.json()).toEqual({ error: 'Forbidden' });
+
+    await expect(
+      getPlatformCredentials({ session, subdomain: 'other-brand', platform: 'threads' })
+    ).rejects.toMatchObject({ status: 403, message: 'Forbidden' });
+  });
+
+  it('platform credentials answers 400 for a non-BYOC platform', async () => {
+    const routeRes = await getPlatformCredentialsRoute(
+      new NextRequest(
+        'http://localhost:3000/api/tenant/acme/settings/platform-credentials/facebook',
+        { headers: { cookie } }
+      ),
+      { params: Promise.resolve({ subdomain: 'acme', platform: 'facebook' }) }
+    );
+    expect(routeRes.status).toBe(400);
+    expect(await routeRes.json()).toEqual({
+      error: 'App details can only be added for Instagram and Threads here.',
+    });
+
+    await expect(
+      getPlatformCredentials({ session, subdomain: 'acme', platform: 'facebook' })
+    ).rejects.toMatchObject({
+      status: 400,
+      message: 'App details can only be added for Instagram and Threads here.',
+    });
+  });
+
+  it('platform credentials answers 503 when the database client is unavailable', async () => {
+    vi.spyOn(authClients, 'getSupabaseAdminClient').mockReturnValue(null as never);
+    const routeRes = await getPlatformCredentialsRoute(
+      new NextRequest(
+        'http://localhost:3000/api/tenant/acme/settings/platform-credentials/threads',
+        { headers: { cookie } }
+      ),
+      { params: Promise.resolve({ subdomain: 'acme', platform: 'threads' }) }
+    );
+    expect(routeRes.status).toBe(503);
+    expect(await routeRes.json()).toEqual({ error: 'Database service unavailable' });
+
+    await expect(
+      getPlatformCredentials({ session, subdomain: 'acme', platform: 'threads' })
+    ).rejects.toMatchObject({ status: 503, message: 'Database service unavailable' });
+  });
+
+  it('platform credentials answers 404 when the workspace is missing', async () => {
+    const mock = byocSupabaseNoWorkspace();
+    vi.spyOn(authClients, 'getSupabaseAdminClient').mockReturnValue(mock as never);
+    const routeRes = await getPlatformCredentialsRoute(
+      new NextRequest(
+        'http://localhost:3000/api/tenant/acme/settings/platform-credentials/threads',
+        { headers: { cookie } }
+      ),
+      { params: Promise.resolve({ subdomain: 'acme', platform: 'threads' }) }
+    );
+    expect(routeRes.status).toBe(404);
+    expect(await routeRes.json()).toEqual({ error: 'Workspace not found' });
+
+    await expect(
+      getPlatformCredentials({ session, subdomain: 'acme', platform: 'threads' })
+    ).rejects.toMatchObject({ status: 404, message: 'Workspace not found' });
+  });
+
+  it('platform credentials keeps a null hint when the stored secret cannot be decrypted', async () => {
+    const mock = byocSupabase({
+      id: 'cred_3',
+      workspace_id: 'ws_123',
+      platform: 'instagram',
+      client_id: '123456789012345',
+      encrypted_client_secret: 'not-a-valid-ciphertext',
+      status: 'valid',
+      last_tested_at: '2026-10-14T10:00:00Z',
+      app_name: 'Acme IG App',
+      config_id: 'cfg_123',
+      created_at: null,
+      updated_at: '2026-10-14T11:00:00Z',
+    });
+    vi.spyOn(authClients, 'getSupabaseAdminClient').mockReturnValue(mock as never);
+    const routeRes = await getPlatformCredentialsRoute(
+      new NextRequest(
+        'http://localhost:3000/api/tenant/acme/settings/platform-credentials/instagram',
+        { headers: { cookie } }
+      ),
+      { params: Promise.resolve({ subdomain: 'acme', platform: 'instagram' }) }
+    );
+    expect(routeRes.status).toBe(200);
+    const routeJson = await routeRes.json();
+
+    const data = await getPlatformCredentials({
+      session,
+      subdomain: 'acme',
+      platform: 'instagram',
+    });
+    expect(data).toEqual(routeJson);
+    expect(data.secretHint).toBeNull();
+    expect(data.hasSecret).toBe(true);
+    // The stored row had no created_at, so the updated_at is the connect time.
+    expect(data.connectedAt).toBe('2026-10-14T11:00:00Z');
+  });
+
+  it('platform credentials answers 500 when the stored row cannot satisfy the response shape', async () => {
+    // A stored status outside the enum fails the response parse — the
+    // data function fails loud instead of serving a shape the page
+    // cannot validate. The route still serves the stored row unparsed
+    // (pre-2b behaviour), so only the data function is asserted here.
+    const mock = byocSupabase({
+      id: 'cred_4',
+      workspace_id: 'ws_123',
+      platform: 'instagram',
+      client_id: '123456789012345',
+      encrypted_client_secret: null,
+      status: 'bogus',
+      last_tested_at: null,
+      app_name: null,
+      config_id: null,
+      created_at: '2026-10-14T09:00:00Z',
+      updated_at: '2026-10-14T11:00:00Z',
+    });
+    vi.spyOn(authClients, 'getSupabaseAdminClient').mockReturnValue(mock as never);
+
+    await expect(
+      getPlatformCredentials({ session, subdomain: 'acme', platform: 'instagram' })
+    ).rejects.toMatchObject({ status: 500, message: 'Failed to retrieve app details' });
   });
 
   function queueItemsDb() {
