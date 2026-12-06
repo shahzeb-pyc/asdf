@@ -38,9 +38,12 @@ import {
 import { DataHydration, queryKeys } from '@/lib/data';
 import {
   createServerQueryClient,
+  fetchServerFirst,
   prefetchServerQueries,
   serverApiFetch,
 } from '@/lib/data/server';
+import { getFacebookPageDetail, listFacebookPages } from '@/lib/server/pages';
+import { verifySessionCookie } from '@/lib/server/tenant-session';
 
 import PageDetailLoading from './loading';
 import TenantDedicatedPageView from './page-section-shell';
@@ -61,18 +64,24 @@ export default async function TenantInAppScheduleDetailPage({
   const tenant = queryKeys.tenant(subdomain);
 
   const queryClient = createServerQueryClient(subdomain);
+  // The server functions below take the verified session explicitly;
+  // a missing/invalid session throws there and leaves these keys
+  // unhydrated, so the client refetches (and redirects) as before.
+  const session = await verifySessionCookie();
   const state = await prefetchServerQueries(queryClient, [
     {
       queryKey: tenant.pages.detail(pageId),
       queryFn: () =>
-        serverApiFetch(buildTenantApiPath(subdomain, `/pages/${pageId}`), {
+        fetchServerFirst({
+          serverFn: () => getFacebookPageDetail({ session, subdomain, pageId }),
           schema: PageDetailResponseSchema,
         }),
     },
     {
       queryKey: tenant.pages.list,
       queryFn: () =>
-        serverApiFetch(buildTenantApiPath(subdomain, '/pages'), {
+        fetchServerFirst({
+          serverFn: () => listFacebookPages({ session, subdomain }),
           schema: ListFacebookPagesResponseSchema,
         }),
     },
