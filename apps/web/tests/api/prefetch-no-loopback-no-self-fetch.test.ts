@@ -237,7 +237,7 @@ describe('spec 286 slice 1 — converted prefetches never self-fetch', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('detail page: detail + list hydrate without fetch; queue/slots still loop back', async () => {
+  it('detail page: all four entries hydrate with fetch never called', async () => {
     const element = (await TenantInAppScheduleDetailPage({
       params: Promise.resolve({ subdomain: 'acme', pageId }),
     })) as unknown as { props: { state: { queries: DehydratedQuery[] } } };
@@ -258,17 +258,30 @@ describe('spec 286 slice 1 — converted prefetches never self-fetch', () => {
       )
     ).toEqual([pageId]);
 
-    // Queue + slots are slice 2 (not converted here): they still use
-    // the loopback, so with fetch stubbed they fail to hydrate — and
-    // TanStack only dehydrates successful queries, so the failed
-    // entries are absent from the state entirely. Their absence plus
-    // fetch having been called proves the stub is intercepting the
-    // loopback attempts (and that the converted entries above did
-    // not need fetch at all).
+    // Queue + slots are converted in Part 2: they hydrate from the
+    // server functions with the canned empty answers, and fetch is
+    // never called anywhere on the page. If either entry goes back
+    // to `serverApiFetch`, it fails to hydrate here (and TanStack
+    // drops the failed entry from the dehydrated state entirely).
     const queueEntry = findQuery(state, tenant.queue.items(pageId));
+    expect(queueEntry?.state.status).toBe('success');
+    expect(queueEntry?.state.data).toEqual({
+      items: [],
+      total: 0,
+      limit: 50,
+      offset: 0,
+      queuedCount: 0,
+      publishedCount: 0,
+      failedCount: 0,
+      skippedCount: 0,
+      cancelledCount: 0,
+      publishingCount: 0,
+    });
+
     const slotsEntry = findQuery(state, tenant.pages.slots(pageId));
-    expect(queueEntry).toBeUndefined();
-    expect(slotsEntry).toBeUndefined();
-    expect(fetchSpy).toHaveBeenCalled();
+    expect(slotsEntry?.state.status).toBe('success');
+    expect(slotsEntry?.state.data).toEqual({ slots: [], total: 0 });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
