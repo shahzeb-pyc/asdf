@@ -1,17 +1,18 @@
 /**
- * Spec 286 slices 1–2 — no-self-fetch: the converted Schedule and
- * Threads-accounts prefetches load from the server functions, never
- * from the worker's own public host. With global fetch stubbed to
- * throw, the converted entries must still hydrate; the Schedule
- * pages (fully converted) must not call fetch at all. If a page goes
- * back to `serverApiFetch` for one of these queries, its entry fails
- * to hydrate here.
+ * Spec 286 slices 1–3 — no-self-fetch: the converted Schedule,
+ * Threads-accounts, and Settings prefetches load from the server
+ * functions, never from the worker's own public host. With global
+ * fetch stubbed to throw, the converted entries must still hydrate;
+ * the Schedule pages (fully converted) must not call fetch at all.
+ * If a page goes back to `serverApiFetch` for one of these queries,
+ * its entry fails to hydrate here.
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { signSessionToken, type SessionPayload } from '@fbuploadpro/contracts';
 import TenantInAppSchedulePage from '../../src/app/tenant/[subdomain]/inapp-schedule/page';
 import TenantInAppScheduleDetailPage from '../../src/app/tenant/[subdomain]/inapp-schedule/[pageId]/page';
 import TenantThreadsAccountsPage from '../../src/app/tenant/[subdomain]/threads/accounts/page';
+import WorkspaceSettingsPage from '../../src/app/tenant/[subdomain]/settings/page';
 import { queryKeys } from '../../src/lib/data';
 import { createMockSupabasePages } from '../helpers/mock-supabase-pages';
 import * as authClients from '@/lib/auth/clients';
@@ -98,18 +99,25 @@ function mockSupabaseAll() {
     from: (table: string) => {
       if (table === 'workspaces') {
         return {
-          select: () => ({
-            eq: () => ({
-              eq: () => ({
-                maybeSingle: () =>
-                  Promise.resolve({ data: { id: workspaceId }, error: null }),
-              }),
-              maybeSingle: () =>
-                Promise.resolve({ data: { id: workspaceId }, error: null }),
-            }),
-            maybeSingle: () =>
-              Promise.resolve({ data: { id: workspaceId }, error: null }),
-          }),
+          // The resolver selects 'id' and reads one row via
+          // maybeSingle; the workspaces list (slice 3) selects the
+          // full column list and awaits the eq + order chain.
+          select: (columns: string) =>
+            columns === 'id'
+              ? thenableBuilder(() => ({ data: { id: workspaceId }, error: null }))
+              : thenableBuilder(() => ({
+                  data: [
+                    {
+                      id: workspaceId,
+                      owner_id: userId,
+                      name: 'Acme',
+                      subdomain: 'acme',
+                      created_at: '2026-10-01T00:00:00.000Z',
+                      updated_at: '2026-12-01T00:00:00.000Z',
+                    },
+                  ],
+                  error: null,
+                })),
         };
       }
       if (table === 'destinations') {
@@ -321,6 +329,91 @@ describe('spec 286 — converted prefetches never self-fetch', () => {
     // (slice 2 Part 2): with no credentials saved it is the empty
     // shape, and no fetch happens anywhere on the page. If it goes
     // back to `serverApiFetch`, it fails to hydrate here.
+    const credentialsEntry = findQuery(
+      state,
+      tenant.settings.platformCredentials('threads')
+    );
+    expect(credentialsEntry?.state.status).toBe('success');
+    expect(credentialsEntry?.state.data).toEqual({
+      workspaceId: '44444444-4444-4444-a444-444444444444',
+      subdomain: 'acme',
+      platform: 'threads',
+      appId: '',
+      secretHint: null,
+      hasSecret: false,
+      status: 'unverified',
+      lastTestedAt: null,
+      connectedAt: null,
+      configId: null,
+      appName: null,
+    });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  async function renderSettings(tab?: string) {
+    const element = (await WorkspaceSettingsPage({
+      params: Promise.resolve({ subdomain: 'acme' }),
+      searchParams: Promise.resolve(tab ? { tab } : {}),
+    })) as unknown as { props: { state: { queries: DehydratedQuery[] } } };
+    return element.props.state;
+  }
+
+  const expectedWorkspaces = {
+    workspaces: [
+      {
+        id: '44444444-4444-4444-a444-444444444444',
+        ownerId: userId,
+        name: 'Acme',
+        subdomain: 'acme',
+        createdAt: '2026-10-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      },
+    ],
+  };
+
+  it('settings page (general tab): workspaces entry hydrates with fetch never called', async () => {
+    const state = await renderSettings();
+    const tenant = queryKeys.tenant('acme');
+
+    // The workspaces entry hydrates from the server function (slice
+    // 3). If it goes back to `serverApiFetch`, it fails to hydrate
+    // here (and TanStack drops the failed entry entirely).
+    const workspacesEntry = findQuery(state, tenant.workspaces.list);
+    expect(workspacesEntry?.state.status).toBe('success');
+    expect(workspacesEntry?.state.data).toEqual(expectedWorkspaces);
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('settings page (facebook tab): workspaces + byoc entries hydrate', async () => {
+    const state = await renderSettings('facebook');
+    const tenant = queryKeys.tenant('acme');
+
+    const workspacesEntry = findQuery(state, tenant.workspaces.list);
+    expect(workspacesEntry?.state.status).toBe('success');
+    expect(workspacesEntry?.state.data).toEqual(expectedWorkspaces);
+
+    const byocEntry = findQuery(state, tenant.settings.byoc);
+    expect(byocEntry?.state.status).toBe('success');
+    expect(byocEntry?.state.data).toMatchObject({
+      workspaceId: '44444444-4444-4444-a444-444444444444',
+      subdomain: 'acme',
+      fbAppId: '',
+      hasSecret: false,
+    });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('settings page (threads tab): workspaces + credentials entries hydrate', async () => {
+    const state = await renderSettings('threads');
+    const tenant = queryKeys.tenant('acme');
+
+    const workspacesEntry = findQuery(state, tenant.workspaces.list);
+    expect(workspacesEntry?.state.status).toBe('success');
+    expect(workspacesEntry?.state.data).toEqual(expectedWorkspaces);
+
     const credentialsEntry = findQuery(
       state,
       tenant.settings.platformCredentials('threads')

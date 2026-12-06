@@ -16,14 +16,12 @@
  *   facebook / `byoc` → workspace list + `queryKeys.settings.byoc`
  *   instagram/threads → workspace list + `queryKeys.settings.platformCredentials(platform)`
  *
- * Data source: preference (2) of spec 137 §3.2.4 — the cookie-forwarding
- * server variant of the typed API client (`serverApiFetch`) against the
- * route's own API handlers, validated by the already-shipped zod
- * schemas. Preference (1) does not apply: `lib/server/` exposes no
- * function returning the settings responses (its resolvers return
- * decrypted credentials / workspace ids for server-internal use, not
- * the settings payload shape), and assembling that shape here would
- * duplicate the API routes' response construction.
+ * Data source: preference (1) of spec 137 §3.2.4 — the `lib/server`
+ * data functions (`listWorkspaces`, `getByocSettings`,
+ * `getPlatformCredentials`, spec 286 slices 1–3), the same code the
+ * API routes call; no HTTP round-trip at all, so the loopback
+ * self-fetch `serverApiFetch` performed (Cloudflare 522) is gone
+ * from this page.
  *
  * Failure handling: `prefetchQuery` never throws — a failed prefetch
  * simply leaves the key out of the dehydrated state and the client
@@ -40,19 +38,25 @@
 
 import * as React from 'react';
 
+import type { SessionPayload } from '@fbuploadpro/contracts';
 import { ListWorkspacesResponseSchema } from '@/lib/api/schemas/workspaces';
 import {
   ByocSettingsResponseSchema,
   PlatformCredentialsResponseSchema,
 } from '@/lib/api/schemas/settings';
-import { buildTenantApiPath } from '@/lib/api/client';
 import { DataHydration, queryKeys } from '@/lib/data';
 import {
   createServerQueryClient,
+  fetchServerFirst,
   prefetchServerQueries,
-  serverApiFetch,
   type ServerPrefetchEntry,
 } from '@/lib/data/server';
+import {
+  getByocSettings,
+  getPlatformCredentials,
+  listWorkspaces,
+} from '@/lib/server/settings';
+import { verifySessionCookie } from '@/lib/server/tenant-session';
 
 import SettingsLoading from './loading';
 import { SettingsShell } from './settings-shell';
@@ -68,13 +72,20 @@ function firstParam(value: string | string[] | undefined): string | undefined {
 }
 
 /** The server-prefetch entries for one tab (see the contract above). */
-function settingsPrefetchEntries(subdomain: string, tab: SettingsTab): ServerPrefetchEntry[] {
+function settingsPrefetchEntries(
+  subdomain: string,
+  tab: SettingsTab,
+  session: SessionPayload | null
+): ServerPrefetchEntry[] {
   const tenant = queryKeys.tenant(subdomain);
   const entries: ServerPrefetchEntry[] = [
     {
       queryKey: tenant.workspaces.list,
       queryFn: () =>
-        serverApiFetch('/api/workspaces', { schema: ListWorkspacesResponseSchema }),
+        fetchServerFirst({
+          serverFn: () => listWorkspaces({ session }),
+          schema: ListWorkspacesResponseSchema,
+        }),
     },
   ];
 
@@ -82,7 +93,8 @@ function settingsPrefetchEntries(subdomain: string, tab: SettingsTab): ServerPre
     entries.push({
       queryKey: tenant.settings.byoc,
       queryFn: () =>
-        serverApiFetch(buildTenantApiPath(subdomain, '/settings/byoc'), {
+        fetchServerFirst({
+          serverFn: () => getByocSettings({ session, subdomain }),
           schema: ByocSettingsResponseSchema,
         }),
     });
@@ -92,10 +104,11 @@ function settingsPrefetchEntries(subdomain: string, tab: SettingsTab): ServerPre
     entries.push({
       queryKey: tenant.settings.platformCredentials(tab),
       queryFn: () =>
-        serverApiFetch(
-          buildTenantApiPath(subdomain, `/settings/platform-credentials/${tab}`),
-          { schema: PlatformCredentialsResponseSchema }
-        ),
+        fetchServerFirst({
+          serverFn: () =>
+            getPlatformCredentials({ session, subdomain, platform: tab }),
+          schema: PlatformCredentialsResponseSchema,
+        }),
     });
   }
 
@@ -111,9 +124,13 @@ export default async function WorkspaceSettingsPage({
   const activeTab = resolveSettingsTab(firstParam(tabParam));
 
   const queryClient = createServerQueryClient(subdomain);
+  // The server functions below take the verified session explicitly;
+  // a missing/invalid session throws there and leaves the key
+  // unhydrated, so the client refetches (and redirects) as before.
+  const session = await verifySessionCookie();
   const dehydratedState = await prefetchServerQueries(
     queryClient,
-    settingsPrefetchEntries(subdomain, activeTab)
+    settingsPrefetchEntries(subdomain, activeTab, session)
   );
 
   return (
