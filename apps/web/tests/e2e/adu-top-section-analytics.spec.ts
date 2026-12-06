@@ -5,7 +5,8 @@
  * pagination — is rebuilt on the Analytics idiom: big bold title with
  * no subtitle, a ring plan pill beside Add Page, an open
  * border-divided four-stat Overview row, pill filters with a grouped
- * status menu, status tabs on their own row below the filters, and a
+ * status menu, status tabs sharing the filter row at its right end
+ * (spec 292; previously their own row below the filters), and a
  * centered pagination row at the bottom.
  *
  * Hermetic, per the spec 137-A3 pattern: the shared fixture boundary
@@ -19,9 +20,10 @@
  *
  * Every claim is measured with computed layout, not asserted from
  * markup: font sizes against the tokens, the hero row's four cells
- * sharing one top at both viewports, control heights, the tabs row
- * below the filters and right-aligned, the pagination row's centre
- * against the viewport centre.
+ * sharing one top at both viewports, control heights, the tabs
+ * sharing the filter row at desktop (and wrapping below it on
+ * phones) right-aligned, the pagination row's centre against the
+ * viewport centre.
  */
 import { test, expect } from '@playwright/test';
 import { createFixtureState, installApiFixtures } from './fixtures/api';
@@ -344,19 +346,36 @@ for (const viewport of [
       await page.getByRole('option', { name: 'Most Followers Gained' }).click();
       await expect(page).toHaveURL(/sort=Most\+Followers\+Gained/);
 
-      // Tabs: their own row below the filters, right-aligned, Error
-      // carrying the red count.
+      // Tabs (spec 292): they share the filter row at the right end —
+      // same row as the search and dropdowns at desktop; on narrow
+      // screens the row wraps and the tabs drop below rather than
+      // squeezing the controls. Error carries the red count.
       const tabs = page.getByTestId('adu-status-tabs');
       await expect(tabs).toBeVisible();
-      const filtersRow = await search.evaluate((el) => {
+      const filtersBox = await search.evaluate((el) => {
         const rect = el.getBoundingClientRect();
-        return { bottom: rect.bottom + window.scrollY };
+        return { top: rect.top + window.scrollY, bottom: rect.bottom + window.scrollY };
       });
-      const tabsRow = await tabs.evaluate((el) => {
+      const tabsBox = await tabs.evaluate((el) => {
         const rect = el.getBoundingClientRect();
-        return { top: rect.top + window.scrollY, right: rect.right };
+        return { top: rect.top + window.scrollY, bottom: rect.bottom + window.scrollY, right: rect.right };
       });
-      expect(tabsRow.top).toBeGreaterThan(filtersRow.bottom);
+      if (viewport.name === 'desktop') {
+        // One row: the tabs' top sits on the search's top (the 44px
+        // tab buttons centre against the 40px controls, so the tops
+        // differ by ~2px) and the tabs end inside the row's span.
+        expect(tabsBox.top).toBeGreaterThanOrEqual(filtersBox.top - 3);
+        expect(tabsBox.top).toBeLessThanOrEqual(filtersBox.top + 3);
+        expect(tabsBox.bottom).toBeLessThanOrEqual(filtersBox.bottom + 3);
+      } else {
+        // Wrapped: the tabs sit below the filters, not overlapping
+        // them, and nothing on the page overflows horizontally.
+        expect(tabsBox.top).toBeGreaterThanOrEqual(filtersBox.bottom);
+        const overflow = await page.evaluate(
+          () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        );
+        expect(overflow).toBeLessThanOrEqual(0);
+      }
       // Right-aligned: the tabs row ends at the hub container's
       // content-box right edge (border box minus its padding).
       const containerBox = await page
@@ -375,7 +394,7 @@ for (const viewport of [
             paddingRight: parseFloat(style.paddingRight),
           };
         });
-      expect(within1px(tabsRow.right, containerBox.right - containerBox.paddingRight)).toBe(true);
+      expect(within1px(tabsBox.right, containerBox.right - containerBox.paddingRight)).toBe(true);
       await expect(page.getByTestId('adu-status-tab-error')).toContainText('(1)');
       const errorCountStyle = await page
         .getByTestId('adu-status-tab-error')
