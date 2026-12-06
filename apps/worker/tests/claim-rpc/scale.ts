@@ -136,6 +136,14 @@ async function main(): Promise<void> {
     );
     await pool.query('ANALYZE public.queue_items');
     await pool.query('ANALYZE public.publish_logs');
+    // claim138_reset() TRUNCATEs these tables too (resetting planner
+    // estimates); ANALYZE them all so the warm-up claim plans with fresh
+    // stats instead of stale ~0-row estimates (spec 290).
+    await pool.query('ANALYZE public.destinations');
+    await pool.query('ANALYZE public.social_accounts');
+    await pool.query('ANALYZE public.subscription_periods');
+    await pool.query('ANALYZE public.subscription_usage');
+    await pool.query('ANALYZE public.destination_claim_limits');
 
     const { rows: seedRows } = await pool.query<{ logs: number; inflight: number; due: number }>(
       `SELECT
