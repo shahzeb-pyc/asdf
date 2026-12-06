@@ -2,11 +2,10 @@
  * Spec 286 slices 1–2 — no-self-fetch: the converted Schedule and
  * Threads-accounts prefetches load from the server functions, never
  * from the worker's own public host. With global fetch stubbed to
- * throw, the converted entries must still hydrate; the list page
- * (fully converted) must not call fetch at all. If a page goes back
- * to `serverApiFetch` for one of these queries, its entry fails to
- * hydrate here. The Threads accounts page's credentials entry still
- * loops back (slice 2 Part 2) — it is the only fetch on that page.
+ * throw, the converted entries must still hydrate; the Schedule
+ * pages (fully converted) must not call fetch at all. If a page goes
+ * back to `serverApiFetch` for one of these queries, its entry fails
+ * to hydrate here.
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { signSessionToken, type SessionPayload } from '@fbuploadpro/contracts';
@@ -288,7 +287,7 @@ describe('spec 286 — converted prefetches never self-fetch', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('threads accounts page hydrates the list entry server-side', async () => {
+  it('threads accounts page hydrates both entries server-side', async () => {
     const element = (await TenantThreadsAccountsPage({
       params: Promise.resolve({ subdomain: 'acme' }),
       searchParams: Promise.resolve({}),
@@ -318,14 +317,29 @@ describe('spec 286 — converted prefetches never self-fetch', () => {
       healthCounts: { connected: 0, expired: 0, error: 0 },
     });
 
-    // The credentials entry still loops back (Part 2): it is dropped
-    // from the dehydrated state, and it is the only fetch on the
-    // page — the list entry made none.
+    // The credentials entry hydrates from the server function too
+    // (slice 2 Part 2): with no credentials saved it is the empty
+    // shape, and no fetch happens anywhere on the page. If it goes
+    // back to `serverApiFetch`, it fails to hydrate here.
     const credentialsEntry = findQuery(
       state,
       tenant.settings.platformCredentials('threads')
     );
-    expect(credentialsEntry).toBeUndefined();
-    expect(fetchSpy).toHaveBeenCalled();
+    expect(credentialsEntry?.state.status).toBe('success');
+    expect(credentialsEntry?.state.data).toEqual({
+      workspaceId: '44444444-4444-4444-a444-444444444444',
+      subdomain: 'acme',
+      platform: 'threads',
+      appId: '',
+      secretHint: null,
+      hasSecret: false,
+      status: 'unverified',
+      lastTestedAt: null,
+      connectedAt: null,
+      configId: null,
+      appName: null,
+    });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

@@ -16,9 +16,10 @@ import {
   getCredentials,
   platformLabel,
   saveCredentials,
-  toSecretHint,
   type ByocPlatform,
 } from '@/lib/server/platform-credentials';
+import { getPlatformCredentials } from '@/lib/server/settings';
+import { tenantErrorResponse } from '@/lib/server/tenant-session';
 
 async function extractSession(request: NextRequest): Promise<SessionPayload | null> {
   const token = request.cookies.get('fbup_session')?.value;
@@ -77,59 +78,17 @@ export async function GET(
   request: NextRequest,
   context: { params: Promise<{ subdomain: string; platform: string }> }
 ): Promise<NextResponse> {
+  // Thin transport wrapper (spec 286 slice 2 Part 2): the session is
+  // verified from the request cookie here, then the read delegates to
+  // `getPlatformCredentials`. Kept as the exported seam the API tests
+  // call directly — the response is identical to before the move.
   const { subdomain, platform } = await context.params;
-  const auth = await authorizePlatformRequest(request, subdomain, platform);
-  if ('errorResponse' in auth) return auth.errorResponse;
-  const { session } = auth;
-  const byocPlatform = auth.platform;
-
-  const supabase = getSupabaseAdminClient();
-  if (!supabase) {
-    return NextResponse.json({ error: 'Database service unavailable' }, { status: 503 });
-  }
-
+  const session = await extractSession(request);
   try {
-    const workspaceId = await resolveWorkspaceIdFromSession(session, subdomain, supabase);
-    if (!workspaceId) {
-      return NextResponse.json({ error: 'Workspace not found' }, { status: 404 });
-    }
-
-    const credentials = await getCredentials(workspaceId, byocPlatform, supabase);
-
-    // Spec 139 N3: the settings GET never carries the secret itself —
-    // only a masked hint (bullets + last four). The full value is
-    // disclosed solely by the reveal action
-    // (POST …/settings/platform-credentials/[platform]/reveal).
-    let secretHint: string | null = null;
-    if (credentials?.encryptedClientSecret) {
-      try {
-        secretHint = toSecretHint(
-          await decryptToken(credentials.encryptedClientSecret, getTokenEncryptionKey())
-        );
-      } catch (err) {
-        console.error('[Platform Credentials API] Failed to decrypt app secret for settings hint:', err);
-      }
-    }
-
-    return NextResponse.json({
-      workspaceId,
-      subdomain,
-      platform: byocPlatform,
-      appId: credentials?.clientId || '',
-      secretHint,
-      hasSecret: Boolean(credentials?.encryptedClientSecret),
-      status: credentials?.status || 'unverified',
-      lastTestedAt: credentials?.lastTestedAt || null,
-      connectedAt: credentials?.createdAt || credentials?.updatedAt || null,
-      // Instagram Unified Login only: the Configuration ID is an
-      // identifier, not a secret, so it travels in the GET like the
-      // App ID. Other platforms omit it (null).
-      configId: credentials?.configId ?? null,
-      appName: credentials?.appName ?? null,
-    });
-  } catch (err) {
-    console.error('[Platform Credentials API] Unhandled GET exception:', err);
-    return NextResponse.json({ error: 'Failed to retrieve app details' }, { status: 500 });
+    const data = await getPlatformCredentials({ session, subdomain, platform });
+    return NextResponse.json(data);
+  } catch (error) {
+    return tenantErrorResponse(error);
   }
 }
 

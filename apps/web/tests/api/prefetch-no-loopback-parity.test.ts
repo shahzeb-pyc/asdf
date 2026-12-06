@@ -1191,8 +1191,8 @@ describe('spec 286 — route/data-function parity', () => {
   it('platform credentials answers 500 when the stored row cannot satisfy the response shape', async () => {
     // A stored status outside the enum fails the response parse — the
     // data function fails loud instead of serving a shape the page
-    // cannot validate. The route still serves the stored row unparsed
-    // (pre-2b behaviour), so only the data function is asserted here.
+    // cannot validate. The route delegates to the same function, so it
+    // answers the same 500.
     const mock = byocSupabase({
       id: 'cred_4',
       workspace_id: 'ws_123',
@@ -1207,6 +1207,15 @@ describe('spec 286 — route/data-function parity', () => {
       updated_at: '2026-10-14T11:00:00Z',
     });
     vi.spyOn(authClients, 'getSupabaseAdminClient').mockReturnValue(mock as never);
+    const routeRes = await getPlatformCredentialsRoute(
+      new NextRequest(
+        'http://localhost:3000/api/tenant/acme/settings/platform-credentials/instagram',
+        { headers: { cookie } }
+      ),
+      { params: Promise.resolve({ subdomain: 'acme', platform: 'instagram' }) }
+    );
+    expect(routeRes.status).toBe(500);
+    expect(await routeRes.json()).toEqual({ error: 'Failed to retrieve app details' });
 
     await expect(
       getPlatformCredentials({ session, subdomain: 'acme', platform: 'instagram' })
@@ -1449,7 +1458,7 @@ describe('spec 286 — route/data-function parity', () => {
     ).rejects.toMatchObject({ status: 404, message: 'Page not found' });
   });
 
-  it('all six reads answer 401 without a session', async () => {
+  it('all seven reads answer 401 without a session', async () => {
     const db = pagesListDb();
     const anonReq = (url: string) => new NextRequest(url);
     expect(
@@ -1502,6 +1511,13 @@ describe('spec 286 — route/data-function parity', () => {
       { params: Promise.resolve({ subdomain: 'acme' }) }
     );
     expect(byocRes.status).toBe(401);
+    const credsRes = await getPlatformCredentialsRoute(
+      anonReq(
+        'http://localhost:3000/api/tenant/acme/settings/platform-credentials/threads'
+      ),
+      { params: Promise.resolve({ subdomain: 'acme', platform: 'threads' }) }
+    );
+    expect(credsRes.status).toBe(401);
 
     await expect(
       listFacebookPages({ session: null, subdomain: 'acme', dbClient: db })
@@ -1520,6 +1536,9 @@ describe('spec 286 — route/data-function parity', () => {
     ).rejects.toMatchObject({ status: 401 });
     await expect(
       getByocSettings({ session: null, subdomain: 'acme' })
+    ).rejects.toMatchObject({ status: 401 });
+    await expect(
+      getPlatformCredentials({ session: null, subdomain: 'acme', platform: 'threads' })
     ).rejects.toMatchObject({ status: 401 });
   });
 });
