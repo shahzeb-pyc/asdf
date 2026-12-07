@@ -1,6 +1,6 @@
 /**
- * Server-side BYOC + platform-credentials settings data functions
- * (spec 286 slices 1–2).
+ * Server-side BYOC + platform-credentials + workspaces-list settings
+ * data functions (spec 286 slices 1–3).
  *
  * The BYOC read moved here from
  * `app/api/tenant/[subdomain]/settings/byoc/route.ts` so server
@@ -32,6 +32,10 @@ import {
   type ByocSettingsResponse,
   type PlatformCredentialsResponse,
 } from '@/lib/api/schemas/settings';
+import {
+  ListWorkspacesResponseSchema,
+  type ListWorkspacesResponse,
+} from '@/lib/api/schemas/workspaces';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 export interface GetByocSettingsInput {
@@ -227,5 +231,70 @@ export async function getPlatformCredentials(
     if (isApiError(err)) throw err;
     console.error('[Platform Credentials API] Unhandled GET exception:', err);
     throw httpError(500, 'Failed to retrieve app details');
+  }
+}
+
+export interface ListWorkspacesInput {
+  /** Verified session (null when there is no/invalid cookie). */
+  session: SessionPayload | null;
+  /** Test double / Supabase client; production passes none (admin client). */
+  dbClient?: DatabaseClient | SupabaseClient<Database> | undefined;
+}
+
+export async function listWorkspaces(
+  input: ListWorkspacesInput
+): Promise<ListWorkspacesResponse> {
+  const session = requireSession(input.session);
+
+  // Audit S1: live session validation — suspension and password
+  // changes take effect immediately.
+  const { validateSessionActive } = await import('@/lib/auth/session');
+  if (!(await validateSessionActive(session))) {
+    throw sessionExpiredError();
+  }
+
+  // Unparameterized client, as in accounts.ts: the typed
+  // `SupabaseClient<Database>` infers the select-string columns and
+  // resolves these workspaces rows to `never`, while the route's own
+  // read uses the untyped client — same query, same `as string` casts.
+  const supabase = (input.dbClient ?? getSupabaseAdminClient()) as
+    | SupabaseClient
+    | null;
+  if (!supabase) {
+    throw httpError(503, 'Database service unavailable');
+  }
+
+  try {
+    const { data: workspaces, error } = await supabase
+      .from('workspaces')
+      .select('id, owner_id, name, subdomain, created_at, updated_at')
+      .eq('owner_id', session.userId)
+      .order('created_at', { ascending: true });
+
+    if (error) {
+      console.error('[Workspaces API] Failed to fetch workspaces:', error);
+      throw httpError(500, error.message || 'Failed to fetch workspaces');
+    }
+
+    const rows = (workspaces || []).map((w) => ({
+      id: w.id as string,
+      ownerId: w.owner_id as string,
+      name: w.name as string,
+      subdomain: w.subdomain as string,
+      createdAt: w.created_at as string | undefined,
+      updatedAt: w.updated_at as string | undefined,
+    }));
+
+    // The route returned this payload unparsed; the data function parses
+    // it so the server-component caller is guaranteed the shape the page
+    // validates against (fetchServerFirst does not validate serverFn output).
+    return ListWorkspacesResponseSchema.parse({ workspaces: rows });
+  } catch (err) {
+    // ApiErrors carry the route's own status (e.g. 500 query failure);
+    // anything else is the route's 500 'Failed to retrieve workspaces',
+    // exactly as before.
+    if (isApiError(err)) throw err;
+    console.error('[Workspaces API] Unhandled GET exception:', err);
+    throw httpError(500, 'Failed to retrieve workspaces');
   }
 }
