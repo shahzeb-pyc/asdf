@@ -1310,14 +1310,23 @@ describe('spec 286 — route/data-function parity', () => {
   });
 
   it('workspaces list answers 401 for a suspended session', async () => {
-    // Part 1 asserts the data function only: the route still serves
-    // its own read here and gains the live-session check when it
-    // delegates in part 2 (same pattern as slice 2 Part 1).
+    // The route delegates to the data function (part 2), so the live
+    // session check the function applies now answers 401 on the route
+    // too — a suspended token gets the standard dead-session
+    // treatment instead of the list.
     const suspendedToken = await signSessionToken(
       { ...sessionPayload, status: 'suspended' },
       TEST_SECRET
     );
+    const suspendedCookie = `fbup_session=${suspendedToken}`;
     const suspendedSession = await verifySessionToken(suspendedToken, TEST_SECRET);
+    const routeRes = await getWorkspaces(
+      new NextRequest('http://localhost:3000/api/workspaces', {
+        headers: { cookie: suspendedCookie },
+      })
+    );
+    expect(routeRes.status).toBe(401);
+    expect(await routeRes.json()).toEqual({ error: 'Unauthorized' });
 
     await expect(
       listWorkspaces({ session: suspendedSession })
