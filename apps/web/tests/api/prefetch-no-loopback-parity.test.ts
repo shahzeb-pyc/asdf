@@ -1688,7 +1688,10 @@ const mediaListBody = (first: Record<string, unknown>, second: Record<string, un
   nextCursor: `2026-12-01T09:00:00.000Z|${mediaItemId2}`,
 });
 
-const mediaListQuery = (db: unknown) => ({
+const mediaListQuery = (
+  db: unknown,
+  overrides: Record<string, unknown> = {}
+) => ({
   session,
   subdomain: 'acme',
   sortBy: 'created_at' as const,
@@ -1696,7 +1699,30 @@ const mediaListQuery = (db: unknown) => ({
   limit: 2,
   offset: 0,
   dbClient: db as never,
+  ...overrides,
 });
+
+/** Two-row media fixture shared by the filter tests below. */
+const mediaListFixtureRows = () => {
+  const first = mediaItemRow({});
+  const second = mediaItemRow({
+    id: mediaItemId2,
+    name: 'morning-photo.jpg',
+    file_size: 98765,
+    mime_type: 'image/jpeg',
+    media_type: 'image',
+    url: 'https://example.com/media/morning-photo.jpg',
+    thumbnail_url: 'https://example.com/media/morning-photo-thumb.jpg',
+    duration_seconds: null,
+    aspect_ratio: '4:5',
+    caption_text: null,
+    width: 1080,
+    height: 1350,
+    created_at: '2026-12-01T09:00:00.000Z',
+    updated_at: '2026-12-01T09:00:00.000Z',
+  });
+  return { first, second };
+};
 
 function mediaListSupabase(
   rows: Array<Record<string, unknown>>,
@@ -1707,6 +1733,111 @@ function mediaListSupabase(
     from: (_table: string) =>
       supabaseChain({ data: rows, count, error: error ?? null }),
   } as unknown as SupabaseClient;
+}
+
+/** Supabase double that records every PostgREST call (method + args)
+ * so filter tests can assert the exact query the function builds —
+ * the plain `supabaseChain` double has no `is`/`not`/`neq`/`or`/`lt`/
+ * `limit` methods, so it cannot run the filtered branches at all. */
+function mediaListSupabaseRecording(
+  rows: Array<Record<string, unknown>>,
+  count: number | null,
+  error?: { message: string } | null
+) {
+  const calls: Array<[string, ...unknown[]]> = [];
+  const result = { data: rows, count, error: error ?? null };
+  const makeChain = () => {
+    const chain: Record<string, unknown> = {};
+    const record =
+      (method: string) =>
+      (...args: unknown[]) => {
+        calls.push([method, ...args]);
+        return chain;
+      };
+    chain.select = record('select');
+    chain.eq = record('eq');
+    chain.is = record('is');
+    chain.not = record('not');
+    chain.neq = record('neq');
+    chain.or = record('or');
+    chain.lt = record('lt');
+    chain.order = record('order');
+    chain.limit = record('limit');
+    chain.range = (...args: unknown[]) => {
+      calls.push(['range', ...args]);
+      return Promise.resolve(result);
+    };
+    chain.then = (onFulfilled: (value: unknown) => void) => onFulfilled(result);
+    return chain;
+  };
+  return {
+    client: {
+      from: (_table: string) => makeChain(),
+    } as unknown as SupabaseClient,
+    calls,
+  };
+}
+
+/** SQL-path media list parity: route + function return identical JSON,
+ * and the filter under test reached the SQL the double received. */
+async function expectMediaListSqlParity(
+  queryString: string,
+  queryOverrides: Record<string, unknown>,
+  sqlNeedle: string,
+  paramNeedle?: unknown
+) {
+  const { first, second } = mediaListFixtureRows();
+  const db = mockSqlDb([
+    ['COUNT(*)', [{ total: 2 }]],
+    ['SELECT * FROM media_items', [first, second]],
+  ]);
+  const res = await handleListMedia(
+    new NextRequest(`http://localhost:3000/api/tenant/acme/media${queryString}`, {
+      headers: { cookie },
+    }),
+    'acme',
+    db as never
+  );
+  expect(res.status).toBe(200);
+  const expected = mediaListBody(first, second);
+  expect(await res.json()).toEqual(expected);
+  expect(await listMediaItems(mediaListQuery(db, queryOverrides))).toEqual(expected);
+  const calls = (
+    db.query as unknown as { mock: { calls: Array<[string, unknown[]]> } }
+  ).mock.calls;
+  expect(calls.some(([sql]) => sql.includes(sqlNeedle))).toBe(true);
+  if (paramNeedle !== undefined) {
+    const countCall = calls.find(([sql]) => sql.includes('COUNT(*)'));
+    expect(countCall?.[1]).toContain(paramNeedle);
+  }
+  return calls;
+}
+
+/** Supabase-path media list parity: route + function return identical
+ * JSON, and both issued exactly the expected PostgREST calls. */
+async function expectMediaListSupabaseParity(
+  queryString: string,
+  queryOverrides: Record<string, unknown>,
+  expectedCalls: Array<[string, ...unknown[]]>
+) {
+  const { first, second } = mediaListFixtureRows();
+  const routeMock = mediaListSupabaseRecording([first, second], 2);
+  const res = await handleListMedia(
+    new NextRequest(`http://localhost:3000/api/tenant/acme/media${queryString}`, {
+      headers: { cookie },
+    }),
+    'acme',
+    routeMock.client
+  );
+  expect(res.status).toBe(200);
+  const expected = mediaListBody(first, second);
+  expect(await res.json()).toEqual(expected);
+  const fnMock = mediaListSupabaseRecording([first, second], 2);
+  expect(await listMediaItems(mediaListQuery(fnMock.client, queryOverrides))).toEqual(
+    expected
+  );
+  expect(routeMock.calls).toEqual(expectedCalls);
+  expect(fnMock.calls).toEqual(expectedCalls);
 }
 
 it('media list (SQL path): route and data function return identical JSON', async () => {
@@ -1871,6 +2002,405 @@ it('media list: route rejects an invalid limit with 400 (query validation stays 
   expect(await res.json()).toEqual(
     expect.objectContaining({ error: 'INVALID_QUERY' })
   );
+});
+
+// Spec 286 slice 4 Part 3 — listMediaItems filter coverage. The seven
+// tests above exercise only the default query, so every filter branch
+// below proves the filter reached the store on both paths (SQL text /
+// PostgREST calls) and that route and data function still agree.
+
+it('media list (SQL path): folderId=unorganized filters to unfiled items', async () => {
+  await expectMediaListSqlParity(
+    '?limit=2&folderId=unorganized',
+    { folderId: 'unorganized' },
+    'folder_id IS NULL'
+  );
+});
+
+it('media list (SQL path): folderId filters to one folder', async () => {
+  await expectMediaListSqlParity(
+    `?limit=2&folderId=${folderId}`,
+    { folderId },
+    'folder_id = $2',
+    folderId
+  );
+});
+
+it('media list (SQL path): mediaType filters by type', async () => {
+  await expectMediaListSqlParity(
+    '?limit=2&mediaType=image',
+    { mediaType: 'image' },
+    'media_type = $2',
+    'image'
+  );
+});
+
+it('media list (SQL path): aspectRatio filters by ratio', async () => {
+  await expectMediaListSqlParity(
+    '?limit=2&aspectRatio=16%3A9',
+    { aspectRatio: '16:9' },
+    'aspect_ratio = $2',
+    '16:9'
+  );
+});
+
+it('media list (SQL path): captionStatus=has_caption filters to captioned items', async () => {
+  await expectMediaListSqlParity(
+    '?limit=2&captionStatus=has_caption',
+    { captionStatus: 'has_caption' },
+    "caption_text IS NOT NULL AND BTRIM(caption_text) <> ''"
+  );
+});
+
+it('media list (SQL path): captionStatus=empty_caption filters to uncaptioned items', async () => {
+  await expectMediaListSqlParity(
+    '?limit=2&captionStatus=empty_caption',
+    { captionStatus: 'empty_caption' },
+    "(caption_text IS NULL OR BTRIM(caption_text) = '')"
+  );
+});
+
+it('media list (SQL path): search matches name or caption', async () => {
+  await expectMediaListSqlParity(
+    `?limit=2&search=${encodeURIComponent('sun%_set')}`,
+    { search: 'sun%_set' },
+    '(name ILIKE $2 OR caption_text ILIKE $2)',
+    '%sun%_set%'
+  );
+});
+
+it('media list (SQL path): postFormat=image keeps images only', async () => {
+  await expectMediaListSqlParity(
+    '?limit=2&postFormat=image',
+    { postFormat: 'image' },
+    "media_type = 'image'"
+  );
+});
+
+it('media list (SQL path): postFormat=reel keeps short videos only', async () => {
+  await expectMediaListSqlParity(
+    '?limit=2&postFormat=reel',
+    { postFormat: 'reel' },
+    "media_type = 'video' AND (duration_seconds IS NULL OR duration_seconds <= 90)"
+  );
+});
+
+it('media list (SQL path): postFormat=video keeps videos with no duration cap', async () => {
+  const calls = await expectMediaListSqlParity(
+    '?limit=2&postFormat=video',
+    { postFormat: 'video' },
+    "media_type = 'video'"
+  );
+  expect(calls.some(([sql]) => sql.includes('duration_seconds'))).toBe(false);
+});
+
+it('media list (SQL path): postFormat=story keeps small images and short videos', async () => {
+  await expectMediaListSqlParity(
+    '?limit=2&postFormat=story',
+    { postFormat: 'story' },
+    "((media_type = 'image' AND file_size <= 10485760) OR (media_type = 'video' AND (duration_seconds IS NULL OR duration_seconds <= 60)))"
+  );
+});
+
+it('media list (SQL path): cursor pages by keyset', async () => {
+  const { first, second } = mediaListFixtureRows();
+  const db = mockSqlDb([
+    ['COUNT(*)', [{ total: 2 }]],
+    ['SELECT * FROM media_items', [first, second]],
+  ]);
+  const cursor = `2026-12-01T10:00:00.000Z|${mediaItemId}`;
+  const res = await handleListMedia(
+    new NextRequest(
+      `http://localhost:3000/api/tenant/acme/media?limit=2&cursor=${encodeURIComponent(cursor)}`,
+      { headers: { cookie } }
+    ),
+    'acme',
+    db as never
+  );
+  expect(res.status).toBe(200);
+  const expected = mediaListBody(first, second);
+  expect(await res.json()).toEqual(expected);
+  expect(await listMediaItems(mediaListQuery(db, { cursor }))).toEqual(expected);
+  const calls = (
+    db.query as unknown as { mock: { calls: Array<[string, unknown[]]> } }
+  ).mock.calls;
+  const itemsSql =
+    calls.find(([sql]) => sql.includes('SELECT * FROM media_items'))?.[0] ?? '';
+  expect(itemsSql).toContain('created_at < $2');
+  expect(itemsSql).toContain('id < $3');
+  expect(itemsSql).toContain('ORDER BY created_at DESC, id DESC');
+  expect(itemsSql).not.toContain('OFFSET');
+});
+
+it('media list (SQL path): cursor without an id adds no keyset condition', async () => {
+  const { first, second } = mediaListFixtureRows();
+  const db = mockSqlDb([
+    ['COUNT(*)', [{ total: 2 }]],
+    ['SELECT * FROM media_items', [first, second]],
+  ]);
+  const cursor = '2026-12-01T10:00:00.000Z';
+  const res = await handleListMedia(
+    new NextRequest(
+      `http://localhost:3000/api/tenant/acme/media?limit=2&cursor=${encodeURIComponent(cursor)}`,
+      { headers: { cookie } }
+    ),
+    'acme',
+    db as never
+  );
+  expect(res.status).toBe(200);
+  const expected = mediaListBody(first, second);
+  expect(await res.json()).toEqual(expected);
+  expect(await listMediaItems(mediaListQuery(db, { cursor }))).toEqual(expected);
+  const calls = (
+    db.query as unknown as { mock: { calls: Array<[string, unknown[]]> } }
+  ).mock.calls;
+  const itemsSql =
+    calls.find(([sql]) => sql.includes('SELECT * FROM media_items'))?.[0] ?? '';
+  expect(itemsSql).not.toContain('created_at < $');
+  expect(itemsSql).toContain('ORDER BY created_at DESC, id DESC');
+  expect(itemsSql).not.toContain('OFFSET');
+});
+
+it('media list (SQL path): sortBy=name ascending orders by lower name', async () => {
+  await expectMediaListSqlParity(
+    '?limit=2&sortBy=name&sortOrder=asc',
+    { sortBy: 'name', sortOrder: 'asc' },
+    'ORDER BY LOWER(name) ASC'
+  );
+});
+
+it('media list (SQL path): sortBy=file_size orders by size', async () => {
+  await expectMediaListSqlParity(
+    '?limit=2&sortBy=file_size',
+    { sortBy: 'file_size' },
+    'ORDER BY file_size DESC'
+  );
+});
+
+// Supabase-path filter tests: the expected PostgREST call sequence is
+// the behaviour — the recording double returns the same rows whatever
+// the filters say, so the calls prove the filter was issued.
+const supabaseListHead: Array<[string, ...unknown[]]> = [
+  ['select', '*', { count: 'exact' }],
+  ['eq', 'user_id', userId],
+];
+const supabaseListOffsetTail: Array<[string, ...unknown[]]> = [
+  ['order', 'created_at', { ascending: false }],
+  ['range', 0, 1],
+];
+
+it('media list (Supabase path): folderId=unorganized filters to unfiled items', async () => {
+  await expectMediaListSupabaseParity(
+    '?limit=2&folderId=unorganized',
+    { folderId: 'unorganized' },
+    [...supabaseListHead, ['is', 'folder_id', null], ...supabaseListOffsetTail]
+  );
+});
+
+it('media list (Supabase path): folderId filters to one folder', async () => {
+  await expectMediaListSupabaseParity(
+    `?limit=2&folderId=${folderId}`,
+    { folderId },
+    [...supabaseListHead, ['eq', 'folder_id', folderId], ...supabaseListOffsetTail]
+  );
+});
+
+it('media list (Supabase path): mediaType filters by type', async () => {
+  await expectMediaListSupabaseParity(
+    '?limit=2&mediaType=image',
+    { mediaType: 'image' },
+    [...supabaseListHead, ['eq', 'media_type', 'image'], ...supabaseListOffsetTail]
+  );
+});
+
+it('media list (Supabase path): aspectRatio filters by ratio', async () => {
+  await expectMediaListSupabaseParity(
+    '?limit=2&aspectRatio=16%3A9',
+    { aspectRatio: '16:9' },
+    [...supabaseListHead, ['eq', 'aspect_ratio', '16:9'], ...supabaseListOffsetTail]
+  );
+});
+
+it('media list (Supabase path): captionStatus=has_caption filters to captioned items', async () => {
+  await expectMediaListSupabaseParity(
+    '?limit=2&captionStatus=has_caption',
+    { captionStatus: 'has_caption' },
+    [
+      ...supabaseListHead,
+      ['not', 'caption_text', 'is', null],
+      ['neq', 'caption_text', ''],
+      ...supabaseListOffsetTail,
+    ]
+  );
+});
+
+it('media list (Supabase path): captionStatus=empty_caption filters to uncaptioned items', async () => {
+  await expectMediaListSupabaseParity(
+    '?limit=2&captionStatus=empty_caption',
+    { captionStatus: 'empty_caption' },
+    [
+      ...supabaseListHead,
+      ['or', 'caption_text.is.null,caption_text.eq.'],
+      ...supabaseListOffsetTail,
+    ]
+  );
+});
+
+it('media list (Supabase path): search matches name or caption, escaped for PostgREST', async () => {
+  await expectMediaListSupabaseParity(
+    `?limit=2&search=${encodeURIComponent('sun%_set')}`,
+    { search: 'sun%_set' },
+    [
+      ...supabaseListHead,
+      ['or', 'name.ilike."%sun\\%\\_set%",caption_text.ilike."%sun\\%\\_set%"'],
+      ...supabaseListOffsetTail,
+    ]
+  );
+});
+
+it('media list (Supabase path): postFormat=image keeps images only', async () => {
+  await expectMediaListSupabaseParity(
+    '?limit=2&postFormat=image',
+    { postFormat: 'image' },
+    [...supabaseListHead, ['eq', 'media_type', 'image'], ...supabaseListOffsetTail]
+  );
+});
+
+it('media list (Supabase path): postFormat=reel keeps short videos only', async () => {
+  await expectMediaListSupabaseParity(
+    '?limit=2&postFormat=reel',
+    { postFormat: 'reel' },
+    [
+      ...supabaseListHead,
+      ['eq', 'media_type', 'video'],
+      ['or', 'duration_seconds.is.null,duration_seconds.lte.90'],
+      ...supabaseListOffsetTail,
+    ]
+  );
+});
+
+it('media list (Supabase path): postFormat=video keeps videos with no duration cap', async () => {
+  await expectMediaListSupabaseParity(
+    '?limit=2&postFormat=video',
+    { postFormat: 'video' },
+    [...supabaseListHead, ['eq', 'media_type', 'video'], ...supabaseListOffsetTail]
+  );
+});
+
+it('media list (Supabase path): postFormat=story keeps small images and short videos', async () => {
+  await expectMediaListSupabaseParity(
+    '?limit=2&postFormat=story',
+    { postFormat: 'story' },
+    [
+      ...supabaseListHead,
+      [
+        'or',
+        'and(media_type.eq.image,file_size.lte.10485760),and(media_type.eq.video,or(duration_seconds.is.null,duration_seconds.lte.60))',
+      ],
+      ...supabaseListOffsetTail,
+    ]
+  );
+});
+
+it('media list (Supabase path): cursor pages by keyset', async () => {
+  const cursor = `2026-12-01T10:00:00.000Z|${mediaItemId}`;
+  await expectMediaListSupabaseParity(
+    `?limit=2&cursor=${encodeURIComponent(cursor)}`,
+    { cursor },
+    [
+      ...supabaseListHead,
+      [
+        'or',
+        `created_at.lt.2026-12-01T10:00:00.000Z,and(created_at.eq.2026-12-01T10:00:00.000Z,id.lt.${mediaItemId})`,
+      ],
+      ['order', 'created_at', { ascending: false }],
+      ['order', 'id', { ascending: false }],
+      ['limit', 2],
+    ]
+  );
+});
+
+it('media list (Supabase path): cursor without an id falls back to created_at only', async () => {
+  const cursor = '2026-12-01T10:00:00.000Z';
+  await expectMediaListSupabaseParity(
+    `?limit=2&cursor=${encodeURIComponent(cursor)}`,
+    { cursor },
+    [
+      ...supabaseListHead,
+      ['lt', 'created_at', '2026-12-01T10:00:00.000Z'],
+      ['order', 'created_at', { ascending: false }],
+      ['order', 'id', { ascending: false }],
+      ['limit', 2],
+    ]
+  );
+});
+
+it('media list (Supabase path): sortBy=name ascending orders by name', async () => {
+  await expectMediaListSupabaseParity(
+    '?limit=2&sortBy=name&sortOrder=asc',
+    { sortBy: 'name', sortOrder: 'asc' },
+    [...supabaseListHead, ['order', 'name', { ascending: true }], ['range', 0, 1]]
+  );
+});
+
+it('media list (Supabase path): sortBy=file_size orders by size', async () => {
+  await expectMediaListSupabaseParity(
+    '?limit=2&sortBy=file_size',
+    { sortBy: 'file_size' },
+    [
+      ...supabaseListHead,
+      ['order', 'file_size', { ascending: false }],
+      ['range', 0, 1],
+    ]
+  );
+});
+
+it('media list answers 403 for a foreign tenant', async () => {
+  const res = await handleListMedia(
+    new NextRequest('http://localhost:3000/api/tenant/other-brand/media', {
+      headers: { cookie },
+    }),
+    'other-brand'
+  );
+  expect(res.status).toBe(403);
+  expect(await res.json()).toEqual({ error: 'Forbidden' });
+
+  await expect(
+    listMediaItems({
+      session,
+      subdomain: 'other-brand',
+      sortBy: 'created_at',
+      sortOrder: 'desc',
+      limit: 50,
+      offset: 0,
+    })
+  ).rejects.toMatchObject({ status: 403, message: 'Forbidden' });
+});
+
+it('media list answers 500 when the list query throws (SQL path catch-all)', async () => {
+  // A throwing double is not an ApiError: the data function fails
+  // loud with the structured 500 instead of letting the throw
+  // reject the handler. The route gains the same answer in Part 4,
+  // when it delegates to this function.
+  const db = {
+    query: vi.fn(() => Promise.reject(new Error('db exploded'))),
+  } as unknown as DatabaseClient;
+  await expect(listMediaItems(mediaListQuery(db))).rejects.toMatchObject({
+    status: 500,
+    message: 'Failed to list media',
+  });
+});
+
+it('media list answers 500 when the Supabase client throws (Supabase path catch-all)', async () => {
+  const db = {
+    from: () => {
+      throw new Error('db exploded');
+    },
+  } as unknown as SupabaseClient;
+  await expect(listMediaItems(mediaListQuery(db))).rejects.toMatchObject({
+    status: 500,
+    message: 'Failed to list media',
+  });
 });
 
 function queueItemsDb() {
