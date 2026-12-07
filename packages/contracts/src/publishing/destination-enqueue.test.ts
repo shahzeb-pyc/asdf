@@ -42,3 +42,55 @@ describe('DestinationEnqueueRequestSchema firstComment cap', () => {
     expect(parsed.success).toBe(true);
   });
 });
+
+describe('DestinationEnqueueRequestSchema AI content label (spec 293)', () => {
+  const mediaId = '22222222-2222-4222-8222-222222222222';
+  it('accepts isAiGenerated on a Facebook image post', () => {
+    const parsed = DestinationEnqueueRequestSchema.safeParse({
+      ...base,
+      kind: 'image',
+      mediaItemIds: [mediaId],
+      platformOptions: { isAiGenerated: true },
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.platformOptions).toEqual({ isAiGenerated: true });
+    }
+  });
+
+  it('accepts isAiGenerated on a Facebook video post', () => {
+    const parsed = DestinationEnqueueRequestSchema.safeParse({
+      ...base,
+      kind: 'video',
+      mediaItemIds: [mediaId],
+      platformOptions: { isAiGenerated: true },
+    });
+    expect(parsed.success).toBe(true);
+  });
+
+  it('rejects isAiGenerated on a Facebook text post', () => {
+    const parsed = DestinationEnqueueRequestSchema.safeParse({
+      ...base,
+      kind: 'text',
+      platformOptions: { isAiGenerated: true },
+    });
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) {
+      expect(
+        parsed.error.issues.some((issue) =>
+          issue.path.includes('isAiGenerated')
+        )
+      ).toBe(true);
+    }
+  });
+
+  it('rejects an unmodelled Facebook platformOptions key (strict schema kept)', () => {
+    const parsed = DestinationEnqueueRequestSchema.safeParse({
+      ...base,
+      kind: 'image',
+      mediaItemIds: [mediaId],
+      platformOptions: { isAiGenerated: true, surprise: true },
+    });
+    expect(parsed.success).toBe(false);
+  });
+});

@@ -332,6 +332,26 @@ function isPhotoStory(item: DatabaseUnifiedQueueItemRow): boolean {
   return /\.(?:jpe?g|png|gif|webp|avif)$/.test(url);
 }
 
+/**
+ * Spec 293: whether this queue item asked for the AI content label.
+ * Media formats only (image/reel/video) — a text or story item never
+ * carries the flag (the enqueue boundary refuses it on text), and the
+ * flag is the literal `true` in `platform_options`: absent, false, or
+ * any other value means off, so old rows and malformed values can
+ * never label a post by accident.
+ */
+function wantsAiGeneratedLabel(
+  item: DatabaseUnifiedQueueItemRow,
+  format: FacebookFormat
+): boolean {
+  if (format === 'text' || format === 'story') return false;
+  const options = (item.platform_options ?? {}) as Record<string, unknown>;
+  // Stored key is camelCase `isAiGenerated` (the enqueue options
+  // vocabulary); the Graph field `is_ai_generated` is only the wire
+  // name the client sends to Facebook. Do not confuse the two.
+  return options.isAiGenerated === true;
+}
+
 function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -410,6 +430,37 @@ export class FacebookPublisher implements Publisher {
       return this.failureOutcome(err, item.retry_count, effectiveMaxRetries);
     }
 
+    // Spec 293: AI content label — the post is live, so the label
+    // edit (v27, edit-only) runs on the new post id in this same run,
+    // before the first comment. A failure here never fails the
+    // publish: retrying the publish would double-post, so it settles
+    // as published-with-warning (the same shape as the first-comment
+    // failure below) — persisted in `detail`, carried in the publish
+    // log's warning, and logged loudly in Worker Logs. The step never
+    // throws and never flips destination/account status.
+    let aiLabelWarning: string | undefined;
+    let aiLabelDetail: Record<string, unknown> | undefined;
+    if (wantsAiGeneratedLabel(item, format)) {
+      try {
+        if (typeof this.client.setAiGenerated === 'function') {
+          await this.client.setAiGenerated({
+            postId: publishResult.postId,
+            accessToken,
+          });
+        }
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(
+          `[ai-label] item=${item.id} post=${publishResult.postId} failed: ${message}`
+        );
+        aiLabelWarning =
+          'Published, but the AI content label could not be applied — add it on Facebook for this post.';
+        aiLabelDetail = {
+          aiLabel: { attempted: true, applied: false, error: message },
+        };
+      }
+    }
+
     // Automated first comment — strictly forbidden on stories, exactly
     // as the old dispatcher: 3 attempts, and a failure after the post
     // is live settles as a comment warning on a published outcome,
@@ -443,7 +494,14 @@ export class FacebookPublisher implements Publisher {
       status: 'published',
       externalPostId: publishResult.postId,
       ...(externalCommentId !== undefined ? { externalCommentId } : {}),
-      ...(commentWarning ? { commentWarning } : {}),
+      ...([aiLabelWarning, commentWarning].filter(Boolean).length > 0
+        ? {
+            commentWarning: [aiLabelWarning, commentWarning]
+              .filter(Boolean)
+              .join(' '),
+          }
+        : {}),
+      ...(aiLabelDetail !== undefined ? { detail: aiLabelDetail } : {}),
       ...(rateUsagePct !== undefined ? { rateUsagePct } : {}),
     };
   }

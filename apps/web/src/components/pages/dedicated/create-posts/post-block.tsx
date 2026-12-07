@@ -30,6 +30,7 @@ import Image from 'next/image';
 import { ImageIcon, XIcon } from 'lucide-react';
 
 import { Button } from '@/components/shared/ui/button';
+import { Switch } from '@/components/shared/ui/switch';
 import { Textarea } from '@/components/shared/ui/textarea';
 import {
   composerTextLimitForType,
@@ -60,6 +61,11 @@ export interface PostBlockProps {
    *  back to the composer's composer-wide value at queue time". */
   firstComment: string;
   onFirstCommentChange: (value: string) => void;
+  /** Spec 293: this block's AI content label (dialogue state, keyed
+   *  by id — same pattern as the first comment). Shown only when the
+   *  block has media attached; off by default. */
+  aiGenerated: boolean;
+  onAiGeneratedChange: (value: boolean) => void;
 }
 
 export function PostBlock({
@@ -73,6 +79,8 @@ export function PostBlock({
   onRemove,
   firstComment,
   onFirstCommentChange,
+  aiGenerated,
+  onAiGeneratedChange,
 }: Readonly<PostBlockProps>) {
   // Collapsed until opened or filled: a full textarea on every block
   // would double the composer's height for a rarely-used field. The
@@ -208,6 +216,29 @@ export function PostBlock({
             Removing the media keeps this caption — the post becomes a
             text post.
           </p>
+          {/* Spec 293: per-post AI content label, media posts only.
+              It lives here, below the attached media, and nowhere
+              else: a block with no media renders no toggle at all.
+              Off by default; the dialogue owns the value. */}
+          <div className="mt-3 flex items-start justify-between gap-3">
+            <span className="min-w-0">
+              <span className="block text-body font-semibold text-ink">
+                Label as AI-generated content
+              </span>
+              <span className="mt-1 block text-metadata text-ink-sub">
+                Facebook shows an AI content label on this post. Turn
+                it on for photorealistic images, video or realistic
+                audio made with AI.
+              </span>
+            </span>
+            <Switch
+              data-testid="create-posts-block-ai-label-switch"
+              aria-label="Label as AI-generated content"
+              checked={aiGenerated}
+              disabled={disabled}
+              onCheckedChange={onAiGeneratedChange}
+            />
+          </div>
         </>
       ) : null}
 
