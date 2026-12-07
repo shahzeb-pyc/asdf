@@ -24,6 +24,7 @@ import { handleListQueueSlots } from '../../src/app/api/tenant/[subdomain]/pages
 import { GET as getByoc } from '../../src/app/api/tenant/[subdomain]/settings/byoc/route';
 import { GET as getPlatformCredentialsRoute } from '../../src/app/api/tenant/[subdomain]/settings/platform-credentials/[platform]/route';
 import { GET as getWorkspaces } from '../../src/app/api/workspaces/route';
+import { handleListFolders } from '../../src/app/api/tenant/[subdomain]/media/folders/route';
 import {
   getFacebookPageDetail,
   listFacebookPages,
@@ -36,6 +37,7 @@ import {
   listThreadsAccounts,
 } from '../../src/lib/server/accounts';
 import { getByocSettings, getPlatformCredentials, listWorkspaces } from '../../src/lib/server/settings';
+import { listMediaFolders } from '../../src/lib/server/media';
 import { createMockSupabasePages } from '../helpers/mock-supabase-pages';
 import * as authClients from '@/lib/auth/clients';
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -1362,6 +1364,252 @@ describe('spec 286 — route/data-function parity', () => {
     });
   });
 
+  const folderId = '22222222-2222-4222-a222-222222222222';
+  const childFolderId = '33333333-3333-4333-a333-333333333333';
+
+  /** SQL-path folder row: the grouped query's counts ride along. */
+  function folderRow(overrides: Record<string, unknown>) {
+    return {
+      id: folderId,
+      user_id: userId,
+      parent_id: null,
+      name: 'Spring Campaigns',
+      item_count: 8,
+      subfolder_count: 2,
+      created_at: '2026-10-07T10:00:00.000Z',
+      updated_at: '2026-10-07T10:00:00.000Z',
+      ...overrides,
+    };
+  }
+
+  /** Supabase-path folder row: the raw table shape, counts tallied in JS. */
+  function folderTableRow(overrides: Record<string, unknown>) {
+    return {
+      id: folderId,
+      user_id: userId,
+      parent_id: null,
+      name: 'Spring Campaigns',
+      created_at: '2026-10-07T10:00:00.000Z',
+      updated_at: '2026-10-07T10:00:00.000Z',
+      ...overrides,
+    };
+  }
+
+  /** Thenable PostgREST-shaped chain resolving to a canned result. */
+  function supabaseChain(result: { data: unknown; error: unknown }) {
+    const chain: Record<string, unknown> = {};
+    const self = () => chain;
+    chain.select = self;
+    chain.eq = self;
+    chain.order = self;
+    chain.range = () => Promise.resolve(result);
+    chain.then = (onFulfilled: (value: unknown) => void) =>
+      onFulfilled(result);
+    return chain;
+  }
+
+  function foldersSupabase(
+    folders: Array<Record<string, unknown>>,
+    itemFolderIds: Array<string | null>,
+    error?: { message: string } | null
+  ) {
+    return {
+      from: (table: string) => {
+        if (table === 'media_folders') {
+          return supabaseChain({ data: folders, error: error ?? null });
+        }
+        return supabaseChain({
+          data: itemFolderIds.map((folder_id) => ({ folder_id })),
+          error: error ?? null,
+        });
+      },
+    } as unknown as SupabaseClient;
+  }
+
+  function foldersListDb() {
+    return mockSqlDb([
+      [
+        'FROM media_folders',
+        [
+          folderRow({}),
+          folderRow({
+            id: childFolderId,
+            parent_id: folderId,
+            name: 'Week 1 Reels',
+            item_count: 4,
+            subfolder_count: 0,
+            created_at: '2026-10-08T10:00:00.000Z',
+            updated_at: '2026-10-08T10:00:00.000Z',
+          }),
+        ],
+      ],
+      ['folder_id IS NULL', [{ unorganized_count: 3 }]],
+    ]);
+  }
+
+  it('media folders list (SQL path): route and data function return identical JSON', async () => {
+    const db = foldersListDb();
+    const req = new NextRequest('http://localhost:3000/api/tenant/acme/media/folders', {
+      headers: { cookie },
+    });
+    const routeRes = await handleListFolders(req, 'acme', db);
+    expect(routeRes.status).toBe(200);
+    const routeJson = await routeRes.json();
+
+    const data = await listMediaFolders({ session, subdomain: 'acme', dbClient: db });
+    expect(data).toEqual(routeJson);
+    expect(data).toEqual({
+      folders: [
+        {
+          id: folderId,
+          userId,
+          parentId: null,
+          name: 'Spring Campaigns',
+          itemCount: 8,
+          subfolderCount: 2,
+          createdAt: '2026-10-07T10:00:00.000Z',
+          updatedAt: '2026-10-07T10:00:00.000Z',
+        },
+        {
+          id: childFolderId,
+          userId,
+          parentId: folderId,
+          name: 'Week 1 Reels',
+          itemCount: 4,
+          subfolderCount: 0,
+          createdAt: '2026-10-08T10:00:00.000Z',
+          updatedAt: '2026-10-08T10:00:00.000Z',
+        },
+      ],
+      unorganizedCount: 3,
+    });
+  });
+
+  it('media folders list (Supabase path): route and data function return identical JSON', async () => {
+    const mock = foldersSupabase(
+      [
+        folderTableRow({}),
+        folderTableRow({
+          id: childFolderId,
+          parent_id: folderId,
+          name: 'Week 1 Reels',
+          created_at: '2026-10-08T10:00:00.000Z',
+          updated_at: '2026-10-08T10:00:00.000Z',
+        }),
+      ],
+      // Two items in Spring, one in Week 1, one unorganized.
+      [folderId, folderId, childFolderId, null]
+    );
+    const req = new NextRequest('http://localhost:3000/api/tenant/acme/media/folders', {
+      headers: { cookie },
+    });
+    const routeRes = await handleListFolders(req, 'acme', mock);
+    expect(routeRes.status).toBe(200);
+    const routeJson = await routeRes.json();
+
+    const data = await listMediaFolders({ session, subdomain: 'acme', dbClient: mock });
+    expect(data).toEqual(routeJson);
+    expect(data).toEqual({
+      folders: [
+        {
+          id: folderId,
+          userId,
+          parentId: null,
+          name: 'Spring Campaigns',
+          itemCount: 2,
+          subfolderCount: 1,
+          createdAt: '2026-10-07T10:00:00.000Z',
+          updatedAt: '2026-10-07T10:00:00.000Z',
+        },
+        {
+          id: childFolderId,
+          userId,
+          parentId: folderId,
+          name: 'Week 1 Reels',
+          itemCount: 1,
+          subfolderCount: 0,
+          createdAt: '2026-10-08T10:00:00.000Z',
+          updatedAt: '2026-10-08T10:00:00.000Z',
+        },
+      ],
+      unorganizedCount: 1,
+    });
+  });
+
+  it('media folders list answers 401 without a session', async () => {
+    const req = new NextRequest('http://localhost:3000/api/tenant/acme/media/folders');
+    const routeRes = await handleListFolders(req, 'acme');
+    expect(routeRes.status).toBe(401);
+    expect(await routeRes.json()).toEqual({ error: 'Unauthorized' });
+
+    await expect(
+      listMediaFolders({ session: null, subdomain: 'acme' })
+    ).rejects.toMatchObject({ status: 401 });
+  });
+
+  it('media folders list answers 401 for a suspended session', async () => {
+    const suspendedToken = await signSessionToken(
+      { ...sessionPayload, status: 'suspended' },
+      TEST_SECRET
+    );
+    const suspendedCookie = `fbup_session=${suspendedToken}`;
+    const suspendedSession = await verifySessionToken(suspendedToken, TEST_SECRET);
+    const routeRes = await handleListFolders(
+      new NextRequest('http://localhost:3000/api/tenant/acme/media/folders', {
+        headers: { cookie: suspendedCookie },
+      }),
+      'acme'
+    );
+    expect(routeRes.status).toBe(401);
+    expect(await routeRes.json()).toEqual({ error: 'Unauthorized' });
+
+    await expect(
+      listMediaFolders({ session: suspendedSession, subdomain: 'acme' })
+    ).rejects.toMatchObject({ status: 401 });
+  });
+
+  it('media folders list answers 500 when the database client is unavailable', async () => {
+    vi.spyOn(authClients, 'getSupabaseAdminClient').mockReturnValue(null as never);
+    const routeRes = await handleListFolders(
+      new NextRequest('http://localhost:3000/api/tenant/acme/media/folders', {
+        headers: { cookie },
+      }),
+      'acme'
+    );
+    expect(routeRes.status).toBe(500);
+    expect(await routeRes.json()).toEqual({ error: 'Database service unavailable' });
+
+    await expect(listMediaFolders({ session, subdomain: 'acme' })).rejects.toMatchObject({
+      status: 500,
+      message: 'Database service unavailable',
+    });
+  });
+
+  it('media folders list answers 500 when the query fails', async () => {
+    const mock = foldersSupabase([], [], { message: 'boom' });
+    const req = new NextRequest('http://localhost:3000/api/tenant/acme/media/folders', {
+      headers: { cookie },
+    });
+    const routeRes = await handleListFolders(req, 'acme', mock);
+    expect(routeRes.status).toBe(500);
+    // Deliberate divergence, fail-loud by design (see media.ts): the
+    // route used to answer `{ error: 'INTERNAL_ERROR', message:
+    // 'Failed to list folders' }`, which the ApiError ladder cannot
+    // reproduce — same status 500, same message, no INTERNAL_ERROR
+    // code. No caller branches on that code.
+    expect(await routeRes.json()).toEqual({
+      error: 'INTERNAL_ERROR',
+      message: 'Failed to list folders',
+    });
+
+    await expect(
+      listMediaFolders({ session, subdomain: 'acme', dbClient: mock })
+    ).rejects.toMatchObject({
+      status: 500,
+      message: 'Failed to list folders',
+    });
+  });
+
   function queueItemsDb() {
     return mockSqlDb([
       ['FROM workspaces', [{ id: 'ws_123', owner_id: userId }]],
@@ -1598,11 +1846,19 @@ describe('spec 286 — route/data-function parity', () => {
     ).rejects.toMatchObject({ status: 404, message: 'Page not found' });
   });
 
-  it('all eight reads answer 401 without a session', async () => {
+  it('all nine reads answer 401 without a session', async () => {
     const db = pagesListDb();
     const anonReq = (url: string) => new NextRequest(url);
     expect(
       (await getWorkspaces(anonReq('http://localhost:3000/api/workspaces'))).status
+    ).toBe(401);
+    expect(
+      (
+        await handleListFolders(
+          anonReq('http://localhost:3000/api/tenant/acme/media/folders'),
+          'acme'
+        )
+      ).status
     ).toBe(401);
     expect(
       (await handleListPages(anonReq('http://localhost:3000/api/tenant/acme/pages'), 'acme', db)).status
@@ -1686,5 +1942,8 @@ describe('spec 286 — route/data-function parity', () => {
     await expect(listWorkspaces({ session: null })).rejects.toMatchObject({
       status: 401,
     });
+    await expect(
+      listMediaFolders({ session: null, subdomain: 'acme' })
+    ).rejects.toMatchObject({ status: 401 });
   });
 });
