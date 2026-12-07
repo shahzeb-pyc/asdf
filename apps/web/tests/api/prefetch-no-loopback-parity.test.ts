@@ -1592,14 +1592,13 @@ describe('spec 286 — route/data-function parity', () => {
     });
     const routeRes = await handleListFolders(req, 'acme', mock);
     expect(routeRes.status).toBe(500);
-    // Deliberate divergence, fail-loud by design (see media.ts): the
-    // route used to answer `{ error: 'INTERNAL_ERROR', message:
-    // 'Failed to list folders' }`, which the ApiError ladder cannot
-    // reproduce — same status 500, same message, no INTERNAL_ERROR
-    // code. No caller branches on that code.
+    // Part 2: the route delegates to the data function, so the
+    // Supabase failure now answers through the ApiError ladder —
+    // `{ error: 'Failed to list folders' }` — instead of the old
+    // inline `{ error: 'INTERNAL_ERROR', message }` body (same
+    // status 500, same message; no caller branches on that code).
     expect(await routeRes.json()).toEqual({
-      error: 'INTERNAL_ERROR',
-      message: 'Failed to list folders',
+      error: 'Failed to list folders',
     });
 
     await expect(
