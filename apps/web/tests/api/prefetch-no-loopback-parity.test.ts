@@ -25,6 +25,7 @@ import { GET as getByoc } from '../../src/app/api/tenant/[subdomain]/settings/by
 import { GET as getPlatformCredentialsRoute } from '../../src/app/api/tenant/[subdomain]/settings/platform-credentials/[platform]/route';
 import { GET as getWorkspaces } from '../../src/app/api/workspaces/route';
 import { handleListFolders } from '../../src/app/api/tenant/[subdomain]/media/folders/route';
+import { handleListMedia } from '../../src/app/api/tenant/[subdomain]/media/route';
 import {
   getFacebookPageDetail,
   listFacebookPages,
@@ -38,6 +39,7 @@ import {
 } from '../../src/lib/server/accounts';
 import { getByocSettings, getPlatformCredentials, listWorkspaces } from '../../src/lib/server/settings';
 import { listMediaFolders } from '../../src/lib/server/media';
+import { listMediaItems } from '../../src/lib/server/media';
 import { createMockSupabasePages } from '../helpers/mock-supabase-pages';
 import * as authClients from '@/lib/auth/clients';
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -1396,7 +1398,11 @@ describe('spec 286 — route/data-function parity', () => {
   }
 
   /** Thenable PostgREST-shaped chain resolving to a canned result. */
-  function supabaseChain(result: { data: unknown; error: unknown }) {
+  function supabaseChain(result: {
+    data: unknown;
+    error: unknown;
+    count?: number | null;
+  }) {
     const chain: Record<string, unknown> = {};
     const self = () => chain;
     chain.select = self;
@@ -1609,7 +1615,265 @@ describe('spec 286 — route/data-function parity', () => {
     });
   });
 
-  function queueItemsDb() {
+  const mediaItemId = '44444444-4444-4444-a444-444444444444';
+const mediaItemId2 = '44444444-4444-4444-a444-444444444443';
+const mediaItemRow = (overrides: Record<string, unknown>) => ({
+  id: mediaItemId,
+  user_id: userId,
+  folder_id: folderId,
+  name: 'sunset-reel.mp4',
+  file_size: 123456,
+  mime_type: 'video/mp4',
+  media_type: 'video',
+  storage_key: 'users/acme/media/sunset-reel.mp4',
+  url: 'https://example.com/media/sunset-reel.mp4',
+  thumbnail_key: 'users/acme/thumbnails/sunset-reel.jpg',
+  thumbnail_url: 'https://example.com/media/sunset-reel-thumb.jpg',
+  duration_seconds: 45,
+  aspect_ratio: '9:16',
+  caption_text: 'Sunset vibes',
+  width: 1080,
+  height: 1920,
+  created_at: '2026-12-01T10:00:00.000Z',
+  updated_at: '2026-12-01T10:00:00.000Z',
+  ...overrides,
+});
+
+const mediaListBody = (first: Record<string, unknown>, second: Record<string, unknown>) => ({
+  items: [
+    {
+      id: first.id,
+      userId: first.user_id,
+      folderId: first.folder_id,
+      name: first.name,
+      fileSize: first.file_size,
+      mimeType: first.mime_type,
+      mediaType: first.media_type,
+      storageKey: first.storage_key,
+      url: first.url,
+      thumbnailKey: first.thumbnail_key,
+      thumbnailUrl: first.thumbnail_url,
+      durationSeconds: first.duration_seconds,
+      aspectRatio: first.aspect_ratio,
+      captionText: first.caption_text,
+      width: first.width,
+      height: first.height,
+      createdAt: '2026-12-01T10:00:00.000Z',
+      updatedAt: '2026-12-01T10:00:00.000Z',
+    },
+    {
+      id: second.id,
+      userId: second.user_id,
+      folderId: second.folder_id,
+      name: second.name,
+      fileSize: second.file_size,
+      mimeType: second.mime_type,
+      mediaType: second.media_type,
+      storageKey: second.storage_key,
+      url: second.url,
+      thumbnailKey: second.thumbnail_key,
+      thumbnailUrl: second.thumbnail_url,
+      durationSeconds: second.duration_seconds,
+      aspectRatio: second.aspect_ratio,
+      captionText: second.caption_text,
+      width: second.width,
+      height: second.height,
+      createdAt: '2026-12-01T09:00:00.000Z',
+      updatedAt: '2026-12-01T09:00:00.000Z',
+    },
+  ],
+  total: 2,
+  limit: 2,
+  offset: 0,
+  nextCursor: `2026-12-01T09:00:00.000Z|${mediaItemId2}`,
+});
+
+const mediaListQuery = (db: unknown) => ({
+  session,
+  subdomain: 'acme',
+  sortBy: 'created_at' as const,
+  sortOrder: 'desc' as const,
+  limit: 2,
+  offset: 0,
+  dbClient: db as never,
+});
+
+function mediaListSupabase(
+  rows: Array<Record<string, unknown>>,
+  count: number | null,
+  error?: { message: string } | null
+) {
+  return {
+    from: (_table: string) =>
+      supabaseChain({ data: rows, count, error: error ?? null }),
+  } as unknown as SupabaseClient;
+}
+
+it('media list (SQL path): route and data function return identical JSON', async () => {
+  const first = mediaItemRow({});
+  const second = mediaItemRow({
+    id: mediaItemId2,
+    name: 'morning-photo.jpg',
+    file_size: 98765,
+    mime_type: 'image/jpeg',
+    media_type: 'image',
+    url: 'https://example.com/media/morning-photo.jpg',
+    thumbnail_url: 'https://example.com/media/morning-photo-thumb.jpg',
+    duration_seconds: null,
+    aspect_ratio: '4:5',
+    caption_text: null,
+    width: 1080,
+    height: 1350,
+    created_at: '2026-12-01T09:00:00.000Z',
+    updated_at: '2026-12-01T09:00:00.000Z',
+  });
+  const db = mockSqlDb([
+    ['COUNT(*)', [{ total: 2 }]],
+    ['SELECT * FROM media_items', [first, second]],
+  ]);
+  const res = await handleListMedia(
+    new NextRequest('http://localhost:3000/api/tenant/acme/media?limit=2', {
+      headers: { cookie: cookie },
+    }),
+    'acme',
+    db as never
+  );
+  expect(res.status).toBe(200);
+  const expected = mediaListBody(first, second);
+  expect(await res.json()).toEqual(expected);
+  expect(await listMediaItems(mediaListQuery(db))).toEqual(expected);
+});
+
+it('media list (Supabase path): route and data function return identical JSON', async () => {
+  const first = mediaItemRow({});
+  const second = mediaItemRow({
+    id: mediaItemId2,
+    name: 'morning-photo.jpg',
+    file_size: 98765,
+    mime_type: 'image/jpeg',
+    media_type: 'image',
+    url: 'https://example.com/media/morning-photo.jpg',
+    thumbnail_url: 'https://example.com/media/morning-photo-thumb.jpg',
+    duration_seconds: null,
+    aspect_ratio: '4:5',
+    caption_text: null,
+    width: 1080,
+    height: 1350,
+    created_at: '2026-12-01T09:00:00.000Z',
+    updated_at: '2026-12-01T09:00:00.000Z',
+  });
+  const db = mediaListSupabase([first, second], 2);
+  const res = await handleListMedia(
+    new NextRequest('http://localhost:3000/api/tenant/acme/media?limit=2', {
+      headers: { cookie: cookie },
+    }),
+    'acme',
+    db
+  );
+  expect(res.status).toBe(200);
+  const expected = mediaListBody(first, second);
+  expect(await res.json()).toEqual(expected);
+  expect(await listMediaItems(mediaListQuery(db))).toEqual(expected);
+});
+
+it('media list answers 401 without a session', async () => {
+  const res = await handleListMedia(
+    new NextRequest('http://localhost:3000/api/tenant/acme/media'),
+    'acme'
+  );
+  expect(res.status).toBe(401);
+  await expect(
+    listMediaItems({
+      session: null,
+      subdomain: 'acme',
+      sortBy: 'created_at',
+      sortOrder: 'desc',
+      limit: 50,
+      offset: 0,
+    })
+  ).rejects.toMatchObject({ status: 401 });
+});
+
+it('media list answers 401 for a suspended session', async () => {
+  const suspendedToken = await signSessionToken(
+    { ...sessionPayload, status: 'suspended' },
+    TEST_SECRET
+  );
+  const suspendedCookie = `fbup_session=${suspendedToken}`;
+  const suspendedSession = await verifySessionToken(suspendedToken, TEST_SECRET);
+  const res = await handleListMedia(
+    new NextRequest('http://localhost:3000/api/tenant/acme/media', {
+      headers: { cookie: suspendedCookie },
+    }),
+    'acme'
+  );
+  expect(res.status).toBe(401);
+  await expect(
+    listMediaItems({
+      session: suspendedSession,
+      subdomain: 'acme',
+      sortBy: 'created_at',
+      sortOrder: 'desc',
+      limit: 50,
+      offset: 0,
+    })
+  ).rejects.toMatchObject({ status: 401 });
+});
+
+it('media list answers 500 when the database client is unavailable', async () => {
+  vi.spyOn(authClients, 'getSupabaseAdminClient').mockReturnValue(null as never);
+  const res = await handleListMedia(
+    new NextRequest('http://localhost:3000/api/tenant/acme/media', {
+      headers: { cookie: cookie },
+    }),
+    'acme'
+  );
+  expect(res.status).toBe(500);
+  expect(await res.json()).toEqual({ error: 'Database service unavailable' });
+  vi.spyOn(authClients, 'getSupabaseAdminClient').mockReturnValue(null as never);
+  await expect(
+    listMediaItems({
+      session,
+      subdomain: 'acme',
+      sortBy: 'created_at',
+      sortOrder: 'desc',
+      limit: 50,
+      offset: 0,
+    })
+  ).rejects.toMatchObject({ status: 500, message: 'Database service unavailable' });
+});
+
+it('media list answers 500 when the query fails', async () => {
+  const db = mediaListSupabase([], null, { message: 'boom' });
+  const res = await handleListMedia(
+    new NextRequest('http://localhost:3000/api/tenant/acme/media', {
+      headers: { cookie: cookie },
+    }),
+    'acme',
+    db
+  );
+  expect(res.status).toBe(500);
+  expect(await res.json()).toEqual({ error: 'boom' });
+  await expect(listMediaItems(mediaListQuery(db))).rejects.toMatchObject({
+    status: 500,
+    message: 'boom',
+  });
+});
+
+it('media list: route rejects an invalid limit with 400 (query validation stays in the route)', async () => {
+  const res = await handleListMedia(
+    new NextRequest('http://localhost:3000/api/tenant/acme/media?limit=0', {
+      headers: { cookie: cookie },
+    }),
+    'acme'
+  );
+  expect(res.status).toBe(400);
+  expect(await res.json()).toEqual(
+    expect.objectContaining({ error: 'INVALID_QUERY' })
+  );
+});
+
+function queueItemsDb() {
     return mockSqlDb([
       ['FROM workspaces', [{ id: 'ws_123', owner_id: userId }]],
       ['AS total', [{ total: 2 }]],
@@ -1845,7 +2109,7 @@ describe('spec 286 — route/data-function parity', () => {
     ).rejects.toMatchObject({ status: 404, message: 'Page not found' });
   });
 
-  it('all nine reads answer 401 without a session', async () => {
+  it('all ten reads answer 401 without a session', async () => {
     const db = pagesListDb();
     const anonReq = (url: string) => new NextRequest(url);
     expect(
@@ -1855,6 +2119,14 @@ describe('spec 286 — route/data-function parity', () => {
       (
         await handleListFolders(
           anonReq('http://localhost:3000/api/tenant/acme/media/folders'),
+          'acme'
+        )
+      ).status
+    ).toBe(401);
+    expect(
+      (
+        await handleListMedia(
+          anonReq('http://localhost:3000/api/tenant/acme/media'),
           'acme'
         )
       ).status
@@ -1943,6 +2215,16 @@ describe('spec 286 — route/data-function parity', () => {
     });
     await expect(
       listMediaFolders({ session: null, subdomain: 'acme' })
+    ).rejects.toMatchObject({ status: 401 });
+    await expect(
+      listMediaItems({
+        session: null,
+        subdomain: 'acme',
+        sortBy: 'created_at',
+        sortOrder: 'desc',
+        limit: 50,
+        offset: 0,
+      })
     ).rejects.toMatchObject({ status: 401 });
   });
 });

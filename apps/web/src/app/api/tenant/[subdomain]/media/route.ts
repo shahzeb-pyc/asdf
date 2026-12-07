@@ -13,14 +13,12 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 /**
  * Sanitizes and escapes user search input for safe interpolation into PostgREST `.or()` filter strings.
  */
-export function sanitizePostgrestSearchPattern(input: string): string {
-  const escaped = input
-    .replaceAll('\\', '\\\\')
-    .replaceAll('"', '\\"')
-    .replaceAll('%', '\\%')
-    .replaceAll('_', '\\_');
-  return `"%${escaped}%"`;
-}
+import { sanitizePostgrestSearchPattern } from '@/lib/server/media';
+
+// Re-exported from the data-function module (moved there with the
+// list read in spec 286 slice 4 Part 3); kept here so the existing
+// `media-list-filter` test import keeps working.
+export { sanitizePostgrestSearchPattern } from '@/lib/server/media';
 
 
 /** Media row as the handlers consume it (spec 137 §3.7): the contracts
