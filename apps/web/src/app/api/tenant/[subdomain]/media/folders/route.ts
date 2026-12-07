@@ -1,10 +1,11 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import {
   CreateFolderRequestSchema,
-  FolderListResponseSchema,
   FolderResponseSchema,
   type DatabaseClient,
 } from '@fbuploadpro/contracts';
+import { listMediaFolders } from '@/lib/server/media';
+import { tenantErrorResponse } from '@/lib/server/tenant-session';
 import { isLegacyClient, getRouteSupabase } from '@/lib/route-auth';
 import { resolveTenantSession } from '@/lib/agent-auth';
 import { logServerError } from '@/lib/server-analytics';
@@ -15,6 +16,17 @@ import {
 } from '@/lib/billing/storage-quota';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
+/**
+ * Thin transport wrapper (spec 286 slice 4 Part 2): resolves the
+ * tenant session (cookie or agent key, as before) and delegates the
+ * read to `listMediaFolders`. Kept as the exported seam the API
+ * tests call directly — the response is identical to before the
+ * move, except a Supabase query failure now answers
+ * `{ error: 'Failed to list folders' }` instead of
+ * `{ error: 'INTERNAL_ERROR', message: 'Failed to list folders' }`
+ * (same status 500; no caller branches on the code — see
+ * `lib/server/media.ts`).
+ */
 export async function handleListFolders(
   request: NextRequest,
   subdomain: string,
@@ -26,154 +38,12 @@ export async function handleListFolders(
   if ('errorResponse' in resolved) return resolved.errorResponse;
   const session = resolved.session;
 
-  if (isLegacyClient(dbClient)) {
-    const folderRows = (await dbClient.query(
-      `SELECT 
-         f.id,
-         f.user_id,
-         f.parent_id,
-         f.name,
-         COALESCE(COUNT(DISTINCT m.id), 0)::int AS item_count,
-         COALESCE(COUNT(DISTINCT sf.id), 0)::int AS subfolder_count,
-         f.created_at,
-         f.updated_at
-       FROM media_folders f
-       LEFT JOIN media_items m ON m.folder_id = f.id AND m.user_id = f.user_id
-       LEFT JOIN media_folders sf ON sf.parent_id = f.id AND sf.user_id = f.user_id
-       WHERE f.user_id = $1
-       GROUP BY f.id, f.user_id, f.parent_id, f.name, f.created_at, f.updated_at
-       ORDER BY f.name ASC`,
-      [session.userId]
-    )) as Record<string, unknown>[];
-
-    const unorganizedRows = (await dbClient.query(
-      `SELECT COUNT(*)::int AS unorganized_count
-       FROM media_items
-       WHERE user_id = $1 AND folder_id IS NULL`,
-      [session.userId]
-    )) as Record<string, unknown>[];
-
-    const unorganizedCount = Number(unorganizedRows[0]?.unorganized_count ?? 0);
-
-    const folders = folderRows.map((row) => ({
-      id: row.id,
-      userId: row.user_id,
-      parentId: row.parent_id ?? null,
-      name: row.name,
-      itemCount: Number(row.item_count ?? 0),
-      subfolderCount: Number(row.subfolder_count ?? 0),
-      createdAt: new Date(row.created_at as string).toISOString(),
-      updatedAt: new Date(row.updated_at as string).toISOString(),
-    }));
-
-    const responsePayload = FolderListResponseSchema.parse({
-      folders,
-      unorganizedCount,
-    });
-
-    return NextResponse.json(responsePayload);
+  try {
+    const data = await listMediaFolders({ session, subdomain, dbClient });
+    return NextResponse.json(data);
+  } catch (error) {
+    return tenantErrorResponse(error);
   }
-
-  const supabase = getRouteSupabase(dbClient);
-  if (!supabase) {
-    return NextResponse.json({ error: 'Database service unavailable' }, { status: 500 });
-  }
-
-  // Paged, never truncated: PostgREST silently caps an unpaged
-  // select at 1,000 rows, so both the folder list and the item
-  // tally below are fetched in 1,000-row pages (facets pattern).
-  // The legacy-SQL branch above is already a single grouped query
-  // with no such cap.
-  const folderRows: Array<{
-    id: string;
-    user_id: string;
-    parent_id: string | null;
-    name: string;
-    created_at: string;
-    updated_at: string;
-  }> = [];
-  {
-    const pageSize = 1000;
-    let from = 0;
-    for (;;) {
-      const pageRes = await supabase
-        .from('media_folders')
-        .select('id, user_id, parent_id, name, created_at, updated_at')
-        .eq('user_id', session.userId)
-        .order('name', { ascending: true })
-        .order('id', { ascending: true })
-        .range(from, from + pageSize - 1);
-      if (pageRes.error) {
-        return NextResponse.json({ error: 'INTERNAL_ERROR', message: 'Failed to list folders' }, { status: 500 });
-      }
-      const page = (pageRes.data || []) as typeof folderRows;
-      folderRows.push(...page);
-      if (page.length < pageSize) break;
-      from += pageSize;
-    }
-  }
-
-  // Grouped counts in O(1) requests (spec 139): one folder_id per
-  // media item owned by the user, tallied in JS — fetched in pages
-  // so libraries past 1,000 items are counted in full instead of
-  // silently undercounting at the PostgREST cap. This mirrors the
-  // fallback pattern used for queue status counts (single select of
-  // the grouping column + in-memory tally in pages/[pageId]).
-  // Follow-up: for libraries with very large item counts, a grouped
-  // RPC would avoid transferring one folder_id row per item; that
-  // requires a migration and is out of scope for this PR.
-  let unorganizedCount = 0;
-  const itemCounts = new Map<string, number>();
-  {
-    const pageSize = 1000;
-    let from = 0;
-    for (;;) {
-      const pageRes = await supabase
-        .from('media_items')
-        .select('folder_id')
-        .eq('user_id', session.userId)
-        .order('id', { ascending: true })
-        .range(from, from + pageSize - 1);
-      if (pageRes.error) {
-        return NextResponse.json({ error: 'INTERNAL_ERROR', message: 'Failed to list folders' }, { status: 500 });
-      }
-      const page = (pageRes.data || []) as Array<{ folder_id: string | null }>;
-      for (const row of page) {
-        if (row.folder_id == null) {
-          unorganizedCount++;
-        } else {
-          itemCounts.set(row.folder_id, (itemCounts.get(row.folder_id) || 0) + 1);
-        }
-      }
-      if (page.length < pageSize) break;
-      from += pageSize;
-    }
-  }
-
-  const subfolderCounts = new Map<string, number>();
-  for (const folder of folderRows) {
-    if (folder.parent_id) {
-      subfolderCounts.set(folder.parent_id, (subfolderCounts.get(folder.parent_id) || 0) + 1);
-    }
-  }
-
-  const folders = folderRows.map((row) => ({
-    id: row.id,
-    userId: row.user_id,
-    parentId: row.parent_id ?? null,
-    name: row.name,
-    itemCount: itemCounts.get(row.id) || 0,
-    subfolderCount: subfolderCounts.get(row.id) || 0,
-    createdAt: new Date(row.created_at as string).toISOString(),
-    updatedAt: new Date(row.updated_at as string).toISOString(),
-  }));
-
-  const responsePayload = FolderListResponseSchema.parse({
-    folders,
-    unorganizedCount,
-  });
-
-  return NextResponse.json(responsePayload);
 }
 
 export async function handleCreateFolder(
