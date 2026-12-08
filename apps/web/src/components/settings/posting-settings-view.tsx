@@ -120,8 +120,8 @@ function PostingSettingsForm({
 
   const captionStartEnabled = form.watch('captionStartEnabled');
   const globalFirstCommentEnabled = form.watch('globalFirstCommentEnabled');
-  const captionStartText = form.watch('captionStartText') ?? '';
-  const globalFirstCommentText = form.watch('globalFirstCommentText') ?? '';
+  const captionStartText = form.watch('captionStartText');
+  const globalFirstCommentText = form.watch('globalFirstCommentText');
 
   const handleValidSubmit = async (values: PostingDefaults) => {
     try {
@@ -303,7 +303,6 @@ export interface PostingSettingsViewProps {
 
 function PostingSettingsWithQuery({
   subdomain,
-  initialSettings,
 }: Readonly<PostingSettingsViewProps>) {
   const queryClient = useQueryClient();
   const tenant = queryKeys.tenant(subdomain);

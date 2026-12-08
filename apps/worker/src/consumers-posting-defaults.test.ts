@@ -128,9 +128,10 @@ function makeDb(
     user_posting_settings: settingsRow,
   };
   const chain = (table: string) => {
-    const b: Record<string, (...args: unknown[]) => unknown> & {
-      then: (resolve: (value: { data: unknown; error: null }) => void) => void;
-    } = {} as never;
+    // Plain record, as in consumers-fallback.test.ts: the builder's
+    // methods are assigned below and the test calls it through
+    // `as never`, so no precise builder type is needed here.
+    const b: Record<string, unknown> = {};
     let eqColumn = '';
     let eqValue: unknown;
     let updateValues: Row | null = null;
