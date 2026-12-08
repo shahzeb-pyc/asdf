@@ -57,7 +57,7 @@ export async function PUT(
     return NextResponse.json({ error: 'Invalid JSON request body' }, { status: 400 });
   }
 
-  const parsed = SavePostingSettingsRequestSchema.safeParse(bodyResult.body);
+  const parsed = SavePostingSettingsRequestSchema.safeParse(bodyResult.value);
   if (!parsed.success) {
     return NextResponse.json(
       { error: parsed.error.issues[0]?.message ?? 'Invalid request body' },

@@ -2098,7 +2098,7 @@ describe('runAduTick', () => {
     // without it publish() fails before publishReel is ever called.
     const encryptedDestination = await encryptToken('dest-token', MASTER_KEY);
     const db = makeDb((table, ops) => {
-      if (table === 'workspaces') return { data: { owner_id: 'user-1' }, error: null };
+      if (table === 'workspaces') return { data: { owner_id: '55555555-5555-4555-8555-555555555555' }, error: null };
       // Spec 301: the account's posting defaults, read at publish
       // time. `undefined` (default) means no row — all off.
       if (table === 'user_posting_settings') {
@@ -2346,7 +2346,9 @@ describe('runAduTick', () => {
       }),
     } as unknown as IFacebookPublishClient;
     const settingsRow: Row = {
-      user_id: 'user-1',
+      // Must be a real UUID: the contracts row schema validates it,
+      // and an unparseable row maps to all-off by design.
+      user_id: '55555555-5555-4555-8555-555555555555',
       caption_start_enabled: true,
       caption_start_text: 'Follow for more',
       global_first_comment_enabled: true,

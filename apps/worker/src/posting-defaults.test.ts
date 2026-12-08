@@ -157,7 +157,13 @@ describe('applyPostingDefaults', () => {
   });
 
   it('6. stories never get a first comment, global or otherwise', () => {
-    const item = makeItem({ kind: 'story', first_comment: null });
+    // A real story row carries platform_format 'story' (the resolver
+    // reads platform_format first; kind alone does not make a story).
+    const item = makeItem({
+      kind: 'story',
+      platform_format: 'story',
+      first_comment: null,
+    });
     const out = applyPostingDefaults(
       item,
       makeSettings({

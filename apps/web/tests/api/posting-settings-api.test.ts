@@ -93,7 +93,7 @@ describe('Posting Settings API Routes (spec 301)', () => {
     // These route tests are about posting-settings behaviour, not
     // session validation (which has its own dedicated tests).
     vi.spyOn(sessionModule, 'validateSessionActive').mockResolvedValue(true);
-process.env.SESSION_SECRET=<redacted>
+    process.env.SESSION_SECRET = TEST_SECRET;
     process.env.TOKEN_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY;
 
     store = new Map();

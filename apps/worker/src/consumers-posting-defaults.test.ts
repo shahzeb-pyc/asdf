@@ -48,7 +48,9 @@ async function makeRows() {
       platform_options: {},
       scheduled_time: null,
       slot_id: null,
-      status: 'queued',
+      // The claimer marks the row 'publishing' before queueing the
+      // message; anything else is skipped by the consumer.
+      status: 'publishing',
       claimed_at: null,
       retry_count: 0,
       max_retries: 3,
@@ -65,18 +67,35 @@ async function makeRows() {
       workspace_id: WORKSPACE_ID,
       account_id: ACCOUNT_ID,
       platform: 'facebook',
+      external_destination_id: 'page_123',
       section: 'schedule',
+      name: 'Test Page',
+      handle: null,
+      avatar_url: null,
+      timezone: 'UTC',
       status: 'active',
       encrypted_destination_token: await encryptToken('dest', MASTER_KEY),
+      rate_usage_pct: 0,
+      metadata: {},
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
     },
     social_accounts: {
       id: ACCOUNT_ID,
+      workspace_id: WORKSPACE_ID,
       user_id: USER_ID,
       platform: 'facebook',
+      external_account_id: 'user_1',
+      display_name: 'User',
+      avatar_url: null,
       status: 'active',
       encrypted_access_token: await encryptToken('user', MASTER_KEY),
       encrypted_refresh_token: null,
-      page_id: null,
+      token_expires_at: '2027-01-01T00:00:00.000Z',
+      scopes: null,
+      metadata: {},
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
     },
   };
 }
@@ -203,9 +222,16 @@ describe('spec 301 posting defaults in handlePublishBatch', () => {
     const publishedItem = publish.mock.calls[0][0] as Row;
     expect(publishedItem.caption).toBe('Follow for more Original caption');
     expect(publishedItem.first_comment).toBe('Nice one!');
-    // The transform is in-memory only: no update ever touches the
-    // stored queue row (or the settings row).
-    expect(updates.filter((u) => u.table === 'queue_items')).toEqual([]);
+    // The transform is in-memory only: no update ever writes the
+    // transformed caption/comment back to the stored queue row (or
+    // the settings row). The consumer's own persist step still
+    // updates the row with the published post id — that update must
+    // not touch caption or first_comment.
+    const captionTouching = updates.filter(
+      (u) =>
+        'caption' in u.values || 'first_comment' in u.values,
+    );
+    expect(captionTouching).toEqual([]);
     expect(updates.filter((u) => u.table === 'user_posting_settings')).toEqual([]);
     expect(settles.length).toBe(1);
     expect(ack).toHaveBeenCalled();
