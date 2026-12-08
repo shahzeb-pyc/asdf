@@ -35,6 +35,12 @@
  *       status selected, and with the sentinel itself). Two
  *       error-state seeds carry it: one invalid_token config and
  *       one active config with sync_status 'error'.
+ *       Plus the spec 294 seeds: H (active config on an error
+ *       destination with no marker) and I (invalid_token config on
+ *       an error destination with no marker, latest failed job a
+ *       generic 190) — the 'Error' sentinel and error_pages must
+ *       count destination-error configs too, so the tab and the
+ *       cards agree.
  *       Plus F21 platform isolation: the unified function called
  *       with p_platform 'facebook' returns only Facebook configs,
  *       'instagram' only Instagram configs, 'threads' only Threads
@@ -45,16 +51,24 @@
  *   (d) The hub RPC definitions are idempotent: re-applying the
  *       CURRENT hub-RPC block — the 20261113170000 (F21) migration
  *       plus the 20261205120000 (spec 283) migration that grew
- *       adu_hub_stats 3 -> 5 columns — exits clean and the grants
+ *       adu_hub_stats 3 -> 5 columns plus the 20261208130000
+ *       (spec 294) migration that made the 'Error' group count
+ *       destination-error configs — exits clean and the grants
  *       above still hold. The F21 file alone is no longer
  *       re-appliable (its adu_hub_stats CREATE OR REPLACE cannot
  *       change the return type, 42P13), so the rig drops the pair
- *       first, then applies both files in order. The 20261111010000
+ *       first, then applies the three files in order. The 20261111010000
  *       (spec 162) hub-RPC block is no longer re-appliable: its
  *       CREATE OR REPLACE statements define the old 6-arg/3-arg
  *       signatures, which would resurrect the old functions as
  *       overloads alongside the unified pair instead of replacing
  *       them.
+ *   (e) The spec 294 backfill migration is executed, not just
+ *       shape-asserted: re-applying it after seeding resolves the
+ *       marker-less error destinations the way the migration
+ *       promises (H -> active, I -> invalid_token, F's config
+ *       restored), leaves zero marker-less error destinations with
+ *       a config row, and a second re-application is a no-op.
  *
  * Usage:
  *   ADU_RPC_GRANTS_PG_URL=postgres://postgres@/adu_rpc?host=<socket>&port=5432 \
@@ -80,6 +94,13 @@ const DEST_D = '66666666-6666-4333-a666-666666666666';
 const DEST_E = '77777777-7777-4333-a777-777777777777';
 const DEST_F = '88888888-8888-4333-a888-888888888888';
 const DEST_G = '99999999-9999-4333-a999-999999999999';
+// Spec 294: two destination-error Facebook destinations — H is an
+// active config on an error destination with no marker (the
+// backfill must mark it active), I is an invalid_token config on an
+// error destination with no marker whose latest failed job is a 190
+// (the backfill must stamp it invalid_token).
+const DEST_H = '10101010-1010-4333-a101-101010101010';
+const DEST_I = '20202020-2020-4333-a202-202020202020';
 
 const CLAIM_FUNCTIONS = [
   'get_next_pending_adu_config',
@@ -239,6 +260,10 @@ async function seed(pool: Pool): Promise<void> {
   // B active/300 gained on 300 starting (net 0), C paused/50 on 0 (net 50),
   // F invalid_token/30 on 10 (net 20, error via status),
   // G active/40 on 0 (net 40, error via sync_status — active AND error).
+  // Spec 294 adds H (active/0 on 0, error via destination only) and I
+  // (invalid_token/0 on 0, error via status AND destination) — both
+  // destinations sit in 'error' with NO marker, the state the
+  // spec-294 backfill must resolve (H -> active, I -> invalid_token).
   // 'inactive' no longer exists (ADU statuses PR: turning automation
   // off is Pause now), so the third config is seeded 'paused'.
   // A carries a stamped followers_updated_at (spec 162 round 2):
@@ -246,6 +271,35 @@ async function seed(pool: Pool): Promise<void> {
   // D (Instagram) and E (Threads) exist only for the F21 platform
   // isolation assertions below — they must never appear in the
   // Facebook hub, and their stats must not leak into its sums.
+  await pool.query(
+    `INSERT INTO public.destinations (id, workspace_id, account_id, platform, external_destination_id, name, section, status)
+     VALUES ($1, $2, $3, 'facebook', 'theta-ext', 'Theta Page', 'adu', 'error'),
+            ($4, $2, $3, 'facebook', 'iota-ext', 'Iota Page', 'adu', 'error')`,
+    [DEST_H, WS_ID, ACCT_ID, DEST_I],
+  );
+  await pool.query(
+    `INSERT INTO public.adu_configs (id, workspace_id, destination_id, source_platform, source_username,
+       timezone, posts_per_day, schedule_type, posting_times, status, sync_status, starting_followers, current_followers, followers_updated_at)
+     VALUES
+       ('a0000000-0000-4000-8000-000000000008', $1, $2, 'tiktok', 'theta_source', 'UTC', 1, 'dailyrandom', '{}', 'active', 'synced', 0, 0, NULL),
+       ('a0000000-0000-4000-8000-000000000009', $1, $3, 'tiktok', 'iota_source', 'UTC', 1, 'dailyrandom', '{}', 'invalid_token', 'synced', 0, 0, NULL)`,
+    [WS_ID, DEST_H, DEST_I],
+  );
+  // Spec 294: I's latest failed job is a generic 190 — the backfill
+  // must derive 'invalid_token' from it (no checkpoint subcode in
+  // the message). H has no failed job at all.
+  await pool.query(
+    `INSERT INTO public.adu_reels (id, config_id, source_reel_id, status, download_retries)
+     VALUES ('b0000000-0000-4000-8000-000000000002',
+             'a0000000-0000-4000-8000-000000000009', 'reel-i', 'pending', 0)`,
+  );
+  await pool.query(
+    `INSERT INTO public.adu_posting_jobs (id, config_id, reel_id, status, last_error_code, last_error_message)
+     VALUES ('c0000000-0000-4000-8000-000000000001',
+             'a0000000-0000-4000-8000-000000000009',
+             'b0000000-0000-4000-8000-000000000002',
+             'failed_to_publish', '190', 'Access token is invalid or revoked.')`,
+  );
   await pool.query(
     `INSERT INTO public.adu_configs (id, workspace_id, destination_id, source_platform, source_username,
        timezone, posts_per_day, schedule_type, posting_times, status, sync_status, starting_followers, current_followers, followers_updated_at)
@@ -341,8 +395,8 @@ async function main(): Promise<void> {
       'SELECT * FROM public.adu_hub_list($1, $2, NULL, NULL, NULL, 2, 0)', [WS_ID, 'facebook']);
     check(listPage1.ok && listPage1.rows.length === 2, 'hub list page 1 returns 2 rows', String(listPage1.rows.length));
     check(
-      listPage1.rows[0]?.total_count === 5 || listPage1.rows[0]?.total_count === '5',
-      'hub list total_count is 5 across pages',
+      listPage1.rows[0]?.total_count === 7 || listPage1.rows[0]?.total_count === '7',
+      'hub list total_count is 7 across pages',
       String(listPage1.rows[0]?.total_count),
     );
     const listSearch = await attempt(pool, 'service_role',
@@ -371,7 +425,7 @@ async function main(): Promise<void> {
     const gained = listGained.rows.map((r) =>
       Math.max(Number(r.current_followers) - Number(r.starting_followers), 0),
     );
-    check(listGained.ok && listGained.rows.length === 5, 'hub list Most Followers Gained returns 5 rows', String(listGained.rows.length));
+    check(listGained.ok && listGained.rows.length === 7, 'hub list Most Followers Gained returns 7 rows', String(listGained.rows.length));
     check(
       gained[0] === 50,
       'hub list Most Followers Gained first row has the max gain (50)',
@@ -387,16 +441,16 @@ async function main(): Promise<void> {
     // status, sync_status error) — and no healthy config.
     const listError = await attempt(pool, 'service_role',
       'SELECT * FROM public.adu_hub_list($1, $2, NULL, $3, NULL, 9, 0)', [WS_ID, 'facebook', 'Error']);
-    check(listError.ok && listError.rows.length === 2, "hub list 'Error' returns exactly the 2 error rows", String(listError.rows.length));
+    check(listError.ok && listError.rows.length === 4, "hub list 'Error' returns exactly the 4 error rows", String(listError.rows.length));
     check(
-      listError.rows.length === 2 &&
-        listError.rows.every((r) => r.source_username === 'zeta_source' || r.source_username === 'eta_source'),
-      "hub list 'Error' returns only zeta_source and eta_source",
+      listError.rows.length === 4 &&
+        listError.rows.every((r) => ['zeta_source', 'eta_source', 'theta_source', 'iota_source'].includes(String(r.source_username))),
+      "hub list 'Error' returns only zeta/eta/theta/iota_source",
       listError.rows.map((r) => String(r.source_username)).join(','),
     );
     check(
-      listError.rows[0]?.total_count === 2 || listError.rows[0]?.total_count === '2',
-      "hub list 'Error' total_count is 2",
+      listError.rows[0]?.total_count === 4 || listError.rows[0]?.total_count === '4',
+      "hub list 'Error' total_count is 4",
       String(listError.rows[0]?.total_count),
     );
     // Spec 162 round 2: the timestamp column must be present in the
@@ -406,7 +460,7 @@ async function main(): Promise<void> {
     // null, never a faked time.
     const listAll = await attempt(pool, 'service_role',
       'SELECT * FROM public.adu_hub_list($1, $2, NULL, NULL, NULL, 9, 0)', [WS_ID, 'facebook']);
-    check(listAll.ok && listAll.rows.length === 5, 'hub list returns all 5 rows for timestamp check', String(listAll.rows.length));
+    check(listAll.ok && listAll.rows.length === 7, 'hub list returns all 7 rows for timestamp check', String(listAll.rows.length));
     check(
       listAll.rows.every((r) => 'followers_updated_at' in r),
       'hub list rows carry followers_updated_at',
@@ -426,7 +480,7 @@ async function main(): Promise<void> {
     const stats = await attempt(pool, 'service_role',
       'SELECT * FROM public.adu_hub_stats($1, $2, NULL, NULL)', [WS_ID, 'facebook']);
     check(stats.rows.length === 1, 'hub stats returns 1 row');
-    check(Number(stats.rows[0]?.total_count) === 5, 'hub stats total is 5', String(stats.rows[0]?.total_count));
+    check(Number(stats.rows[0]?.total_count) === 7, 'hub stats total is 7', String(stats.rows[0]?.total_count));
     check(
       Number(stats.rows[0]?.total_followers_sum) === 570,
       'hub stats total followers = sum(current_followers) = 570',
@@ -441,35 +495,42 @@ async function main(): Promise<void> {
     // Facebook configs are A active, B active, C paused, F error,
     // G active-but-sync-error — so active is 3 (A, B, G) and error
     // is 2 (F, G; G counts in both).
+    // Spec 294 adds H (active config on an error destination) and I
+    // (invalid_token config on an error destination): active is 4
+    // (A, B, G, H) and error is 4 (F, G, H, I; G and H count in
+    // both — G via sync error, H via destination error).
     check(
-      Number(stats.rows[0]?.active_pages) === 3,
-      'hub stats active pages = 3',
+      Number(stats.rows[0]?.active_pages) === 4,
+      'hub stats active pages = 4',
       String(stats.rows[0]?.active_pages),
     );
     check(
-      Number(stats.rows[0]?.error_pages) === 2,
-      'hub stats error pages = 2',
+      Number(stats.rows[0]?.error_pages) === 4,
+      'hub stats error pages = 4',
       String(stats.rows[0]?.error_pages),
     );
     // Spec 283: error_pages ignores the status filter — with a
     // non-error status selected the tab count must stay meaningful.
-    // p_status 'active' matches A, B, G only, but error_pages
-    // still counts both error rows (F and G).
+    // p_status 'active' matches A, B, G, H, but error_pages still
+    // counts all four error rows (F, G, H, I).
     const statsActive = await attempt(pool, 'service_role',
       'SELECT * FROM public.adu_hub_stats($1, $2, NULL, $3)', [WS_ID, 'facebook', 'active']);
-    check(Number(statsActive.rows[0]?.total_count) === 3, "hub stats with status 'active' total is 3", String(statsActive.rows[0]?.total_count));
-    check(Number(statsActive.rows[0]?.active_pages) === 3, "hub stats with status 'active' active pages = 3", String(statsActive.rows[0]?.active_pages));
+    check(Number(statsActive.rows[0]?.total_count) === 4, "hub stats with status 'active' total is 4", String(statsActive.rows[0]?.total_count));
+    check(Number(statsActive.rows[0]?.active_pages) === 4, "hub stats with status 'active' active pages = 4", String(statsActive.rows[0]?.active_pages));
     check(
-      Number(statsActive.rows[0]?.error_pages) === 2,
-      "hub stats with status 'active' error pages still 2 (filter ignored)",
+      Number(statsActive.rows[0]?.error_pages) === 4,
+      "hub stats with status 'active' error pages still 4 (filter ignored)",
       String(statsActive.rows[0]?.error_pages),
     );
     // Spec 283: with the 'Error' sentinel the filtered totals are
     // the error rows only — total 2, followers 30 + 40, gained
     // 20 + 40 — and active_pages is just G (active AND matching).
+    // Spec 294: H and I join the error set via their destinations,
+    // so the total is 4 (followers and gained unchanged — H and I
+    // carry 0) and active_pages is 2 (G and H).
     const statsError = await attempt(pool, 'service_role',
       'SELECT * FROM public.adu_hub_stats($1, $2, NULL, $3)', [WS_ID, 'facebook', 'Error']);
-    check(Number(statsError.rows[0]?.total_count) === 2, "hub stats with status 'Error' total is 2", String(statsError.rows[0]?.total_count));
+    check(Number(statsError.rows[0]?.total_count) === 4, "hub stats with status 'Error' total is 4", String(statsError.rows[0]?.total_count));
     check(
       Number(statsError.rows[0]?.total_followers_sum) === 70,
       "hub stats with status 'Error' followers = 30 + 40 = 70",
@@ -480,8 +541,8 @@ async function main(): Promise<void> {
       "hub stats with status 'Error' net gained = 20 + 40 = 60",
       String(statsError.rows[0]?.net_gained_sum),
     );
-    check(Number(statsError.rows[0]?.active_pages) === 1, "hub stats with status 'Error' active pages = 1 (G only)", String(statsError.rows[0]?.active_pages));
-    check(Number(statsError.rows[0]?.error_pages) === 2, "hub stats with status 'Error' error pages = 2", String(statsError.rows[0]?.error_pages));
+    check(Number(statsError.rows[0]?.active_pages) === 2, "hub stats with status 'Error' active pages = 2 (G and H)", String(statsError.rows[0]?.active_pages));
+    check(Number(statsError.rows[0]?.error_pages) === 4, "hub stats with status 'Error' error pages = 4", String(statsError.rows[0]?.error_pages));
     const emptyList = await attempt(pool, 'service_role',
       'SELECT * FROM public.adu_hub_list($1, $2, NULL, NULL, NULL, 9, 0)', ['99999999-9999-4999-8999-999999999999', 'facebook']);
     check(emptyList.ok && emptyList.rows.length === 0, 'hub list for unknown workspace returns 0 rows');
@@ -522,15 +583,17 @@ async function main(): Promise<void> {
     console.log('(d) hub RPC definition idempotency (F21)');
     // The re-appliable unit is the CURRENT hub-RPC block — the
     // 20261113170000 (F21) migration PLUS the 20261205120000
-    // (spec 283) migration that grew adu_hub_stats 3 -> 5 columns.
-    // The F21 file alone can no longer re-apply: its CREATE OR
-    // REPLACE for adu_hub_stats cannot change the return type
-    // (42P13). Drop the pair first (scratch DB only — the landed
-    // migrations are never edited), then apply both files in order;
-    // the spec-283 file's own DROP + re-CREATE + grant re-issue
-    // leaves the current definitions and the grant closure in
-    // place. Re-applying must exit clean and leave the grant
-    // closure intact. The spec-162 block is NOT re-applied: its
+    // (spec 283) migration that grew adu_hub_stats 3 -> 5 columns
+    // PLUS the 20261208130000 (spec 294) migration that made the
+    // 'Error' group count destination-error configs too. The F21
+    // file alone can no longer re-apply: its CREATE OR REPLACE for
+    // adu_hub_stats cannot change the return type (42P13). Drop the
+    // pair first (scratch DB only — the landed migrations are never
+    // edited), then apply the three files in order; the spec-283
+    // file's own DROP + re-CREATE + grant re-issue leaves the
+    // current definitions and the grant closure in place.
+    // Re-applying must exit clean and leave the grant closure
+    // intact. The spec-162 block is NOT re-applied: its
     // old-signature CREATE OR REPLACE statements would resurrect
     // the six old functions as overloads alongside the unified pair.
     await pool.query(
@@ -549,6 +612,11 @@ async function main(): Promise<void> {
       'utf8',
     );
     await pool.query(spec283);
+    const spec294rpc = readFileSync(
+      join(migrationsDir, '20261208130000_spec294_error_tab_destination_error.sql'),
+      'utf8',
+    );
+    await pool.query(spec294rpc);
     for (const fn of HUB_FUNCTIONS) {
       const g = await catalogGrants(pool, fn);
       check(g.exists, `${fn}() still exists after re-apply`);
@@ -571,6 +639,85 @@ async function main(): Promise<void> {
     }
     const g2 = await catalogGrants(pool, 'claim_adu_buffer_downloads');
     check(g2.pub === false && g2.svc === true, 'claim grants still hold after re-applying the hub RPC definitions');
+
+    console.log('(e) spec 294 backfill: marker-less error destinations resolve');
+    // The seeded H and I destinations sit in 'error' with NO marker
+    // — the exact pre-backfill state from production. Re-apply the
+    // backfill migration (it already ran once on the empty tables
+    // when all migrations were applied, so this also proves it is
+    // idempotent on re-application) and assert each row resolves
+    // the way the migration promises:
+    //   H (active config, no failed job, account active) -> active;
+    //   I (invalid_token config, latest failed job is a generic
+    //     190) -> stays error, marker 'invalid_token';
+    //   F (invalid_token config, no failed job of its own, account
+    //     active) -> restored to active by the cascade-victim rule.
+    // Then: zero ADU destinations with a config row sit in error
+    // with a null marker, and a second re-application changes
+    // nothing (idempotency, proven by re-reading the same rows).
+    const spec294backfill = readFileSync(
+      join(migrationsDir, '20261208140000_spec294_backfill_error_markers.sql'),
+      'utf8',
+    );
+    await pool.query(spec294backfill);
+    const hAfter = await pool.query(
+      `SELECT status, metadata->>'fb_status' AS marker FROM public.destinations WHERE id = $1`,
+      [DEST_H],
+    );
+    check(
+      hAfter.rows[0]?.status === 'active',
+      "backfill marks H (no recoverable reason) active",
+      String(hAfter.rows[0]?.status),
+    );
+    const iAfter = await pool.query(
+      `SELECT status, metadata->>'fb_status' AS marker FROM public.destinations WHERE id = $1`,
+      [DEST_I],
+    );
+    check(
+      iAfter.rows[0]?.status === 'error' && iAfter.rows[0]?.marker === 'invalid_token',
+      "backfill stamps I (latest job 190) invalid_token and leaves it error",
+      `${String(iAfter.rows[0]?.status)}/${String(iAfter.rows[0]?.marker)}`,
+    );
+    const fConfigAfter = await pool.query(
+      `SELECT status FROM public.adu_configs WHERE id = 'a0000000-0000-4000-8000-000000000006'`,
+    );
+    check(
+      fConfigAfter.rows[0]?.status === 'active',
+      'backfill restores F (invalid_token, no own failed job) to active',
+      String(fConfigAfter.rows[0]?.status),
+    );
+    const unmarked = await pool.query(
+      `SELECT COUNT(*)::bigint AS n FROM public.destinations d
+       JOIN public.adu_configs c ON c.destination_id = d.id
+       WHERE d.section = 'adu' AND d.status = 'error' AND d.metadata->>'fb_status' IS NULL`,
+    );
+    check(
+      Number(unmarked.rows[0]?.n) === 0,
+      'zero marker-less error destinations with a config remain after backfill',
+      String(unmarked.rows[0]?.n),
+    );
+    await pool.query(spec294backfill);
+    const hAfter2 = await pool.query(
+      `SELECT status FROM public.destinations WHERE id = $1`,
+      [DEST_H],
+    );
+    const iAfter2 = await pool.query(
+      `SELECT status, metadata->>'fb_status' AS marker FROM public.destinations WHERE id = $1`,
+      [DEST_I],
+    );
+    const unmarked2 = await pool.query(
+      `SELECT COUNT(*)::bigint AS n FROM public.destinations d
+       JOIN public.adu_configs c ON c.destination_id = d.id
+       WHERE d.section = 'adu' AND d.status = 'error' AND d.metadata->>'fb_status' IS NULL`,
+    );
+    check(
+      hAfter2.rows[0]?.status === 'active' &&
+        iAfter2.rows[0]?.status === 'error' &&
+        iAfter2.rows[0]?.marker === 'invalid_token' &&
+        Number(unmarked2.rows[0]?.n) === 0,
+      'backfill re-application is a no-op (idempotent)',
+      `${String(hAfter2.rows[0]?.status)}/${String(iAfter2.rows[0]?.status)}/${String(unmarked2.rows[0]?.n)}`,
+    );
   } finally {
     await pool.end();
   }

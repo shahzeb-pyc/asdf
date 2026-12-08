@@ -137,6 +137,25 @@ export const ADU_SYNC_STATUS_LABELS: Record<AduSyncStatus, string> = {
 };
 
 /**
+ * The config statuses that are themselves error states — the same 11
+ * the hub RPCs count as the 'Error' group. Anything outside this set
+ * ('active', 'paused', 'completed') is a healthy-or-neutral state.
+ */
+export const ADU_ERROR_CONFIG_STATUSES: AduConfigStatus[] = [
+  'fb_verification_required',
+  'fb_rate_limited',
+  'page_not_accessible',
+  'invalid_token',
+  'invalid_username',
+  'creator_suspended',
+  '2fa_required_on_BM',
+  'check_developer_app',
+  'account_suspended',
+  'missing_page_access',
+  'missing_permission',
+];
+
+/**
  * Hub/detail badge (spec 201, owner rule 2026-11-17): the setup
  * (source) status shows ONLY when the source failed to scrape
  * (`sync_status === 'error'`); otherwise the card shows the page
@@ -150,12 +169,24 @@ export const ADU_SYNC_STATUS_LABELS: Record<AduSyncStatus, string> = {
  * The destination is the `destinations` row the config points at:
  * `status` is its coarse status (`active` / `error` /
  * `rate_limited` / `disconnected`), `fbStatus` is its
- * `metadata.fb_status` detail marker (spec 155; the ADU tick does
- * not write it on publish failure, so ADU error destinations
- * usually carry none and read as generic `Error`). An active
+ * `metadata.fb_status` detail marker (spec 155; spec 204 added the
+ * write for publish failures, spec 294 for expiry flips). An active
  * destination falls through to the config status, which carries the
  * states the destination cannot express (`paused`, `completed`).
  * Unknown or missing destination data never reads as healthy.
+ *
+ * Spec 294 fallback (owner rule 2026-12-08: never bare "Error",
+ * always the specific reason): a destination in error with no
+ * marker falls back to the config-status label — but ONLY when the
+ * config is itself in an error state. A healthy config label
+ * ('Active posting', 'Paused', 'All reels posted') on a broken page
+ * would read as healthy, the spec-201 regression, so an active /
+ * paused / completed config with no marker keeps generic 'Error'.
+ * That state is unreachable after the spec-294 backfill + writer
+ * fixes (every error flip stamps a marker; the backfill marked the
+ * unrecoverable remainder active) — the fallback is belt-and-braces,
+ * and the data invariant, not the fallback, is what guarantees the
+ * card always shows a reason.
  */
 export function aduDisplayStatus(
   status: AduConfigStatus,
@@ -172,7 +203,10 @@ export function aduDisplayStatus(
   if (destination.status === 'disconnected') return 'Disconnected';
   if (destination.status === 'error') {
     const pageStatus = destinationFbStatusToAduStatus(destination.fbStatus);
-    return pageStatus ? ADU_PAGE_STATUS_LABELS[pageStatus] : 'Error';
+    if (pageStatus) return ADU_PAGE_STATUS_LABELS[pageStatus];
+    return ADU_ERROR_CONFIG_STATUSES.includes(status)
+      ? ADU_PAGE_STATUS_LABELS[status]
+      : 'Error';
   }
   return 'Error';
 }

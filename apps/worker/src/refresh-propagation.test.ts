@@ -20,8 +20,14 @@ const ACCOUNT_ID = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
 
 type DestinationRow = { id: string; account_id: string; status: string };
 
-function makeClient(rows: DestinationRow[]): RefreshDbClient {
+type RpcCall = { fn: string; args: Record<string, unknown> };
+
+function makeClient(rows: DestinationRow[], rpcCalls: RpcCall[] = []): RefreshDbClient {
   return {
+    rpc: async (fn: string, args: Record<string, unknown>) => {
+      rpcCalls.push({ fn, args });
+      return { error: null };
+    },
     from: (table: string) => {
       if (table !== 'destinations') throw new InternalError(`unexpected table ${table}`);
       let accountId: unknown;
@@ -73,6 +79,31 @@ describe('propagateExpiredDestinations', () => {
     expect(rows.find((r) => r.id === 'd-other')?.status).toBe('active');
     // Idempotent: a second run flips nothing.
     expect(await propagateExpiredDestinations(makeClient(rows), ACCOUNT_ID)).toBe(0);
+  });
+
+  it('stamps invalid_token on every destination it flips (spec 294)', async () => {
+    const rows: DestinationRow[] = [
+      { id: 'd-active', account_id: ACCOUNT_ID, status: 'active' },
+      { id: 'd-active-2', account_id: ACCOUNT_ID, status: 'active' },
+      { id: 'd-error', account_id: ACCOUNT_ID, status: 'error' },
+      { id: 'd-other', account_id: 'cccccccc-cccc-4ccc-cccc-cccccccccccc', status: 'active' },
+    ];
+    const rpcCalls: RpcCall[] = [];
+    const count = await propagateExpiredDestinations(makeClient(rows, rpcCalls), ACCOUNT_ID);
+    expect(count).toBe(2);
+    // The reason rides the flip: both flipped destinations carry the
+    // marker, and nothing else is stamped. Negative control: removing
+    // the stamp leaves rpcCalls empty and fails this test.
+    expect(rpcCalls).toEqual([
+      {
+        fn: 'apply_destination_fb_status_marker',
+        args: { p_destination_id: 'd-active', p_marker: 'invalid_token' },
+      },
+      {
+        fn: 'apply_destination_fb_status_marker',
+        args: { p_destination_id: 'd-active-2', p_marker: 'invalid_token' },
+      },
+    ]);
   });
 
   it('throws on a database error instead of reporting success', async () => {

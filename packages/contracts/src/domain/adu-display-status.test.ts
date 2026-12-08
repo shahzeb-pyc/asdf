@@ -70,12 +70,15 @@ describe('aduDisplayStatus (spec 201)', () => {
   });
 
   it('reads generic Error for an error destination with no usable marker', () => {
-    // No marker: the ADU tick does not write metadata.fb_status on
-    // publish failure, so this is the common case, not an edge.
+    // No marker, healthy config: the fallback is guarded (spec 294) —
+    // a healthy config label on a broken page would read as healthy,
+    // the spec-201 regression. Paused/completed are healthy too.
     expect(aduDisplayStatus('active', 'synced', { status: 'error' })).toBe('Error');
     expect(
       aduDisplayStatus('active', 'synced', { status: 'error', fbStatus: null }),
     ).toBe('Error');
+    expect(aduDisplayStatus('paused', 'synced', { status: 'error' })).toBe('Error');
+    expect(aduDisplayStatus('completed', 'synced', { status: 'error' })).toBe('Error');
     // A marker that cannot ride an error row asserts no cause.
     expect(
       aduDisplayStatus('active', 'synced', { status: 'error', fbStatus: 'paused' }),
@@ -83,6 +86,28 @@ describe('aduDisplayStatus (spec 201)', () => {
     expect(
       aduDisplayStatus('active', 'synced', { status: 'error', fbStatus: 'bogus' }),
     ).toBe('Error');
+  });
+
+  it('falls back to the config label when the config is itself in error (spec 294)', () => {
+    // The belt-and-braces fallback: after the backfill + writer fixes
+    // no error destination should carry no marker, but when one does
+    // and its config already holds the reason, the card shows that
+    // reason instead of bare "Error". Negative control: removing the
+    // guard (falling back for every config) makes the healthy-config
+    // cases above read 'Active posting' / 'Paused' / 'All reels
+    // posted' and fails them.
+    expect(
+      aduDisplayStatus('invalid_token', 'synced', { status: 'error' }),
+    ).toBe('Invalid token');
+    expect(
+      aduDisplayStatus('fb_verification_required', 'synced', { status: 'error' }),
+    ).toBe('Verification required');
+    expect(
+      aduDisplayStatus('missing_permission', 'synced', { status: 'error' }),
+    ).toBe('Missing permission');
+    expect(
+      aduDisplayStatus('fb_rate_limited', 'synced', { status: 'error' }),
+    ).toBe('Rate limited');
   });
 
   it('shows the destination status for rate-limited and disconnected pages', () => {
