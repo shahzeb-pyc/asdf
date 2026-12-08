@@ -20,7 +20,7 @@
  *   id) — and an interleaved insert / updated_at churn between
  *   pages skips and duplicates nothing.
  * - A 429 backs off exponentially (1s, then 2s) and retries.
- * - fetchLiveFollowersFromGraph itself is unit-tested with a mock
+ * - fetchPageIdentityFromGraph itself is unit-tested with a mock
  *   fetch: URL/fields/token, non-2xx (429 included), malformed
  *   bodies, and the abort timeout.
  *
@@ -40,11 +40,11 @@
  *   missing days as zero, no-insights, empty locations, non-2xx,
  *   and the 429 retry.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { encryptToken, InternalError } from '@fbuploadpro/contracts';
 import {
   ANALYTICS_DAY_METRICS,
-  fetchLiveFollowersFromGraph,
+  fetchPageIdentityFromGraph,
   fetchPageAnalyticsFromGraph,
   INSIGHTS_FOLLOWERS_PAGE_SIZE,
   InsightsGraphError,
@@ -219,6 +219,9 @@ function seedAduConfig(db: FakeDb, overrides: Partial<Row> = {}): Row {
     id: 'adu-a',
     destination_id: 'dest-a',
     status: 'active',
+    // Spec 295: display_name is the SOURCE creator's name, never
+    // the page name — the identity refresh must leave it alone.
+    display_name: 'Creator Name',
     starting_followers: 1000,
     current_followers: 1200,
     followers_updated_at: null,
@@ -331,9 +334,9 @@ describe('runInsightsFollowersChunk', () => {
     const adu = seedAduConfig(db);
     seedMirror(db, { starting_followers: 900, current_followers: 1100 });
     const liveByRun = [5000, 5200];
-    const fetchFollowers = async () => liveByRun.shift() ?? 5200;
+    const fetchIdentity = async () => ({ followers: liveByRun.shift() ?? 5200, name: null, pictureUrl: null });
 
-    const first = await runCycle(db, { fetchFollowers });
+    const first = await runCycle(db, { fetchIdentity });
     expect(first.updated).toBe(1);
     expect(first.failed).toBe(0);
     expect((dest.metadata as Row).starting_followers).toBe(1000);
@@ -343,7 +346,7 @@ describe('runInsightsFollowersChunk', () => {
     expect(adu.current_followers).toBe(5000);
     expect(adu.followers_updated_at).toBe(NOW_ISO);
 
-    const second = await runCycle(db, { fetchFollowers });
+    const second = await runCycle(db, { fetchIdentity });
     expect(second.updated).toBe(1);
     expect((dest.metadata as Row).starting_followers).toBe(1000);
     expect((dest.metadata as Row).current_followers).toBe(5200);
@@ -356,14 +359,14 @@ describe('runInsightsFollowersChunk', () => {
     await seedDestination(db);
     const mirror = seedMirror(db);
     const liveByRun = [5000, 5100];
-    const fetchFollowers = async () => liveByRun.shift() ?? 5100;
+    const fetchIdentity = async () => ({ followers: liveByRun.shift() ?? 5100, name: null, pictureUrl: null });
 
-    await runCycle(db, { fetchFollowers });
+    await runCycle(db, { fetchIdentity });
     expect(mirror.starting_followers).toBe(5000);
     expect(mirror.current_followers).toBe(5000);
     expect(mirror.followers_updated_at).toBe(NOW_ISO);
 
-    await runCycle(db, { fetchFollowers });
+    await runCycle(db, { fetchIdentity });
     expect(mirror.starting_followers).toBe(5000);
     expect(mirror.current_followers).toBe(5100);
     expect(mirror.followers_updated_at).toBe(NOW_ISO);
@@ -389,7 +392,7 @@ describe('runInsightsFollowersChunk', () => {
     const updatesBefore = storeUpdates();
 
     const result = await runCycle(db, {
-      fetchFollowers: async () => {
+      fetchIdentity: async () => {
         throw new InternalError('Graph checkpoint');
       },
     });
@@ -406,7 +409,7 @@ describe('runInsightsFollowersChunk', () => {
     const before = JSON.stringify({ dest, adu });
 
     const decryptResult = await runCycle(db, {
-      fetchFollowers: async () => 5000,
+      fetchIdentity: async () => ({ followers: 5000, name: null, pictureUrl: null }),
     });
     expect(decryptResult.failed).toBe(1);
     expect(JSON.stringify({ dest, adu })).toBe(before);
@@ -417,7 +420,7 @@ describe('runInsightsFollowersChunk', () => {
     });
     const sleeps: number[] = [];
     const rateLimited = await runCycle(db, {
-      fetchFollowers: async () => {
+      fetchIdentity: async () => {
         const err = new Error('rate limited') as Error & { status: number };
         err.status = 429;
         throw err;
@@ -440,14 +443,14 @@ describe('runInsightsFollowersChunk', () => {
     let attempts = 0;
     const sleeps: number[] = [];
     const result = await runCycle(db, {
-      fetchFollowers: async () => {
+      fetchIdentity: async () => {
         attempts += 1;
         if (attempts <= 2) {
           const err = new Error('rate limited') as Error & { status: number };
           err.status = 429;
           throw err;
         }
-        return 5000;
+        return { followers: 5000, name: null, pictureUrl: null };
       },
       sleep: async (ms) => {
         sleeps.push(ms);
@@ -506,7 +509,7 @@ describe('runInsightsFollowersChunk', () => {
       pausedMirror,
     });
 
-    const result = await runCycle(db, { fetchFollowers: async () => 5000 });
+    const result = await runCycle(db, { fetchIdentity: async () => ({ followers: 5000, name: null, pictureUrl: null }) });
     expect(result.updated).toBe(1);
     expect((live.metadata as Row).current_followers).toBe(5000);
     expect(JSON.stringify({
@@ -535,9 +538,9 @@ describe('runInsightsFollowersChunk', () => {
     });
     let fetches = 0;
     const result = await runCycle(db, {
-      fetchFollowers: async () => {
+      fetchIdentity: async () => {
         fetches += 1;
-        return 1300;
+        return { followers: 1300, name: null, pictureUrl: null };
       },
     });
     expect(fetches).toBe(1);
@@ -560,7 +563,7 @@ describe('runInsightsFollowersChunk', () => {
     }
     const first = await runCycle(
       db,
-      { fetchFollowers: async () => 5000 },
+      { fetchIdentity: async () => ({ followers: 5000, name: null, pictureUrl: null }) },
       {
         runId: 'run-paging',
         chunkIndex: 0,
@@ -571,7 +574,7 @@ describe('runInsightsFollowersChunk', () => {
     );
     const second = await runCycle(
       db,
-      { fetchFollowers: async () => 5000 },
+      { fetchIdentity: async () => ({ followers: 5000, name: null, pictureUrl: null }) },
       {
         runId: 'run-paging',
         chunkIndex: 1,
@@ -619,7 +622,7 @@ describe('runInsightsFollowersChunk', () => {
     const first = await runCycle(
       db,
       {
-        fetchFollowers: async () => {
+        fetchIdentity: async () => {
           if (!churned) {
             churned = true;
             for (const row of db.destinations) row.updated_at = NOW_ISO;
@@ -628,7 +631,7 @@ describe('runInsightsFollowersChunk', () => {
               external_destination_id: 'fb-page-zzz',
             });
           }
-          return 5000;
+          return { followers: 5000, name: null, pictureUrl: null };
         },
       },
       {
@@ -641,7 +644,7 @@ describe('runInsightsFollowersChunk', () => {
     );
     const second = await runCycle(
       db,
-      { fetchFollowers: async () => 5000 },
+      { fetchIdentity: async () => ({ followers: 5000, name: null, pictureUrl: null }) },
       {
         runId: 'run-churn',
         chunkIndex: 1,
@@ -659,7 +662,168 @@ describe('runInsightsFollowersChunk', () => {
   });
 });
 
-describe('fetchLiveFollowersFromGraph', () => {
+describe('runInsightsFollowersChunk — spec 295 page identity', () => {
+  const fresh = (followers = 5000) => ({
+    followers,
+    name: 'Fresh Page',
+    pictureUrl: 'https://platform-lookaside.fbsbx.com/fresh.jpg',
+  });
+
+  it('a fresh name + picture updates the destination and mirror rows; ADU followers move, display_name does not', async () => {
+    const db = fakeDb();
+    const dest = await seedDestination(db, {
+      name: 'Old Page',
+      avatar_url: 'https://platform-lookaside.fbsbx.com/old.jpg',
+    });
+    const adu = seedAduConfig(db);
+    const mirror = seedMirror(db, {
+      starting_followers: 900,
+      current_followers: 1100,
+      target_display_name: 'Old Page',
+      target_avatar_url: 'https://platform-lookaside.fbsbx.com/old.jpg',
+    });
+    const result = await runCycle(db, { fetchIdentity: async () => fresh() });
+    expect(result.updated).toBe(1);
+    expect(dest.name).toBe('Fresh Page');
+    expect(dest.avatar_url).toBe('https://platform-lookaside.fbsbx.com/fresh.jpg');
+    expect((dest.metadata as Row).current_followers).toBe(5000);
+    expect(mirror.target_display_name).toBe('Fresh Page');
+    expect(mirror.target_avatar_url).toBe('https://platform-lookaside.fbsbx.com/fresh.jpg');
+    expect(mirror.current_followers).toBe(5000);
+    expect(adu.current_followers).toBe(5000);
+    expect(adu.display_name).toBe('Creator Name');
+    // The picture host is inside the next/image allowlist — the
+    // stored value keeps its host, it is never rewritten.
+    expect(new URL(dest.avatar_url as string).hostname).toBe(
+      'platform-lookaside.fbsbx.com'
+    );
+  });
+
+  it('unchanged values are still rewritten (no diff gate)', async () => {
+    const db = fakeDb();
+    const dest = await seedDestination(db, {
+      name: 'Same Page',
+      avatar_url: 'https://platform-lookaside.fbsbx.com/same.jpg',
+    });
+    await runCycle(db, {
+      fetchIdentity: async () => ({
+        followers: 5000,
+        name: 'Same Page',
+        pictureUrl: 'https://platform-lookaside.fbsbx.com/same.jpg',
+      }),
+    });
+    expect(dest.name).toBe('Same Page');
+    expect(dest.avatar_url).toBe('https://platform-lookaside.fbsbx.com/same.jpg');
+    const patch = db.updates.find((u) => u.table === 'destinations');
+    expect(patch).toBeDefined();
+    expect(patch!.patch.name).toBe('Same Page');
+    expect(patch!.patch.avatar_url).toBe('https://platform-lookaside.fbsbx.com/same.jpg');
+  });
+
+  it('a page with no picture keeps its stored avatar_url', async () => {
+    const db = fakeDb();
+    const dest = await seedDestination(db, {
+      name: 'Old Page',
+      avatar_url: 'https://platform-lookaside.fbsbx.com/old.jpg',
+    });
+    const result = await runCycle(db, {
+      fetchIdentity: async () => ({ followers: 5000, name: 'Fresh Page', pictureUrl: null }),
+    });
+    expect(result.updated).toBe(1);
+    expect(dest.name).toBe('Fresh Page');
+    expect(dest.avatar_url).toBe('https://platform-lookaside.fbsbx.com/old.jpg');
+    expect((dest.metadata as Row).current_followers).toBe(5000);
+  });
+
+  it('an empty name keeps the stored name', async () => {
+    const db = fakeDb();
+    const dest = await seedDestination(db, {
+      name: 'Old Page',
+      avatar_url: 'https://platform-lookaside.fbsbx.com/old.jpg',
+    });
+    const result = await runCycle(db, {
+      fetchIdentity: async () => ({
+        followers: 5000,
+        name: null,
+        pictureUrl: 'https://platform-lookaside.fbsbx.com/fresh.jpg',
+      }),
+    });
+    expect(result.updated).toBe(1);
+    expect(dest.name).toBe('Old Page');
+    expect(dest.avatar_url).toBe('https://platform-lookaside.fbsbx.com/fresh.jpg');
+    expect((dest.metadata as Row).current_followers).toBe(5000);
+  });
+
+  it('a failed live check leaves name, avatar and followers untouched', async () => {
+    const db = fakeDb();
+    const dest = await seedDestination(db, {
+      name: 'Old Page',
+      avatar_url: 'https://platform-lookaside.fbsbx.com/old.jpg',
+    });
+    const adu = seedAduConfig(db);
+    const mirror = seedMirror(db, {
+      starting_followers: 900,
+      current_followers: 1100,
+      target_display_name: 'Old Page',
+      target_avatar_url: 'https://platform-lookaside.fbsbx.com/old.jpg',
+    });
+    const before = JSON.stringify({ dest, adu, mirror });
+    const result = await runCycle(db, {
+      fetchIdentity: async () => {
+        throw new InsightsGraphError('Graph followers fetch failed: HTTP 400', 400);
+      },
+    });
+    expect(result.failed).toBe(1);
+    expect(result.updated).toBe(0);
+    expect(JSON.stringify({ dest, adu, mirror })).toBe(before);
+  });
+
+  it('a page in two sections gets the same fresh name and picture on both rows', async () => {
+    const db = fakeDb();
+    const schedule = await seedDestination(db, {
+      id: 'dest-schedule',
+      name: 'Old Page',
+      avatar_url: 'https://platform-lookaside.fbsbx.com/old.jpg',
+    });
+    const aduRow = await seedDestination(db, {
+      id: 'dest-adu',
+      name: 'Old Page',
+      avatar_url: 'https://platform-lookaside.fbsbx.com/old.jpg',
+    });
+    const result = await runCycle(db, {
+      fetchIdentity: async () => ({ followers: 1300, name: 'Fresh Page', pictureUrl: 'https://platform-lookaside.fbsbx.com/fresh.jpg' }),
+    });
+    expect(result.updated).toBe(2);
+    expect(schedule.name).toBe('Fresh Page');
+    expect(aduRow.name).toBe('Fresh Page');
+    expect(schedule.avatar_url).toBe('https://platform-lookaside.fbsbx.com/fresh.jpg');
+    expect(aduRow.avatar_url).toBe('https://platform-lookaside.fbsbx.com/fresh.jpg');
+  });
+
+  it('a page under 100 followers gets its identity refreshed and analytics still skipped', async () => {
+    const db = fakeDb();
+    const dest = await seedDestination(db, {
+      name: 'Old Page',
+      avatar_url: 'https://platform-lookaside.fbsbx.com/old.jpg',
+      metadata: { starting_followers: 10, current_followers: 50 },
+    });
+    let analyticsCalls = 0;
+    const result = await runCycle(db, {
+      fetchIdentity: async () => fresh(55),
+      fetchAnalytics: async () => {
+        analyticsCalls += 1;
+        throw new InsightsNoDataError('test stub: analytics out of scope');
+      },
+    });
+    expect(result.updated).toBe(1);
+    expect(analyticsCalls).toBe(0);
+    expect(dest.name).toBe('Fresh Page');
+    expect(dest.avatar_url).toBe('https://platform-lookaside.fbsbx.com/fresh.jpg');
+    expect(dest.analytics_1d).toBeUndefined();
+  });
+});
+
+describe('fetchPageIdentityFromGraph', () => {
   /** Minimal Response stand-in: only what the reader touches. */
   function mockResponse(status: number, body: unknown): Response {
     return {
@@ -669,29 +833,90 @@ describe('fetchLiveFollowersFromGraph', () => {
     } as Response;
   }
 
-  it('reads the page id, followers_count field and encoded token from the URL, and truncates the count', async () => {
+  it('requests followers_count, name and picture{url} and returns the identity, truncating the count', async () => {
     const seen: Array<{ url: string; init: RequestInit | undefined }> = [];
     const fetchImpl = async (url: string, init?: RequestInit) => {
       seen.push({ url, init });
-      return mockResponse(200, { followers_count: 5000.9 });
+      return mockResponse(200, {
+        followers_count: 5000.9,
+        name: 'Fresh Page',
+        picture: { data: { url: 'https://platform-lookaside.fbsbx.com/fresh.jpg' } },
+      });
     };
-    const count = await fetchLiveFollowersFromGraph(
+    const identity = await fetchPageIdentityFromGraph(
       'fb-page-a',
       'tok/en x&y',
       fetchImpl as never
     );
-    expect(count).toBe(5000);
+    expect(identity).toEqual({
+      followers: 5000,
+      name: 'Fresh Page',
+      pictureUrl: 'https://platform-lookaside.fbsbx.com/fresh.jpg',
+    });
     expect(seen).toHaveLength(1);
     expect(seen[0]?.url).toBe(
-      'https://graph.facebook.com/v26.0/fb-page-a?fields=followers_count&access_token=tok%2Fen%20x%26y'
+      'https://graph.facebook.com/v26.0/fb-page-a?fields=followers_count,name,picture{url}&access_token=tok%2Fen%20x%26y'
     );
     // The abort timeout is wired: the call carries a live signal.
     expect(seen[0]?.init?.signal).toBeInstanceOf(AbortSignal);
   });
 
+  it('a missing, empty or non-string name yields null (warned) while followers still return', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      for (const body of [
+        { followers_count: 100, picture: { data: { url: 'https://example.com/p.jpg' } } },
+        { followers_count: 100, name: '', picture: { data: { url: 'https://example.com/p.jpg' } } },
+        { followers_count: 100, name: '   ', picture: { data: { url: 'https://example.com/p.jpg' } } },
+        { followers_count: 100, name: 42, picture: { data: { url: 'https://example.com/p.jpg' } } },
+      ]) {
+        const out = await fetchPageIdentityFromGraph(
+          'fb-page-a',
+          'token',
+          (async () => mockResponse(200, body)) as never
+        );
+        expect(out.followers).toBe(100);
+        expect(out.name).toBeNull();
+        expect(out.pictureUrl).toBe('https://example.com/p.jpg');
+      }
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('identity incomplete (missing: name)')
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('a missing or non-https picture URL yields null (warned) while name and followers still return', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      for (const body of [
+        { followers_count: 100, name: 'Page' },
+        { followers_count: 100, name: 'Page', picture: null },
+        { followers_count: 100, name: 'Page', picture: { data: {} } },
+        { followers_count: 100, name: 'Page', picture: { data: { url: 'http://example.com/p.jpg' } } },
+        { followers_count: 100, name: 'Page', picture: { data: { url: 42 } } },
+      ]) {
+        const out = await fetchPageIdentityFromGraph(
+          'fb-page-a',
+          'token',
+          (async () => mockResponse(200, body)) as never
+        );
+        expect(out.followers).toBe(100);
+        expect(out.name).toBe('Page');
+        expect(out.pictureUrl).toBeNull();
+      }
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('identity incomplete (missing: picture)')
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   it('a non-2xx response throws with its status (429 included)', async () => {
     for (const status of [429, 500, 400]) {
-      const err = await fetchLiveFollowersFromGraph(
+      const err = await fetchPageIdentityFromGraph(
         'fb-page-a',
         'token',
         (async () => mockResponse(status, { error: { message: 'nope' } })) as never
@@ -710,7 +935,7 @@ describe('fetchLiveFollowersFromGraph', () => {
       { followers_count: -1 },
       { followers_count: Number.NaN },
     ]) {
-      const err = await fetchLiveFollowersFromGraph(
+      const err = await fetchPageIdentityFromGraph(
         'fb-page-a',
         'token',
         (async () => mockResponse(200, body)) as never
@@ -721,7 +946,7 @@ describe('fetchLiveFollowersFromGraph', () => {
   });
 
   it('a fetch rejection throws without a status', async () => {
-    const err = await fetchLiveFollowersFromGraph(
+    const err = await fetchPageIdentityFromGraph(
       'fb-page-a',
       'token',
       (async () => {
@@ -736,7 +961,7 @@ describe('fetchLiveFollowersFromGraph', () => {
   });
 
   it('the abort timeout fires when Graph never answers', async () => {
-    const err = await fetchLiveFollowersFromGraph(
+    const err = await fetchPageIdentityFromGraph(
       'fb-page-a',
       'token',
       ((_url: string, init?: RequestInit) =>

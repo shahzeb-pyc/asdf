@@ -42,6 +42,10 @@ import {
   type InsightsChunkMessage,
 } from './insights-run-chunks.js';
 import {
+  InsightsAccountsRefreshMessageSchema,
+  type InsightsAccountsRefreshMessage,
+} from './insights-accounts-refresh.js';
+import {
   runRefreshCycle,
   TOKEN_REFRESH_CRON,
   type RefreshDbClient,
@@ -154,9 +158,10 @@ export interface Env {
   PUBLISH_HEAVY_QUEUE?: Queue<PublishQueueMessage>;
   /**
    * Producer binding for the insights-cycle queue (spec 240): one
-   * message per 200-row offset page of the follower scan.
+   * message per 200-row offset page of the follower scan, plus one
+   * accounts-refresh message per run (spec 295).
    */
-  INSIGHTS_CYCLE_QUEUE?: Queue<InsightsChunkMessage>;
+  INSIGHTS_CYCLE_QUEUE?: Queue<InsightsChunkMessage | InsightsAccountsRefreshMessage>;
   /** Comma-separated extra origins allowed by CORS (see getAllowedOrigin). */
   CORS_ALLOWED_ORIGINS?: string;
 }
@@ -344,9 +349,13 @@ export async function handleScheduled(
         if (!queue) {
           throw new InternalError('INSIGHTS_CYCLE_QUEUE binding is not configured');
         }
-        const messages = started.chunks.map((chunk) =>
-          InsightsChunkMessageSchema.parse(chunk)
-        );
+        // Spec 295: the accounts-refresh message rides the same
+        // batch as the chunks — one per run, never a chunk, never
+        // part of run finishing.
+        const messages = [
+          ...started.chunks.map((chunk) => InsightsChunkMessageSchema.parse(chunk)),
+          InsightsAccountsRefreshMessageSchema.parse({ runId: started.runId }),
+        ];
         await queue.sendBatch(messages.map((body) => ({ body })));
       }
     } catch (err) {
@@ -730,7 +739,9 @@ export async function handleScheduled(
  * consumed by the every-minute tick in handleScheduled.)
  */
 export async function handleQueue(
-  batch: MessageBatch<PublishQueueMessage | InsightsChunkMessage>,
+  batch: MessageBatch<
+    PublishQueueMessage | InsightsChunkMessage | InsightsAccountsRefreshMessage
+  >,
   env: Env,
   _ctx?: ExecutionContext,
   options?: QueueOptions
@@ -1012,8 +1023,9 @@ export default {
     // (proven 2026-11-23: a synchronous run died at ~271s after
     // 970 rows), so the handler answers 202 immediately after
     // enqueueing the cycle as chunked queue messages — one message
-    // per 200-row offset page — and the queue consumers run one
-    // chunk each. Bearer token only — no token, wrong token, or
+    // per 200-row offset page — plus one accounts-refresh message
+    // per run (spec 295), and the queue consumers run one chunk
+    // each. Bearer token only — no token, wrong token, or
     // unconfigured secret 401s before any work happens. The token
     // value never appears in a response or a log line. The 202
     // carries the runId for log correlation; the cycle summary
@@ -1084,9 +1096,15 @@ export default {
           );
         }
         try {
-          const messages = started.chunks.map((chunk) =>
-            InsightsChunkMessageSchema.parse(chunk)
-          );
+          // Spec 295: the accounts-refresh message rides the same
+          // batch as the chunks — one per run, never a chunk, never
+          // part of run finishing.
+          const messages = [
+            ...started.chunks.map((chunk) =>
+              InsightsChunkMessageSchema.parse(chunk)
+            ),
+            InsightsAccountsRefreshMessageSchema.parse({ runId: started.runId }),
+          ];
           await queue.sendBatch(messages.map((body) => ({ body })));
         } catch (err) {
           console.error('[Manual] insights followers run enqueue failed:', err);
