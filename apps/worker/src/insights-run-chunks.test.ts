@@ -110,6 +110,8 @@ interface FakeDb {
   mirrors: Row[];
   insights_runs: Row[];
   insights_run_chunks: Row[];
+  /** Spec 295: accounts-refresh rows (consumer dispatch tests). */
+  social_accounts: Row[];
   /** Every update the code applied (table + patch + matched rows). */
   updates: Array<{ table: string; patch: Row; count: number }>;
   /**
@@ -190,6 +192,7 @@ class FakeBuilder {
     if (this.table === 'adu_configs') return this.db.adu_configs;
     if (this.table === 'mirrors') return this.db.mirrors;
     if (this.table === 'insights_runs') return this.db.insights_runs;
+    if (this.table === 'social_accounts') return this.db.social_accounts;
     return this.db.insights_run_chunks;
   }
 
@@ -356,6 +359,7 @@ function fakeDb(): FakeDb {
     mirrors: [],
     insights_runs: [],
     insights_run_chunks: [],
+    social_accounts: [],
     updates: [],
     failNext: null,
   };
@@ -563,7 +567,7 @@ describe('runInsightsFollowersChunk', () => {
         0,
         INSIGHTS_CHUNK_SIZE,
         NOW,
-        { fetchFollowers: async () => 5000, fetchAnalytics: noAnalytics }
+        { fetchIdentity: async () => ({ followers: 5000, name: null, pictureUrl: null }), fetchAnalytics: noAnalytics }
       );
       expect(first.scanned).toBe(200);
       expect(first.updated).toBe(200);
@@ -583,7 +587,7 @@ describe('runInsightsFollowersChunk', () => {
         200,
         INSIGHTS_CHUNK_SIZE,
         NOW,
-        { fetchFollowers: async () => 5000, fetchAnalytics: noAnalytics }
+        { fetchIdentity: async () => ({ followers: 5000, name: null, pictureUrl: null }), fetchAnalytics: noAnalytics }
       );
       expect(second.scanned).toBe(1);
       expect(second.updated).toBe(1);
@@ -622,7 +626,7 @@ describe('runInsightsFollowersChunk', () => {
           0,
           INSIGHTS_CHUNK_SIZE,
           NOW,
-          { fetchFollowers: async () => 5000, fetchAnalytics: noAnalytics }
+          { fetchIdentity: async () => ({ followers: 5000, name: null, pictureUrl: null }), fetchAnalytics: noAnalytics }
         ),
         runInsightsFollowersChunk(
           fakeClient(db) as never,
@@ -632,7 +636,7 @@ describe('runInsightsFollowersChunk', () => {
           200,
           INSIGHTS_CHUNK_SIZE,
           NOW,
-          { fetchFollowers: async () => 5000, fetchAnalytics: noAnalytics }
+          { fetchIdentity: async () => ({ followers: 5000, name: null, pictureUrl: null }), fetchAnalytics: noAnalytics }
         ),
       ]);
       expect(first.scanned + second.scanned).toBe(201);
@@ -654,9 +658,9 @@ describe('runInsightsFollowersChunk', () => {
     }
     const started = await startInsightsRun(fakeClient(db) as never, 'manual', NOW);
     let fetches = 0;
-    const fetchFollowers = async () => {
+    const fetchIdentity = async () => {
       fetches += 1;
-      return 5000;
+      return { followers: 5000, name: null, pictureUrl: null };
     };
     const args = [
       fakeClient(db) as never,
@@ -666,7 +670,7 @@ describe('runInsightsFollowersChunk', () => {
       0,
       INSIGHTS_CHUNK_SIZE,
       NOW,
-      { fetchFollowers, fetchAnalytics: noAnalytics },
+      { fetchIdentity, fetchAnalytics: noAnalytics },
     ] as const;
     const first = await runInsightsFollowersChunk(...args);
     expect(first.updated).toBe(200);
@@ -691,7 +695,7 @@ describe('runInsightsFollowersChunk', () => {
       200,
       INSIGHTS_CHUNK_SIZE,
       NOW,
-      { fetchFollowers, fetchAnalytics: noAnalytics }
+      { fetchIdentity, fetchAnalytics: noAnalytics }
     );
     expect(db.insights_runs[0]!.scanned).toBe(201);
     expect(db.insights_runs[0]!.updated).toBe(201);
@@ -710,7 +714,7 @@ describe('runInsightsFollowersChunk', () => {
         0,
         INSIGHTS_CHUNK_SIZE,
         NOW,
-        { fetchFollowers: async () => 5000, fetchAnalytics: noAnalytics }
+        { fetchIdentity: async () => ({ followers: 5000, name: null, pictureUrl: null }), fetchAnalytics: noAnalytics }
       )
     ).rejects.toThrow('missing run');
 
@@ -723,7 +727,7 @@ describe('runInsightsFollowersChunk', () => {
       0,
       INSIGHTS_CHUNK_SIZE,
       NOW,
-      { fetchFollowers: async () => 5000, fetchAnalytics: noAnalytics }
+      { fetchIdentity: async () => ({ followers: 5000, name: null, pictureUrl: null }), fetchAnalytics: noAnalytics }
     );
     expect(db.insights_runs[0]!.status).toBe('finished');
     const again = await runInsightsFollowersChunk(
@@ -734,7 +738,7 @@ describe('runInsightsFollowersChunk', () => {
       0,
       INSIGHTS_CHUNK_SIZE,
       NOW,
-      { fetchFollowers: async () => 5000, fetchAnalytics: noAnalytics }
+      { fetchIdentity: async () => ({ followers: 5000, name: null, pictureUrl: null }), fetchAnalytics: noAnalytics }
     );
     expect(again.updated).toBe(0);
   });
@@ -759,7 +763,7 @@ describe('runInsightsFollowersChunk', () => {
           0,
           INSIGHTS_CHUNK_SIZE,
           NOW,
-          { fetchFollowers: async () => 5000, fetchAnalytics: noAnalytics }
+          { fetchIdentity: async () => ({ followers: 5000, name: null, pictureUrl: null }), fetchAnalytics: noAnalytics }
         )
       ).rejects.toThrow('finish update failed');
       // The chunk is done, but the run is stuck live with no finished line.
@@ -778,7 +782,7 @@ describe('runInsightsFollowersChunk', () => {
         0,
         INSIGHTS_CHUNK_SIZE,
         NOW,
-        { fetchFollowers: async () => 5000, fetchAnalytics: noAnalytics }
+        { fetchIdentity: async () => ({ followers: 5000, name: null, pictureUrl: null }), fetchAnalytics: noAnalytics }
       );
       expect(redelivered.updated).toBe(0);
       const header = db.insights_runs[0]!;
@@ -813,7 +817,7 @@ describe('markInsightsChunkFailed', () => {
       0,
       INSIGHTS_CHUNK_SIZE,
       NOW,
-      { fetchFollowers: async () => 5000, fetchAnalytics: noAnalytics }
+      { fetchIdentity: async () => ({ followers: 5000, name: null, pictureUrl: null }), fetchAnalytics: noAnalytics }
     );
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
@@ -992,6 +996,129 @@ describe('InsightsChunkMessageSchema', () => {
     expect(db.insights_runs[0]!.status).toBe('finished');
     expect(db.insights_runs[0]!.chunks_failed).toBe(1);
   });
+
+  // ---------------------------------------------------------------------------
+  // Spec 295 — accounts-refresh message dispatch
+  // ---------------------------------------------------------------------------
+
+  async function seedAccount(db: FakeDb): Promise<Row> {
+    const row: Row = {
+      id: 'acct-a',
+      external_account_id: 'fb-user-a',
+      encrypted_access_token: await encryptToken('acct-token-A', MASTER_KEY),
+      platform: 'facebook',
+      status: 'active',
+      display_name: 'Old Name',
+      avatar_url: 'https://platform-lookaside.fbsbx.com/old.jpg',
+    };
+    db.social_accounts.push(row);
+    return row;
+  }
+
+  it('an accounts message on the insights queue refreshes the account and acks', async () => {
+    const db = fakeDb();
+    const account = await seedAccount(db);
+    const seen: string[] = [];
+    const mockFetch = async (url: string) => {
+      seen.push(url);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          id: 'fb-user-a',
+          name: 'Fresh Name',
+          picture: { data: { url: 'https://platform-lookaside.fbsbx.com/fresh.jpg' } },
+        }),
+      } as Response;
+    };
+    vi.stubGlobal('fetch', mockFetch);
+    const ack = vi.fn();
+    try {
+      const batch = {
+        queue: 'insights-cycle',
+        messages: [
+          {
+            id: 'msg-accounts',
+            body: { runId: '00000000-0000-4000-8000-000000000001' },
+            ack,
+            attempts: 1,
+          },
+        ],
+      };
+      await handleQueueBatch(batch as never, {
+        db: fakeClient(db) as never,
+        registry: {} as never,
+        masterKey: MASTER_KEY,
+        env: {},
+      });
+      expect(ack).toHaveBeenCalledTimes(1);
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toContain('/me?fields=id,name,picture{url}');
+      expect(account.display_name).toBe('Fresh Name');
+      expect(account.avatar_url).toBe('https://platform-lookaside.fbsbx.com/fresh.jpg');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('an accounts-shaped message with a bad runId is malformed, not silently accepted', async () => {
+    const db = fakeDb();
+    await seedAccount(db);
+    const ack = vi.fn();
+    const batch = {
+      queue: 'insights-cycle',
+      messages: [
+        {
+          id: 'msg-bad-accounts',
+          body: { runId: 'not-a-uuid' },
+          ack,
+          attempts: 1,
+        },
+      ],
+    };
+    await expect(
+      handleQueueBatch(batch as never, {
+        db: fakeClient(db) as never,
+        registry: {} as never,
+        masterKey: MASTER_KEY,
+        env: {},
+      })
+    ).rejects.toThrow('Malformed insights chunk message body');
+    expect(ack).not.toHaveBeenCalled();
+  });
+
+  it('an accounts message on the insights DLQ is acked loudly without touching the run', async () => {
+    const db = fakeDb();
+    seedRun(db);
+    seedChunk(db);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const ack = vi.fn();
+    try {
+      const batch = {
+        queue: 'insights-cycle-dlq',
+        messages: [
+          {
+            id: 'msg-accounts-dlq',
+            body: { runId: '00000000-0000-4000-8000-000000000001' },
+            ack,
+            attempts: 4,
+          },
+        ],
+      };
+      await handleQueueBatch(batch as never, {
+        db: fakeClient(db) as never,
+        registry: {} as never,
+        env: {},
+      });
+      expect(ack).toHaveBeenCalledTimes(1);
+      // The run is never stranded by an accounts message: no chunk
+      // is marked failed and the run stays running.
+      expect(db.insights_run_chunks[0]!.status).toBe('pending');
+      expect(db.insights_runs[0]!.status).toBe('running');
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });
 
 describe('runInsightsFollowersChunk — spec 241 analytics', () => {
@@ -1030,7 +1157,7 @@ describe('runInsightsFollowersChunk — spec 241 analytics', () => {
     const columns = cannedAnalytics();
     let fetchCalls = 0;
     const result = await runChunk(db, 'run-seed', {
-      fetchFollowers: async () => 1250,
+      fetchIdentity: async () => ({ followers: 1250, name: null, pictureUrl: null }),
       fetchAnalytics: async () => {
         fetchCalls += 1;
         return columns;
@@ -1089,7 +1216,7 @@ describe('runInsightsFollowersChunk — spec 241 analytics', () => {
     let current = first;
     const run = (runId: string) =>
       runChunk(db, runId, {
-        fetchFollowers: async () => 1250,
+        fetchIdentity: async () => ({ followers: 1250, name: null, pictureUrl: null }),
         fetchAnalytics: async () => current,
       });
     await run('run-seed');
@@ -1131,7 +1258,7 @@ describe('runInsightsFollowersChunk — spec 241 analytics', () => {
       analytics_updated_at: '2026-11-09T22:00:00.000Z',
     });
     const result = await runChunk(db, 'run-seed', {
-      fetchFollowers: async () => 1250,
+      fetchIdentity: async () => ({ followers: 1250, name: null, pictureUrl: null }),
       fetchAnalytics: async () => {
         throw new InsightsGraphError('Graph insights call failed (HTTP 500)');
       },
@@ -1159,7 +1286,7 @@ describe('runInsightsFollowersChunk — spec 241 analytics', () => {
       analytics_locations: old.locations,
     });
     const result = await runChunk(db, 'run-seed', {
-      fetchFollowers: async () => 1250,
+      fetchIdentity: async () => ({ followers: 1250, name: null, pictureUrl: null }),
       fetchAnalytics: async () => {
         throw new InsightsNoDataError('no insights data');
       },
@@ -1178,7 +1305,7 @@ describe('runInsightsFollowersChunk — spec 241 analytics', () => {
     });
     let fetchCalls = 0;
     const result = await runChunk(db, 'run-seed', {
-      fetchFollowers: async () => 55,
+      fetchIdentity: async () => ({ followers: 55, name: null, pictureUrl: null }),
       fetchAnalytics: async () => {
         fetchCalls += 1;
         return cannedAnalytics();
@@ -1196,7 +1323,7 @@ describe('runInsightsFollowersChunk — spec 241 analytics', () => {
     await seedDestination(db, { metadata: { starting_followers: 0 } });
     let fetchCalls = 0;
     const result = await runChunk(db, 'run-seed', {
-      fetchFollowers: async () => 500,
+      fetchIdentity: async () => ({ followers: 500, name: null, pictureUrl: null }),
       fetchAnalytics: async () => {
         fetchCalls += 1;
         return cannedAnalytics();
@@ -1217,7 +1344,7 @@ describe('runInsightsFollowersChunk — spec 241 analytics', () => {
     await seedDestination(db, { analytics_locations: oldLocations });
     const columns = cannedAnalytics({ locations: null });
     const result = await runChunk(db, 'run-seed', {
-      fetchFollowers: async () => 1250,
+      fetchIdentity: async () => ({ followers: 1250, name: null, pictureUrl: null }),
       fetchAnalytics: async () => columns,
     });
     expect(result.updated).toBe(1);
@@ -1235,7 +1362,7 @@ describe('runInsightsFollowersChunk — spec 241 analytics', () => {
     await seedDestination(db);
     const columns = cannedAnalytics();
     const result = await runChunk(db, 'run-seed', {
-      fetchFollowers: async () => {
+      fetchIdentity: async () => {
         throw new InsightsGraphError('Graph followers fetch failed: HTTP 500', 500);
       },
       fetchAnalytics: async () => columns,
@@ -1251,7 +1378,7 @@ describe('runInsightsFollowersChunk — spec 241 analytics', () => {
     seedChunk(db);
     await seedDestination(db);
     const result = await runChunk(db, 'run-seed', {
-      fetchFollowers: async () => 1250,
+      fetchIdentity: async () => ({ followers: 1250, name: null, pictureUrl: null }),
       fetchAnalytics: async () => {
         throw new InsightsGraphError('Graph insights call failed (HTTP 500)');
       },

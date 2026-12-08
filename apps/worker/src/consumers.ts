@@ -29,6 +29,11 @@ import {
   type InsightsChunkMessage,
   type InsightsRunDb,
 } from './insights-run-chunks.js';
+import {
+  InsightsAccountsRefreshMessageSchema,
+  refreshFacebookAccounts,
+  type InsightsAccountsRefreshMessage,
+} from './insights-accounts-refresh.js';
 
 // ==========================================
 // Queue consumers (spec 121 Scope 5) + DLQ consumers (Scope 6)
@@ -1149,36 +1154,58 @@ export async function handleDlqBatch(
  * publish message. A chunk whose processing throws is likewise
  * left un-acked (the queue redelivers it); a chunk for a run that
  * is no longer live, or already done/failed, is a no-op that acks.
+ *
+ * Spec 295: the batch may also carry the accounts-refresh message
+ * (one per run). It is dispatched by schema — chunk schema first,
+ * then accounts schema — and runs the accounts refresh (its own
+ * finished log line, no run-row participation). A body matching
+ * neither schema is malformed, as before.
  */
 async function handleInsightsCycleBatch(
-  batch: MessageBatch<InsightsChunkMessage>,
+  batch: MessageBatch<InsightsChunkMessage | InsightsAccountsRefreshMessage>,
   deps: ConsumerDeps
 ): Promise<void> {
   const now = new Date();
   let firstFailure: unknown = null;
   for (const message of batch.messages) {
     try {
-      const parsed = InsightsChunkMessageSchema.safeParse(message.body);
-      if (!parsed.success) {
+      const chunkParsed = InsightsChunkMessageSchema.safeParse(message.body);
+      const accountsParsed = chunkParsed.success
+        ? null
+        : InsightsAccountsRefreshMessageSchema.safeParse(message.body);
+      if (!chunkParsed.success && !accountsParsed?.success) {
         throw new ValidationError('Malformed insights chunk message body', {
-          issues: parsed.error.issues,
+          issues: chunkParsed.error.issues,
         });
       }
       if (!deps.masterKey) {
         throw new InternalError('TOKEN_ENCRYPTION_KEY is not configured');
       }
-      await runInsightsFollowersChunk(
-        // The runtime db IS the full Supabase client (index.ts passes
-        // initWorkerDb through untouched); ConsumerDbClient is only
-        // the publish path's narrow view of it.
-        deps.db as unknown as InsightsRunDb,
-        deps.masterKey,
-        parsed.data.runId,
-        parsed.data.chunkIndex,
-        parsed.data.offset,
-        parsed.data.limit,
-        now
-      );
+      if (chunkParsed.success) {
+        await runInsightsFollowersChunk(
+          // The runtime db IS the full Supabase client (index.ts passes
+          // initWorkerDb through untouched); ConsumerDbClient is only
+          // the publish path's narrow view of it.
+          deps.db as unknown as InsightsRunDb,
+          deps.masterKey,
+          chunkParsed.data.runId,
+          chunkParsed.data.chunkIndex,
+          chunkParsed.data.offset,
+          chunkParsed.data.limit,
+          now
+        );
+      } else if (accountsParsed?.success) {
+        await refreshFacebookAccounts(
+          deps.db as unknown as Parameters<typeof refreshFacebookAccounts>[0],
+          deps.masterKey,
+          accountsParsed.data.runId,
+          now
+        );
+      } else {
+        throw new ValidationError('Malformed insights chunk message body', {
+          issues: chunkParsed.error.issues,
+        });
+      }
       message.ack();
     } catch (err) {
       if (!isCaptured(err)) {
@@ -1190,7 +1217,7 @@ async function handleInsightsCycleBatch(
         });
       }
       console.error(
-        `[consumer] insights chunk message ${message.id} failed; leaving un-acked for queue retry:`,
+        `[consumer] insights cycle message ${message.id} failed; leaving un-acked for queue retry:`,
         err
       );
       if (firstFailure === null) firstFailure = err;
@@ -1205,27 +1232,53 @@ async function handleInsightsCycleBatch(
  * chunks_failed > 0, logged loudly. A malformed message cannot name
  * a chunk, so it is captured loudly and acked (it must not loop).
  * Every message is acked after its attempt, like the publish DLQs.
+ *
+ * Spec 295: an accounts-refresh message that exhausted queue
+ * retries is logged loudly and acked — it never marks a chunk
+ * failed (the refresh does not participate in run finishing), and
+ * the run is never stranded by it.
  */
 async function handleInsightsCycleDlqBatch(
-  batch: MessageBatch<InsightsChunkMessage>,
+  batch: MessageBatch<InsightsChunkMessage | InsightsAccountsRefreshMessage>,
   deps: DlqConsumerDeps
 ): Promise<void> {
   const now = new Date();
   for (const message of batch.messages) {
     try {
-      const parsed = InsightsChunkMessageSchema.safeParse(message.body);
-      if (!parsed.success) {
+      const chunkParsed = InsightsChunkMessageSchema.safeParse(message.body);
+      const accountsParsed = chunkParsed.success
+        ? null
+        : InsightsAccountsRefreshMessageSchema.safeParse(message.body);
+      if (!chunkParsed.success && !accountsParsed?.success) {
         captureWorkerError(deps.env ?? {}, new Error('DLQ message with malformed body'), {
           site: 'handleInsightsCycleDlqBatch',
           kind: 'malformed_dlq_message',
           queue: batch.queue,
         });
         console.error(`[dlq] malformed message ${message.id} on ${batch.queue}; acking`);
-      } else {
+      } else if (accountsParsed?.success) {
+        captureWorkerError(
+          deps.env ?? {},
+          new Error(
+            `Accounts refresh for run ${accountsParsed.data.runId} exhausted queue retries`
+          ),
+          {
+            site: 'handleInsightsCycleDlqBatch',
+            kind: 'accounts_refresh_dlq',
+            queue: batch.queue,
+          }
+        );
+        console.error(
+          `[dlq] accounts refresh message ${message.id} for run ${accountsParsed.data.runId} on ${batch.queue} exhausted retries; acking without touching the run`
+        );
+      } else if (chunkParsed.success) {
+        // Exhaustive after the two guards above: a message that
+        // parsed as neither is handled by the malformed branch, and
+        // an accounts message by the branch before this one.
         await markInsightsChunkFailed(
           deps.db as unknown as InsightsRunDb,
-          parsed.data.runId,
-          parsed.data.chunkIndex,
+          chunkParsed.data.runId,
+          chunkParsed.data.chunkIndex,
           now
         );
       }
@@ -1246,7 +1299,7 @@ async function handleInsightsCycleDlqBatch(
 
 /** Dispatches a queue batch by queue name (the worker's `queue()` handler). */
 export async function handleQueueBatch(
-  batch: MessageBatch<PublishQueueMessage | InsightsChunkMessage>,
+  batch: MessageBatch<PublishQueueMessage | InsightsChunkMessage | InsightsAccountsRefreshMessage>,
   deps: ConsumerDeps & DlqConsumerDeps
 ): Promise<void> {
   switch (batch.queue) {
@@ -1257,9 +1310,15 @@ export async function handleQueueBatch(
     case PUBLISH_HEAVY_DLQ_NAME:
       return handleDlqBatch(batch as MessageBatch<PublishQueueMessage>, deps);
     case INSIGHTS_CYCLE_QUEUE_NAME:
-      return handleInsightsCycleBatch(batch as MessageBatch<InsightsChunkMessage>, deps);
+      return handleInsightsCycleBatch(
+        batch as MessageBatch<InsightsChunkMessage | InsightsAccountsRefreshMessage>,
+        deps
+      );
     case INSIGHTS_CYCLE_DLQ_NAME:
-      return handleInsightsCycleDlqBatch(batch as MessageBatch<InsightsChunkMessage>, deps);
+      return handleInsightsCycleDlqBatch(
+        batch as MessageBatch<InsightsChunkMessage | InsightsAccountsRefreshMessage>,
+        deps
+      );
     default:
       console.error(`[consumer] unknown queue "${batch.queue}"; leaving batch un-acked`);
       throw new InternalError(`Unknown queue: ${batch.queue}`);

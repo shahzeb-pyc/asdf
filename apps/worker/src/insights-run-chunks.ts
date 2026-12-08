@@ -5,13 +5,14 @@ import {
   INSIGHTS_FOLLOWERS_CONCURRENCY,
   INSIGHTS_FOLLOWERS_PAGE_SIZE,
   INSIGHTS_GRAPH_TIMEOUT_MS,
-  fetchLiveFollowersFromGraph,
   fetchPageAnalyticsFromGraph,
+  fetchPageIdentityFromGraph,
   listDestinationPage,
   processPage,
   type AnalyticsColumnValues,
   type InsightsFollowersDb,
   type InsightsFollowersResult,
+  type PageIdentity,
 } from './insights-followers-tick.js';
 
 /**
@@ -71,8 +72,8 @@ export interface InsightsRunStart {
 }
 
 export interface InsightsChunkDeps {
-  /** Test seam: single-attempt live-count fetch (defaults to the Graph read). */
-  fetchFollowers?: (fbPageId: string, accessToken: string) => Promise<number>;
+  /** Test seam: single-attempt live-identity fetch (defaults to the Graph read). */
+  fetchIdentity?: (fbPageId: string, accessToken: string) => Promise<PageIdentity>;
   /** Test seam: analytics fetch (Calls A–D, spec 241). Defaults to the Graph read. */
   fetchAnalytics?: (fbPageId: string, accessToken: string) => Promise<AnalyticsColumnValues>;
   /** Test seam: delay (429 backoff). Defaults to setTimeout. */
@@ -422,10 +423,10 @@ export async function runInsightsFollowersChunk(
   const sleep =
     deps.sleep ??
     ((ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms)));
-  const fetchFollowers =
-    deps.fetchFollowers ??
+  const fetchIdentity =
+    deps.fetchIdentity ??
     ((fbPageId: string, accessToken: string) =>
-      fetchLiveFollowersFromGraph(fbPageId, accessToken));
+      fetchPageIdentityFromGraph(fbPageId, accessToken));
   // Spec 241: the analytics fetch rides the same chunk (Calls A–D,
   // one fetch per page, fanned out inside processPage). The chunk
   // budget in spec 240 already assumes this cost, so no chunk-size
@@ -525,9 +526,13 @@ export async function runInsightsFollowersChunk(
   // straddled two scan pages) reuses the total instead of fetching
   // again. Across chunks the cache is fresh by design (see spec).
   // Spec 241 analytics reuses the same shape via analyticsByPage.
-  const fetchedByPage = new Map<string, number>();
+  const fetchedByPage = new Map<string, PageIdentity>();
   const analyticsByPage = new Map<string, AnalyticsColumnValues>();
   const groupList = [...groups.values()];
+  let identityPages = 0;
+  let identityDestinations = 0;
+  let identityMirrors = 0;
+  let identitySkipped = 0;
   for (let i = 0; i < groupList.length; i += INSIGHTS_FOLLOWERS_CONCURRENCY) {
     const batch = groupList.slice(i, i + INSIGHTS_FOLLOWERS_CONCURRENCY);
     const outcomes = await Promise.all(
@@ -537,7 +542,7 @@ export async function runInsightsFollowersChunk(
           dests,
           masterKey,
           nowIso,
-          fetchFollowers,
+          fetchIdentity,
           sleep,
           fetchedByPage,
           fetchAnalytics,
@@ -551,8 +556,21 @@ export async function runInsightsFollowersChunk(
       result.failed += outcome.failed;
       result.aduUpdated += outcome.adu;
       result.mirrorsUpdated += outcome.mirrors;
+      identityPages += outcome.identityPages;
+      identityDestinations += outcome.identityDestinations;
+      identityMirrors += outcome.identityMirrors;
+      identitySkipped += outcome.identitySkipped;
     }
   }
+  // Spec 295: identity rides the followers rows, so the run record
+  // keeps its followers meaning — reporting is this one log line
+  // per chunk (per-page identity changes are never logged
+  // individually — log volume).
+  console.info(
+    `[insights-run] chunk ${chunkIndex} of run ${runId} identities refreshed ` +
+      `pages=${identityPages} destination_rows=${identityDestinations} ` +
+      `mirror_rows=${identityMirrors} skipped=${identitySkipped}`
+  );
 
   await completeInsightsChunk(db as unknown as InsightsRunDb, runId, chunkIndex, result, now);
   return result;

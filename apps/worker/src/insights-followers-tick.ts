@@ -62,6 +62,18 @@ import {
  * fetch leaves the columns byte-identical; a followers failure
  * never blocks analytics and an analytics failure never blocks
  * followers.
+ *
+ * Spec 295 — the same per-page call also refreshes the page's
+ * name and profile picture (`name`, `picture{url}` — the exact
+ * fields import stores), written into `destinations.name` /
+ * `avatar_url` and the mirrors' `target_display_name` /
+ * `target_avatar_url` in the same per-row updates as followers.
+ * Followers are parsed strictly (a bad count fails the row, as
+ * before); identity is parsed leniently — a missing or unusable
+ * name/picture is skipped for that field (warned, stored value
+ * kept) and never blocks the followers write. `adu_configs` has
+ * no name/avatar columns by design: ADU display reads the joined
+ * `destinations` row.
  */
 
 /** Cron expression for the daily follower refresh (wrangler.toml triggers). */
@@ -83,6 +95,9 @@ export const INSIGHTS_GRAPH_MAX_RETRIES = 2;
 export const INSIGHTS_GRAPH_RETRY_BASE_DELAY_MS = 1000;
 
 const GRAPH_BASE_URL = 'https://graph.facebook.com/v26.0';
+
+/** The Graph base URL (spec 295: shared by the accounts refresh module). */
+export { GRAPH_BASE_URL };
 
 export interface InsightsFollowersDb {
   from: SupabaseClient['from'];
@@ -123,21 +138,52 @@ function dbErrorDetail(error: unknown): string {
   return `${code} ${message}`.trim();
 }
 
+/** One page's live identity from Graph: strict followers, lenient name/picture. */
+export interface PageIdentity {
+  followers: number;
+  /** null = Facebook returned no usable name (missing, empty, non-string). */
+  name: string | null;
+  /** null = Facebook returned no usable picture URL (missing, non-https). */
+  pictureUrl: string | null;
+}
+
 /**
- * One Graph read: the page node's followers_count. The token travels
- * only in this server-side URL, never to a log. A non-2xx response
- * (including 429) throws with its status; a malformed body throws
- * without one — both are per-row failures, never a guessed value.
+ * A usable picture URL is an https URL; anything else is absence
+ * of data, never a value. Shared by the page and account identity
+ * reads (spec 295).
  */
-export async function fetchLiveFollowersFromGraph(
+export function usablePictureUrl(value: unknown): string | null {
+  return typeof value === 'string' && value.startsWith('https://') ? value : null;
+}
+
+/**
+ * One Graph read: the page node's followers_count, name, and
+ * profile picture (`picture{url}` — the exact edge import stores,
+ * so the stored URL and the fresh URL are comparable strings).
+ * The token travels only in this server-side URL, never to a log.
+ * A non-2xx response (including 429) throws with its status; a
+ * malformed body throws without one — both are per-row failures,
+ * never a guessed value.
+ *
+ * Parsing is split by concern (spec 295): followers_count is
+ * strict — missing / non-numeric / negative throws
+ * InsightsGraphError and the row is skipped whole, as before.
+ * name / picture are lenient — a missing, empty, or non-string
+ * name, or a missing / non-https picture URL, yields null for
+ * that field (warned once per page); the caller skips that
+ * field's write and the followers write proceeds. A missing
+ * picture is absence of data, not a deletion — it must never
+ * overwrite a stored avatar with NULL.
+ */
+export async function fetchPageIdentityFromGraph(
   fbPageId: string,
   accessToken: string,
   fetchImpl: FetchFn = fetch,
   timeoutMs: number = INSIGHTS_GRAPH_TIMEOUT_MS
-): Promise<number> {
+): Promise<PageIdentity> {
   const url =
     `${GRAPH_BASE_URL}/${encodeURIComponent(fbPageId)}` +
-    `?fields=followers_count&access_token=${encodeURIComponent(accessToken)}`;
+    `?fields=followers_count,name,picture{url}&access_token=${encodeURIComponent(accessToken)}`;
   let res: Response;
   try {
     res = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
@@ -154,6 +200,8 @@ export async function fetchLiveFollowersFromGraph(
   }
   const body = (await res.json().catch(() => null)) as {
     followers_count?: unknown;
+    name?: unknown;
+    picture?: { data?: { url?: unknown } } | null;
   } | null;
   const count = body?.followers_count;
   if (typeof count !== 'number' || !Number.isFinite(count) || count < 0) {
@@ -161,7 +209,19 @@ export async function fetchLiveFollowersFromGraph(
       `Graph followers fetch returned no usable followers_count for page ${fbPageId}`
     );
   }
-  return Math.trunc(count);
+  const rawName = body?.name;
+  const name =
+    typeof rawName === 'string' && rawName.trim().length > 0 ? rawName : null;
+  const pictureUrl = usablePictureUrl(body?.picture?.data?.url);
+  const missing: string[] = [];
+  if (name === null) missing.push('name');
+  if (pictureUrl === null) missing.push('picture');
+  if (missing.length > 0) {
+    console.warn(
+      `[insights-followers] page ${fbPageId} identity incomplete (missing: ${missing.join(', ')}); keeping stored values for those fields`
+    );
+  }
+  return { followers: Math.trunc(count), name, pictureUrl };
 }
 
 /**
@@ -169,16 +229,16 @@ export async function fetchLiveFollowersFromGraph(
  * checkpoint, malformed body) is final — retrying it cannot help,
  * and the row is left for tomorrow.
  */
-async function fetchLiveFollowersWithBackoff(
+async function fetchPageIdentityWithBackoff(
   fbPageId: string,
   accessToken: string,
-  fetchFollowers: (fbPageId: string, accessToken: string) => Promise<number>,
+  fetchIdentity: (fbPageId: string, accessToken: string) => Promise<PageIdentity>,
   sleep: (ms: number) => Promise<void>
-): Promise<number> {
+): Promise<PageIdentity> {
   let attempt = 0;
   for (;;) {
     try {
-      return await fetchFollowers(fbPageId, accessToken);
+      return await fetchIdentity(fbPageId, accessToken);
     } catch (err) {
       const status = (err as { status?: unknown }).status;
       if (status !== 429 || attempt >= INSIGHTS_GRAPH_MAX_RETRIES) throw err;
@@ -197,7 +257,14 @@ const defaultSleep = (ms: number): Promise<void> =>
     setTimeout(resolve, ms);
   });
 
-async function withGraphBackoff<T>(
+/**
+ * 429-only retry with exponential backoff, shared by the analytics
+ * calls and the accounts refresh (spec 295): any other failure is
+ * final and the attempt throws. Exported for the accounts module;
+ * the page-identity fetch has its own wrapper above because its
+ * label differs.
+ */
+export async function withGraphBackoff<T>(
   attempt: () => Promise<T>,
   sleep: (ms: number) => Promise<void>,
   label: string
@@ -645,6 +712,12 @@ interface PageOutcome {
   analyticsFailed: number;
   analyticsAdu: number;
   analyticsMirrors: number;
+  /** Spec 295 identity — per page / per row written with fresh values. */
+  identityPages: number;
+  identityDestinations: number;
+  identityMirrors: number;
+  /** Pages whose fetch returned no usable name AND no usable picture. */
+  identitySkipped: number;
 }
 
 export async function processPage(
@@ -652,9 +725,9 @@ export async function processPage(
   dests: DestinationScanRow[],
   masterKey: string,
   nowIso: string,
-  fetchFollowers: (fbPageId: string, accessToken: string) => Promise<number>,
+  fetchIdentity: (fbPageId: string, accessToken: string) => Promise<PageIdentity>,
   sleep: (ms: number) => Promise<void>,
-  fetchedByPage: Map<string, number>,
+  fetchedByPage: Map<string, PageIdentity>,
   fetchAnalytics: (fbPageId: string, accessToken: string) => Promise<AnalyticsColumnValues>,
   analyticsByPage: Map<string, AnalyticsColumnValues>
 ): Promise<PageOutcome> {
@@ -678,6 +751,10 @@ export async function processPage(
     analyticsFailed: 0,
     analyticsAdu: 0,
     analyticsMirrors: 0,
+    identityPages: 0,
+    identityDestinations: 0,
+    identityMirrors: 0,
+    identitySkipped: 0,
   };
   if (eligible.length === 0) {
     outcome.skipped = dests.length;
@@ -698,8 +775,8 @@ export async function processPage(
   // row objects, so re-reading dest.metadata would clobber the
   // followers write's current_followers / followers_updated_at.
   const writtenMetadata = new Map<string, Record<string, unknown>>();
-  let live = fetchedByPage.get(fbPageId);
-  if (live === undefined) {
+  let identity = fetchedByPage.get(fbPageId);
+  if (identity === undefined) {
     let lastErr: unknown = null;
     for (const row of eligible) {
       let accessToken: string;
@@ -710,10 +787,10 @@ export async function processPage(
         continue;
       }
       try {
-        live = await fetchLiveFollowersWithBackoff(
+        identity = await fetchPageIdentityWithBackoff(
           fbPageId,
           accessToken,
-          fetchFollowers,
+          fetchIdentity,
           sleep
         );
         break;
@@ -724,18 +801,30 @@ export async function processPage(
         if ((err as { status?: unknown }).status === 429) break;
       }
     }
-    if (live === undefined) {
+    if (identity === undefined) {
       console.error(
         `[insights-followers] page ${fbPageId} live check failed; leaving stored followers untouched:`,
         lastErr instanceof Error ? lastErr.message : lastErr
       );
       outcome.failed = eligible.length;
     } else {
-      fetchedByPage.set(fbPageId, live);
+      fetchedByPage.set(fbPageId, identity);
     }
   }
 
-  if (live !== undefined) {
+  if (identity !== undefined) {
+    const live = identity.followers;
+    // Spec 295: the fresh name/picture ride this same update.
+    // A field with no usable fresh value is omitted — the stored
+    // value stays. There is no diff gate: the row is rewritten
+    // daily anyway, and a signed CDN URL may change strings
+    // without the image changing.
+    const identityPatch: Record<string, unknown> = {};
+    if (identity.name !== null) identityPatch.name = identity.name;
+    if (identity.pictureUrl !== null) identityPatch.avatar_url = identity.pictureUrl;
+    const hasIdentity = Object.keys(identityPatch).length > 0;
+    if (hasIdentity) outcome.identityPages = 1;
+    else outcome.identitySkipped = 1;
     // Success only from here: every write below is a targeted update
     // of the freshly fetched total. A write error is logged loudly
     // and fails only the store it hit; the next daily run rewrites
@@ -743,6 +832,7 @@ export async function processPage(
     // instead of inventing data.
     let updated = 0;
     let failed = 0;
+    let identityDestinations = 0;
     for (const dest of eligible) {
       try {
         const nextMetadata: Record<string, unknown> = {
@@ -752,13 +842,14 @@ export async function processPage(
         };
         const { error: destError } = await supabase
           .from('destinations')
-          .update({ metadata: nextMetadata, updated_at: nowIso })
+          .update({ ...identityPatch, metadata: nextMetadata, updated_at: nowIso })
           .eq('id', dest.id);
         if (destError) {
           throw new InternalError(`destinations update failed: ${dbErrorDetail(destError)}`);
         }
         writtenMetadata.set(dest.id, nextMetadata);
         updated += 1;
+        if (hasIdentity) identityDestinations += 1;
       } catch (err) {
         console.error(
           `[insights-followers] page ${fbPageId} write failed after a successful live check:`,
@@ -796,6 +887,7 @@ export async function processPage(
     // Mirrors are keyed by external id (as before), now once per page
     // instead of once per section row.
     let mirrorsUpdated = 0;
+    let identityMirrors = 0;
     try {
       const { data: mirrorRows, error: mirrorError } = await supabase
         .from('mirrors')
@@ -810,7 +902,7 @@ export async function processPage(
         if (typeof mirror.fb_status === 'string' && mirror.fb_status.length > 0) {
           continue;
         }
-        const patch =
+        const patch: Record<string, unknown> =
           mirror.starting_followers === null
             ? {
                 starting_followers: live,
@@ -823,6 +915,11 @@ export async function processPage(
                 followers_updated_at: nowIso,
                 updated_at: nowIso,
               };
+        // Spec 295: the mirror's own display columns ride the same
+        // update (the UI prefers the destinations row and falls back
+        // to these). Omit-if-absent, same as destinations.
+        if (identity.name !== null) patch.target_display_name = identity.name;
+        if (identity.pictureUrl !== null) patch.target_avatar_url = identity.pictureUrl;
         const { error: mirrorUpdateError } = await supabase
           .from('mirrors')
           .update(patch)
@@ -833,6 +930,7 @@ export async function processPage(
           );
         }
         mirrorsUpdated += 1;
+        if (hasIdentity) identityMirrors += 1;
       }
     } catch (err) {
       console.error(
@@ -844,6 +942,8 @@ export async function processPage(
     outcome.failed = failed;
     outcome.adu = aduUpdated;
     outcome.mirrors = mirrorsUpdated;
+    outcome.identityDestinations = identityDestinations;
+    outcome.identityMirrors = identityMirrors;
   }
 
   // --- Analytics (spec 241) — an independent concern: a followers

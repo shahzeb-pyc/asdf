@@ -18,7 +18,8 @@
  * - No/wrong/missing-secret token → 401 and nothing is enqueued:
  *   zero DB writes, zero queue messages, zero Graph calls.
  * - Correct token → 202 accepted with runId; exactly one
- *   sendBatch carries the chunk messages; no Graph call, no
+ *   sendBatch carries the chunk messages plus the spec 295
+ *   accounts-refresh message; no Graph call, no
  *   writes yet — the chunks run in the queue consumers.
  * - A second call while one is live → 409; the first run stays
  *   live and no second batch is sent.
@@ -357,11 +358,18 @@ interface ChunkMessage {
   limit: number;
 }
 
+/** Spec 295: the accounts-refresh message — one per run, { runId } only. */
+interface AccountsRefreshMessage {
+  runId: string;
+}
+
+type InsightsCycleMessage = ChunkMessage | AccountsRefreshMessage;
+
 class FakeQueue {
-  sent: Array<Array<{ body: ChunkMessage }>> = [];
+  sent: Array<Array<{ body: InsightsCycleMessage }>> = [];
   throwOnSend = false;
 
-  async sendBatch(messages: Array<{ body: ChunkMessage }>): Promise<void> {
+  async sendBatch(messages: Array<{ body: InsightsCycleMessage }>): Promise<void> {
     if (this.throwOnSend) throw new InternalError('queue down');
     this.sent.push(messages);
   }
@@ -441,7 +449,7 @@ describe('POST /admin/insights-followers/run', () => {
     expect(fetchCalls).toBe(0);
   });
 
-  it('correct token → 202 accepted with runId; exactly one sendBatch carries the chunk messages; no Graph call', async () => {
+  it('correct token → 202 accepted with runId; exactly one sendBatch carries the chunk messages plus the accounts message; no Graph call', async () => {
     const db = fakeDb();
     const dest = await seedDestination(db);
     seedAduConfig(db);
@@ -479,14 +487,16 @@ describe('POST /admin/insights-followers/run', () => {
     expect(db.insights_runs[0]!.status).toBe('running');
     expect(db.insights_runs[0]!.chunks_total).toBe(3);
     expect(db.insights_run_chunks).toHaveLength(3);
-    // Exactly one sendBatch with the three chunk messages, each
-    // wrapped as a queue message body (the Cloudflare sendBatch
-    // shape — claimer.ts does the same for the publish queues).
+    // Exactly one sendBatch with the three chunk messages plus the
+    // spec 295 accounts-refresh message (one per run), each wrapped
+    // as a queue message body (the Cloudflare sendBatch shape —
+    // claimer.ts does the same for the publish queues).
     expect(queue.sent).toHaveLength(1);
     expect(queue.sent[0]).toEqual([
       { body: { runId: body.runId, chunkIndex: 0, offset: 0, limit: 200 } },
       { body: { runId: body.runId, chunkIndex: 1, offset: 200, limit: 200 } },
       { body: { runId: body.runId, chunkIndex: 2, offset: 400, limit: 200 } },
+      { body: { runId: body.runId } },
     ]);
     // The handler enqueues only — no Graph call, no writes yet.
     // The chunks run in the queue consumers, after the response.
@@ -583,9 +593,16 @@ describe('POST /admin/insights-followers/run', () => {
       { db: fakeClient(db) as never, now: new Date() }
     );
     expect(queue.sent).toHaveLength(1);
-    expect(queue.sent[0]).toHaveLength(2);
-    expect(queue.sent[0]![0]!.body.chunkIndex).toBe(0);
-    expect(queue.sent[0]![1]!.body.offset).toBe(200);
+    expect(queue.sent[0]).toHaveLength(3);
+    // The first two bodies are chunk messages; the third is the
+    // accounts-refresh message — narrow before reading chunk fields.
+    expect((queue.sent[0]![0]!.body as ChunkMessage).chunkIndex).toBe(0);
+    expect((queue.sent[0]![1]!.body as ChunkMessage).offset).toBe(200);
+    // Spec 295: the accounts-refresh message rides the same batch,
+    // last, carrying only the runId.
+    expect(queue.sent[0]![2]!.body).toEqual({
+      runId: db.insights_runs[0]!.id,
+    });
     expect(db.insights_runs).toHaveLength(1);
     expect(db.insights_runs[0]!.trigger).toBe('cron');
     expect(db.insights_runs[0]!.status).toBe('running');
