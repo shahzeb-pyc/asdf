@@ -111,6 +111,37 @@ const CONFIGS = [
     failedToday: 1,
     postsPerDay: 1,
   },
+  {
+    // Spec 294: the error card — its destination is in error and its
+    // displayStatus carries the specific reason, never bare "Error"
+    // (the owner's screenshot: Fable Thrive showed bare "Error"
+    // while its siblings showed "Invalid token").
+    id: 'cfg-4',
+    destinationId: 'dest-4',
+    destinationName: 'Fable Thrive',
+    destinationExternalId: '100000000000004',
+    destinationAvatarUrl: null,
+    sourcePlatform: 'tiktok',
+    sourceUsername: 'fable',
+    sourceIdentity: '@fable',
+    sourceLink: 'https://www.tiktok.com/@fable',
+    destinationStatus: 'error',
+    accountName: 'Shahzeb Malik',
+    status: 'invalid_token',
+    displayStatus: 'Invalid token',
+    timezone: 'Asia/Karachi',
+    followersCount: 0,
+    followersGained: 0,
+    followersUpdatedAt: null,
+    createdAt: '2026-11-09T10:00:00.000Z',
+    postedCount: 3,
+    pendingCount: 0,
+    failedCount: 1,
+    postedToday: 0,
+    pendingToday: 0,
+    failedToday: 0,
+    postsPerDay: 1,
+  },
 ];
 
 const PAID_ENTITLEMENT = {
@@ -136,7 +167,7 @@ async function installAduHubFixtures(page: import('@playwright/test').Page) {
         contentType: 'application/json',
         body: JSON.stringify({
           configs: CONFIGS,
-          stats: { totalPages: 3, activePages: 2, followersGained: 232, totalFollowers: 232, errorPages: 1 },
+          stats: { totalPages: 4, activePages: 2, followersGained: 232, totalFollowers: 232, errorPages: 1 },
           totalPages: 2,
           page: 1,
         }),
@@ -264,7 +295,7 @@ for (const viewport of [
         expect(within1px(statBoxes[i].y, statBoxes[0].y)).toBe(true);
         expect(statBoxes[i].x).toBeGreaterThan(statBoxes[i - 1].x);
       }
-      await expect(page.getByTestId('adu-overview-stat-total-pages')).toContainText('3');
+      await expect(page.getByTestId('adu-overview-stat-total-pages')).toContainText('4');
       await expect(page.getByTestId('adu-overview-stat-active-pages')).toContainText('2');
       await expect(page.getByTestId('adu-overview-stat-followers-gained')).toContainText('+232');
       await expect(page.getByTestId('adu-overview-stat-total-followers')).toContainText('232');
@@ -396,6 +427,18 @@ for (const viewport of [
         });
       expect(within1px(tabsBox.right, containerBox.right - containerBox.paddingRight)).toBe(true);
       await expect(page.getByTestId('adu-status-tab-error')).toContainText('(1)');
+      // Spec 294: the Error tab counts what the cards show — the
+      // tab's count (1) equals the number of cards carrying an error
+      // label, and the error card shows its specific reason, never
+      // bare "Error".
+      await expect(
+        page.getByTestId('adu-page-card-cfg-4').getByTestId('adu-page-status'),
+      ).toContainText('Invalid token');
+      const statusLabels = await page
+        .locator('[data-testid="adu-page-status"]')
+        .allTextContents();
+      expect(statusLabels.filter((t) => t.trim() === 'Invalid token')).toHaveLength(1);
+      expect(statusLabels.filter((t) => t.trim() === 'Error')).toHaveLength(0);
       const errorCountStyle = await page
         .getByTestId('adu-status-tab-error')
         .locator('.text-signal-critical')
@@ -420,7 +463,7 @@ for (const viewport of [
           centerX: (first.left + last.right) / 2,
         };
       });
-      const lastCardBox = await box(page, 'adu-page-card-cfg-3');
+      const lastCardBox = await box(page, 'adu-page-card-cfg-4');
       expect(paginationBox.top).toBeGreaterThan(lastCardBox.y + lastCardBox.height);
       const containerCenterX =
         (containerBox.left + containerBox.paddingLeft + containerBox.right - containerBox.paddingRight) / 2;

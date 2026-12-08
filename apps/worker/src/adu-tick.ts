@@ -200,103 +200,21 @@ async function markAduReelFailed(
 }
 
 /**
- * Invalid-token cascade: flip every currently-'active' destination
- * under the account to 'error', and every currently-'active' ADU
- * config under those destinations to 'invalid_token'. Rows already in
- * an error / paused / rate-limited / checkpoint status keep their own
- * status — their own recovery path applies. Keyset pages of 500; a
- * load failure is logged loudly and stops the cascade, never the tick.
- * (At most one config per destination — unique index on
- * destination_id — so one config page covers one destination page.)
- */
-async function cascadeInvalidToken(
-  supabase: SupabaseClient,
-  accountId: string,
-): Promise<void> {
-  let lastDestinationId: string | null = null;
-  for (;;) {
-    // Spec 174 3A: the cascade is scoped to Auto Download rows — an
-    // Auto Download token failure must not flip the Schedule (or any
-    // other section's) row for the same page.
-    let destQuery = supabase
-      .from('destinations')
-      .select('id')
-      .eq('account_id', accountId)
-      .eq('section', 'adu')
-      .eq('status', 'active')
-      .order('id', { ascending: true })
-      .limit(ADU_TICK_PAGE_SIZE);
-    if (lastDestinationId) destQuery = destQuery.gt('id', lastDestinationId);
-    const { data: destBatch, error: destError } = await destQuery;
-    if (destError) {
-      console.error(
-        `ADU invalid-token cascade destination load failed: account=${accountId} code=${destError.code ?? 'unknown'}`,
-      );
-      return;
-    }
-    const dests = (destBatch ?? []) as Array<{ id: string }>;
-    if (dests.length === 0) break;
-    for (const dest of dests) {
-      const { error } = await supabase
-        .from('destinations')
-        .update({ status: 'error' })
-        .eq('id', dest.id)
-        .eq('status', 'active');
-      if (error) {
-        console.error(
-          `ADU invalid-token cascade destination flip failed: destination=${dest.id} code=${error.code ?? 'unknown'}`,
-        );
-      }
-    }
-    let lastConfigId: string | null = null;
-    for (;;) {
-      let configQuery = supabase
-        .from('adu_configs')
-        .select('id')
-        .in(
-          'destination_id',
-          dests.map((d) => d.id),
-        )
-        .eq('status', 'active')
-        .order('id', { ascending: true })
-        .limit(ADU_TICK_PAGE_SIZE);
-      if (lastConfigId) configQuery = configQuery.gt('id', lastConfigId);
-      const { data: configBatch, error: configError } = await configQuery;
-      if (configError) {
-        console.error(
-          `ADU invalid-token cascade config load failed: account=${accountId} code=${configError.code ?? 'unknown'}`,
-        );
-        break;
-      }
-      const configs = (configBatch ?? []) as Array<{ id: string }>;
-      for (const config of configs) {
-        const { error } = await supabase
-          .from('adu_configs')
-          .update({ status: 'invalid_token' })
-          .eq('id', config.id)
-          .eq('status', 'active');
-        if (error) {
-          console.error(
-            `ADU invalid-token cascade config flip failed: config=${config.id} code=${error.code ?? 'unknown'}`,
-          );
-        }
-      }
-      if (configs.length < ADU_TICK_PAGE_SIZE) break;
-      lastConfigId = configs[configs.length - 1]!.id;
-    }
-    if (dests.length < ADU_TICK_PAGE_SIZE) break;
-    lastDestinationId = dests[dests.length - 1]!.id;
-  }
-}
-
-/**
  * Applies one mapper decision (spec §3.1): the config status (stamping
  * `rate_limited_at` when the status is `fb_rate_limited` — the dedicated
- * 3-day recovery anchor), the destination / account flips, the
- * invalid-token cascade, and the team log for app-bug codes. Every flip
- * failure is logged loudly and the tick continues: a failed flip must
- * never lose the job settlement that follows. This REPLACES the old
- * `kind === 'auth'` account flip — the mapper subsumes it.
+ * 3-day recovery anchor), the destination / account flips, and the
+ * team log for app-bug codes. Every flip failure is logged loudly and
+ * the tick continues: a failed flip must never lose the job settlement
+ * that follows. This REPLACES the old `kind === 'auth'` account flip —
+ * the mapper subsumes it.
+ *
+ * Spec 294: there is no sibling cascade anymore. When one page's
+ * token dies, ONLY that page flips — the old cascadeInvalidToken
+ * (flip every active sibling destination + config) is deleted, and
+ * the invalid-token decision no longer expires the account either,
+ * because that would fire the expiry trigger and flip the siblings
+ * anyway. The account expires only when the account token itself is
+ * proven dead (refresh job / settle classifier).
  */
 async function applyAduPublishErrorDecision(
   supabase: SupabaseClient,
@@ -384,9 +302,6 @@ async function applyAduPublishErrorDecision(
         `ADU account status flip failed: account=${opts.accountId} job=${opts.jobId} status=${decision.accountStatus} code=${error.code ?? 'unknown'}`,
       );
     }
-  }
-  if (decision.cascadeInvalidToken) {
-    await cascadeInvalidToken(supabase, opts.accountId);
   }
   if (decision.userMessage === 'generic-backend') {
     // App bug (190/2069032, 3): the user sees only the generic message;

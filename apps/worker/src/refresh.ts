@@ -246,6 +246,17 @@ export interface RefreshTableQuery {
  */
 export interface RefreshDbClient {
   from(table: string): RefreshTableQuery;
+  /**
+   * Optional: the `apply_destination_fb_status_marker` RPC (spec 155).
+   * The real Supabase client has it; fakes may omit it, in which case
+   * the marker stamp below is skipped — the database trigger stamps
+   * the same marker atomically for the account-flip path, so the
+   * helper's stamp only matters where the trigger did not run.
+   */
+  rpc?(
+    fn: string,
+    args: Record<string, unknown>,
+  ): Promise<{ error: unknown | null }>;
 }
 
 /** Structured per-cycle counters (logged on every run). */
@@ -415,7 +426,39 @@ export async function propagateExpiredDestinations(
     .eq('status', 'active')
     .select('id');
   if (error) throw dbError(error);
-  return Array.isArray(data) ? data.length : 0;
+  const flipped = Array.isArray(data) ? data : [];
+  // Spec 294: stamp the reason on every flipped destination — an
+  // expired account means a dead token, so the card reads
+  // "Invalid token" instead of bare "Error". Same marker the
+  // expiry trigger stamps atomically for the account-flip path; this
+  // covers the rows the trigger did not reach. Best-effort by
+  // design (the adu-tick pattern): a lost write degrades the label,
+  // never the state, and the next failure re-stamps it — so a
+  // marker failure is logged loudly and never throws.
+  if (typeof db.rpc === 'function') {
+    for (const row of flipped) {
+      const id = (row as { id?: unknown }).id;
+      if (typeof id !== 'string') continue;
+      try {
+        const { error: markerError } = await db.rpc(
+          'apply_destination_fb_status_marker',
+          { p_destination_id: id, p_marker: 'invalid_token' },
+        );
+        if (markerError) {
+          console.error(
+            `[refresh] failed to apply fb_status marker invalid_token for destination ${id}:`,
+            markerError,
+          );
+        }
+      } catch (err) {
+        console.error(
+          `[refresh] failed to apply fb_status marker invalid_token for destination ${id}:`,
+          err,
+        );
+      }
+    }
+  }
+  return flipped.length;
 }
 
 async function propagateExpiredDestinationsBestEffort(

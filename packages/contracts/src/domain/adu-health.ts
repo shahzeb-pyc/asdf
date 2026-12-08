@@ -37,8 +37,6 @@ export interface AduPublishErrorInput {
 export interface AduPublishErrorDecision {
   /** Config status to set, or null when the config keeps its status. */
   aduStatus: AduConfigStatus | null;
-  /** True only for invalid_token: flip the account + sibling pages. */
-  cascadeInvalidToken: boolean;
   /** Destination status to set, or null when it keeps its status. */
   destinationStatus: 'error' | 'rate_limited' | null;
   /**
@@ -115,7 +113,6 @@ function markerForAduStatus(
 function noFlip(userMessage: 'real' | 'generic-backend' = 'real'): AduPublishErrorDecision {
   return {
     aduStatus: null,
-    cascadeInvalidToken: false,
     destinationStatus: null,
     destinationFbStatus: undefined,
     accountStatus: null,
@@ -126,7 +123,6 @@ function noFlip(userMessage: 'real' | 'generic-backend' = 'real'): AduPublishErr
 function statusOnly(aduStatus: AduConfigStatus): AduPublishErrorDecision {
   return {
     aduStatus,
-    cascadeInvalidToken: false,
     destinationStatus: null,
     // Config-only flip: the destination keeps its status, so the
     // marker is untouched — stamping a reason onto an active
@@ -148,20 +144,29 @@ function invalidToken(): AduPublishErrorDecision {
  * 'auth'), so the tick fails closed to this decision instead of
  * leaving a dead token active. Whenever numeric facts exist the
  * mapper's own decision stands.
+ *
+ * Spec 294: this decision flips ONLY the failing page (its config and
+ * its destination, with the marker). It deliberately does NOT expire
+ * the account: a single page's 190 proves the PAGE token dead, not
+ * the account token — page tokens die independently — and expiring
+ * the account would fire the expiry trigger and flip every sibling
+ * destination to error, the removed cascade by another name (owner
+ * rule 3: a page token never flips its siblings). The account expires
+ * only when the account token itself is proven dead (the refresh job
+ * or the queue settle classifier), and then the trigger stamps the
+ * reason on all of its pages.
  */
 export const ADU_INVALID_TOKEN_DECISION: AduPublishErrorDecision = {
   aduStatus: 'invalid_token',
-  cascadeInvalidToken: true,
   destinationStatus: 'error',
   destinationFbStatus: 'invalid_token',
-  accountStatus: 'expired',
+  accountStatus: null,
   userMessage: 'real',
 };
 
 function verificationRequired(): AduPublishErrorDecision {
   return {
     aduStatus: 'fb_verification_required',
-    cascadeInvalidToken: false,
     destinationStatus: 'error',
     destinationFbStatus: markerForAduStatus('fb_verification_required'),
     accountStatus: null,
@@ -172,7 +177,6 @@ function verificationRequired(): AduPublishErrorDecision {
 function rateLimited(): AduPublishErrorDecision {
   return {
     aduStatus: 'fb_rate_limited',
-    cascadeInvalidToken: false,
     destinationStatus: 'rate_limited',
     destinationFbStatus: markerForAduStatus('fb_rate_limited'),
     accountStatus: null,

@@ -21,13 +21,12 @@ function decide(
 }
 
 describe('evaluateAduPublishError — invalid token', () => {
-  it('generic 190 flips invalid_token with the full cascade', () => {
+  it('generic 190 flips only the failing page (spec 294: no cascade, no account expiry)', () => {
     expect(decide(190)).toEqual({
       aduStatus: 'invalid_token',
-      cascadeInvalidToken: true,
       destinationStatus: 'error',
       destinationFbStatus: 'invalid_token',
-      accountStatus: 'expired',
+      accountStatus: null,
       userMessage: 'real',
     });
   });
@@ -35,14 +34,23 @@ describe('evaluateAduPublishError — invalid token', () => {
   it.each([458, 460, 463, 467])('190/%s is invalid_token', (subcode) => {
     const result = decide(190, subcode);
     expect(result.aduStatus).toBe('invalid_token');
-    expect(result.cascadeInvalidToken).toBe(true);
-    expect(result.accountStatus).toBe('expired');
+    expect(result.accountStatus).toBeNull();
     expect(result.destinationStatus).toBe('error');
   });
 
   it('102 (session invalid) is invalid_token', () => {
     expect(decide(102).aduStatus).toBe('invalid_token');
-    expect(decide(102).cascadeInvalidToken).toBe(true);
+    expect(decide(102).accountStatus).toBeNull();
+  });
+
+  it('the invalid-token decision never expires the account (spec 294)', () => {
+    // A single page's 190 proves the page token dead, not the
+    // account token. Expiring the account would fire the expiry
+    // trigger and flip every sibling — the removed cascade by
+    // another name. The decision carries no cascade field at all.
+    expect(ADU_INVALID_TOKEN_DECISION.accountStatus).toBeNull();
+    expect('cascadeInvalidToken' in ADU_INVALID_TOKEN_DECISION).toBe(false);
+    expect(decide(190).accountStatus).toBeNull();
   });
 
   it('190/483 (uncertain, no documented meaning) falls to generic 190', () => {
@@ -67,7 +75,6 @@ describe('evaluateAduPublishError — verification required (regressions)', () =
     expect(result.aduStatus).toBe('fb_verification_required');
     expect(result.accountStatus).toBeNull();
     expect(result.destinationStatus).toBe('error');
-    expect(result.cascadeInvalidToken).toBe(false);
     expect(result.userMessage).toBe('real');
   });
 
@@ -93,7 +100,6 @@ describe('evaluateAduPublishError — rate limited', () => {
     const result = decide(368);
     expect(result).toEqual({
       aduStatus: 'fb_rate_limited',
-      cascadeInvalidToken: false,
       destinationStatus: 'rate_limited',
       destinationFbStatus: null,
       accountStatus: null,
@@ -175,7 +181,6 @@ describe('evaluateAduPublishError — missing page access / missing permission (
     const result = decide(190, 492);
     expect(result.aduStatus).toBe('missing_page_access');
     expect(result.accountStatus).toBeNull();
-    expect(result.cascadeInvalidToken).toBe(false);
     expect(result.destinationStatus).toBeNull();
   });
 
@@ -185,7 +190,6 @@ describe('evaluateAduPublishError — missing page access / missing permission (
       const result = decide(code);
       expect(result.aduStatus).toBe('missing_permission');
       expect(result.accountStatus).toBeNull();
-      expect(result.cascadeInvalidToken).toBe(false);
     },
   );
 
@@ -198,7 +202,6 @@ describe('evaluateAduPublishError — no status, post fails, real reason', () =>
   it.each([506, 382, 1363040])('content code %s leaves the page active', (code) => {
     expect(decide(code)).toEqual({
       aduStatus: null,
-      cascadeInvalidToken: false,
       destinationStatus: null,
       destinationFbStatus: undefined,
       accountStatus: null,
@@ -245,7 +248,6 @@ describe('evaluateAduPublishError — app bugs (regressions)', () => {
     const result = decide(190, 2069032);
     expect(result).toEqual({
       aduStatus: null,
-      cascadeInvalidToken: false,
       destinationStatus: null,
       destinationFbStatus: undefined,
       accountStatus: null,

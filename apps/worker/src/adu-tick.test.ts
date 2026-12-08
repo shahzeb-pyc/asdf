@@ -12,7 +12,8 @@
  * - Spec 225: the intake config load projects only the 5 columns the
  *   loop reads; a row carrying only those columns still mints its job.
  * - A job already carrying a Graph post id settles published without
- *   calling the publisher; an auth failure marks the account expired.
+ *   calling the publisher; an auth failure flips only the failing
+ *   page (spec 294: no account expiry, no sibling cascade).
  * - Retention deletes only settled jobs older than 90 days.
  */
 import { describe, expect, it, vi } from 'vitest';
@@ -711,7 +712,7 @@ describe('runAduTick', () => {
     expect(result.published).toBe(1);
   });
 
-  it('marks the account expired on an auth failure', async () => {
+  it('leaves the account active on an auth failure (spec 294: one page never expires the account)', async () => {
     const job = {
       id: 'job-1',
       config_id: 'c1',
@@ -758,8 +759,9 @@ describe('runAduTick', () => {
         return { data: [{ id: 'c1', destination_id: 'dest-1', workspace_id: 'ws-1', status: 'active' }], error: null };
       }
       if (table === 'adu_configs') return { data: [], error: null };
-      // The single-row load uses maybeSingle; the invalid-token
-      // cascade's list select gets an empty page (no sibling pages).
+      // The single-row load uses maybeSingle; a bare destinations
+      // select returns nothing — the tick never lists siblings
+      // (spec 294: one page's dead token touches only that page).
       if (table === 'destinations' && ops.some((o) => o.kind === 'maybeSingle')) {
         return {
           data: {
@@ -824,12 +826,26 @@ describe('runAduTick', () => {
       now: NOW,
     });
     expect(result.failed).toBe(1);
+    // Only the failing page flips: its config and its destination,
+    // with the reason stamped. The account stays active — a single
+    // page's auth failure proves the page token dead, not the account
+    // token — and no sibling is touched. Negative control: the old
+    // behaviour (account flip to 'expired') fails this test.
+    expect(flippedTo(db, 'adu_configs', 'invalid_token', 'c1')).toBeDefined();
+    expect(flippedTo(db, 'destinations', 'error', 'dest-1')).toBeDefined();
+    expect(markerCalls(db)).toEqual([
+      {
+        fn: 'apply_destination_fb_status_marker',
+        args: { p_destination_id: 'dest-1', p_marker: 'invalid_token' },
+      },
+    ]);
     const expired = db.calls.find(
       (c) =>
         c.table === 'social_accounts' &&
         c.ops.some((o) => o.kind === 'update' && (o.args[0] as Row).status === 'expired'),
     );
-    expect(expired).toBeDefined();
+    expect(expired).toBeUndefined();
+    expect(touchedTable(db, 'social_accounts')).toBe(false);
   });
 
   it('takes a Threads job from downloaded reel to published in one tick', async () => {
@@ -2114,8 +2130,9 @@ describe('runAduTick', () => {
         return { data: [{ id: 'c1', destination_id: 'dest-1', workspace_id: 'ws-1', status: 'active' }], error: null };
       }
       if (table === 'adu_configs') return { data: [], error: null };
-      // The single-row load uses maybeSingle; the invalid-token
-      // cascade's list select gets an empty page (no sibling pages).
+      // The single-row load uses maybeSingle; a bare destinations
+      // select returns nothing — the tick never lists siblings
+      // (spec 294: one page's dead token touches only that page).
       if (table === 'destinations' && ops.some((o) => o.kind === 'maybeSingle')) {
         return {
           data: {
@@ -2345,17 +2362,14 @@ describe('runAduTick', () => {
   // One tick per failure, with a stubbed publisher returning the exact
   // outcome the real publisher would return for the code: the mapper
   // is the single ADU decision point, so these tests pin the config /
-  // destination / account flips, the cascade scope, the publish-loop
-  // gate, the rate-limit recovery, the terminal reel, and the generic
-  // backend message.
+  // destination / account flips, the publish-loop gate, the rate-limit
+  // recovery, the terminal reel, and the generic backend message.
 
   /** Runs one tick for a single pending Facebook ADU job with a stubbed outcome. */
   async function aduPublishTick(
     outcome: PublishOutcome,
     opts: {
       gateStatus?: string;
-      cascadeDestinations?: Row[];
-      cascadeConfigs?: Row[];
       publishRetries?: number;
     } = {},
   ) {
@@ -2406,7 +2420,7 @@ describe('runAduTick', () => {
         table === 'adu_configs' &&
         ops.some((o) => o.kind === 'in' && o.args[0] === 'destination_id')
       ) {
-        return { data: opts.cascadeConfigs ?? [], error: null };
+        return { data: [], error: null };
       }
       if (table === 'adu_configs') return { data: [], error: null };
       if (table === 'destinations' && ops.some((o) => o.kind === 'maybeSingle')) {
@@ -2439,7 +2453,7 @@ describe('runAduTick', () => {
           error: null,
         };
       }
-      if (table === 'destinations') return { data: opts.cascadeDestinations ?? [], error: null };
+      if (table === 'destinations') return { data: [], error: null };
       if (table === 'social_accounts' && ops.some((o) => o.kind === 'in' && o.args[0] === 'id')) {
         return {
           data: [
@@ -2498,40 +2512,33 @@ describe('runAduTick', () => {
     return db.rpcCalls.filter((c) => c.fn === 'apply_destination_fb_status_marker');
   }
 
-  it('flips config, account and destination on invalid token and cascades to active siblings only', async () => {
-    const { result, db } = await aduPublishTick(
-      {
-        status: 'failed',
-        error: { kind: 'auth', code: '190', message: 'Access token is invalid or revoked.' },
-      },
-      {
-        cascadeDestinations: [{ id: 'dest-2' }],
-        cascadeConfigs: [{ id: 'c2' }],
-      },
-    );
+  it('flips only the failing page on invalid token and never touches siblings or the account (spec 294)', async () => {
+    const { result, db } = await aduPublishTick({
+      status: 'failed',
+      error: { kind: 'auth', code: '190', message: 'Access token is invalid or revoked.' },
+    });
     expect(result.failed).toBe(1);
     // The failing config itself.
     expect(flippedTo(db, 'adu_configs', 'invalid_token', 'c1')).toBeDefined();
-    expect(flippedTo(db, 'social_accounts', 'expired', 'acc-1')).toBeDefined();
     expect(flippedTo(db, 'destinations', 'error', 'dest-1')).toBeDefined();
-    // The cascade: only currently-active siblings flip.
-    expect(flippedTo(db, 'destinations', 'error', 'dest-2')).toBeDefined();
-    expect(flippedTo(db, 'adu_configs', 'invalid_token', 'c2')).toBeDefined();
-    // The cascade queries only currently-active rows — that filter is
-    // the scope pin (error/paused/rate-limited rows keep their own
-    // status because the database never returns them here). The find
-    // must pin the eq status='active' itself: the publish scan's bulk
-    // destinations load is also a select without maybeSingle, and it
-    // runs first.
-    const cascadeDestCall = db.calls.find(
+    // Spec 294: the account is NOT expired — a single page's 190
+    // proves the page token dead, not the account token — and there
+    // is no sibling cascade anymore. Negative control: restoring
+    // either flip (account expiry, or a sibling list select) fails
+    // this test.
+    expect(touchedTable(db, 'social_accounts')).toBe(false);
+    // The tick never lists siblings: no bare destinations select.
+    // (The publish scan's bulk load carries an `in` op and the
+    // single-row load carries maybeSingle, so neither matches; the
+    // failing page's own flip is an update, not a select.)
+    const siblingListCall = db.calls.find(
       (c) =>
         c.table === 'destinations' &&
+        c.ops.some((o) => o.kind === 'select') &&
         !c.ops.some((o) => o.kind === 'maybeSingle') &&
-        c.ops.some(
-          (o) => o.kind === 'eq' && o.args[0] === 'status' && o.args[1] === 'active',
-        ),
+        !c.ops.some((o) => o.kind === 'in'),
     );
-    expect(cascadeDestCall).toBeDefined();
+    expect(siblingListCall).toBeUndefined();
     // Spec 204: the tick stamps the specific reason on the failing
     // destination — the ADU card reads it instead of generic Error.
     expect(markerCalls(db)).toEqual([
@@ -2865,40 +2872,14 @@ describe('runAduTick', () => {
   });
 
   // --- Spec 174 3A: section-scoped worker -------------------------
-  // The tick reads the Auto Download copy only: the invalid-token
-  // cascade lists ADU rows, intake skips configs whose destination
-  // is missing / wrong-section / not active (Gate 2A finding 3: the
-  // six configs on disconnected pages used to mint jobs that could
-  // never publish), and the publish loop re-verifies the section
-  // after the claim. A destination-load failure still throws.
-
-  it('spec 174 3A: the invalid-token cascade lists ADU rows only', async () => {
-    const { db } = await aduPublishTick(
-      {
-        status: 'failed',
-        error: { kind: 'auth', code: '190', message: 'Access token is invalid or revoked.' },
-      },
-      {
-        cascadeDestinations: [{ id: 'dest-2' }],
-        cascadeConfigs: [{ id: 'c2' }],
-      },
-    );
-    // The cascade's list select is the destinations select
-    // filtered by account_id — the scan's bulk load (by id) runs
-    // first and must not match.
-    const cascadeDestCall = db.calls.find(
-      (c) =>
-        c.table === 'destinations' &&
-        !c.ops.some((o) => o.kind === 'maybeSingle') &&
-        c.ops.some((o) => o.kind === 'select') &&
-        c.ops.some((o) => o.kind === 'eq' && o.args[0] === 'account_id'),
-    );
-    expect(
-      cascadeDestCall?.ops.some(
-        (o) => o.kind === 'eq' && o.args[0] === 'section' && o.args[1] === 'adu',
-      ),
-    ).toBe(true);
-  });
+  // The tick reads the Auto Download copy only: intake skips configs
+  // whose destination is missing / wrong-section / not active (Gate
+  // 2A finding 3: the six configs on disconnected pages used to mint
+  // jobs that could never publish), and the publish loop re-verifies
+  // the section after the claim. A destination-load failure still
+  // throws. (The invalid-token cascade this section once scoped is
+  // deleted by spec 294 — one page's dead token never touches its
+  // siblings — so there is no cascade list select left to scope.)
 
   it('spec 174 3A: the publish-loop gate skips a job whose destination is not the ADU copy', async () => {
     const rpcCapture: Array<Record<string, unknown>> = [];
