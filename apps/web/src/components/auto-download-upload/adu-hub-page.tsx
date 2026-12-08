@@ -896,7 +896,11 @@ function AduHubPageInner({ subdomain }: { subdomain: string }) {
           </div>
         </header>
       </div>
-      <div className="mx-auto box-border flex w-full max-w-300 flex-col gap-6 px-4 pt-6 pb-6 sm:px-6">
+      {/* Spec 299: the body column widens with the grid — 3xl (1846px)
+          4 columns in a max-w-397 (1588px) container, 4xl (2235px)
+          5 columns in a max-w-495 (1980px) container — so the card
+          stays 373.33px at every width; only the count per row changes. */}
+      <div className="mx-auto box-border flex w-full max-w-300 flex-col gap-6 px-4 pt-6 pb-6 sm:px-6 3xl:max-w-397 4xl:max-w-495">
 
       {migrationMissing ? (
         <Banner variant="warning" title="ADU tables are not created yet" description="Apply migration 20261030120001_adu.sql to the database, then refresh this page. Until then, no ADU pages can be added." />
@@ -1022,7 +1026,7 @@ function AduHubPageInner({ subdomain }: { subdomain: string }) {
         )
       ) : (
         <>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 3xl:grid-cols-4 4xl:grid-cols-5">
             {configs.map((config) => (
               <AduPageCard key={config.id} config={config} subdomain={subdomain} hubSearch={hubSearch} />
             ))}

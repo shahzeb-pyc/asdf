@@ -197,7 +197,17 @@
      which remain the source for hand-written CSS media queries. If the token
      breakpoints ever change, they must be set here as concrete values in the
      same change (the one sanctioned exception to no-copied-values, forced by
-     the media-query limitation). */
+     the media-query limitation). 3xl/4xl (spec 299) are that exception —
+     with one twist: Tailwind sorts breakpoint variants by unit string
+     first, so a px value (1846px) sorts BEFORE every rem breakpoint and
+     the 3xl utility would lose to lg/xl/2xl at the same element (proven
+     live: at 1920px the grid stayed 3 columns). They are therefore set
+     here in rem, the scale's own unit, so they sort after 2xl (96rem)
+     and win: 115.375rem = 1846px and 139.6875rem = 2235px exactly
+     (media-query rem is relative to the 16px initial font size), kept in
+     sync with apps/web/tokens/primitive.json by hand. */
+  --breakpoint-3xl: 115.375rem;
+  --breakpoint-4xl: 139.6875rem;
 
   /* Motion — durations live in the `--transition-duration-*` namespace:
      that is the namespace Tailwind v4's `duration-*` utility resolves
