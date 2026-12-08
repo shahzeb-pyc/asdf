@@ -1,9 +1,21 @@
 'use client';
 
 /**
- * Account card (spec 131 PR-131-1) — rebuilt on the design system:
- * token-backed Tailwind utilities only (zero inline styles), avatars
- * on `next/image` with `unoptimized` (spec 170 F4: the Vercel image
+ * Account card (spec 300) — rebuilt in the Pages-card style
+ * (`components/pages/page-card.tsx`): 56px avatar with the status ring,
+ * title-size name, "Connected {date}" line, then a divider and a footer
+ * row (health mark left, actions right). No minimum height and no pinned
+ * footer, so the card is only as tall as its content — the old
+ * `min-h-40` + `justify-between` left a big empty middle.
+ *
+ * The "N pages linked" affordance is gone (owner order, folded into this
+ * redesign): no count, no link, no expanded linked-pages list. The
+ * `connectedPages` / `connectedPagesCount` fields stay on the item type
+ * because the disconnect dialog renders its linked-pages warning from
+ * them — the card just no longer renders them.
+ *
+ * Token-backed Tailwind utilities only (zero inline styles), avatars on
+ * `next/image` with `unoptimized` (spec 170 F4: the Vercel image
  * optimiser 402s — OPTIMIZED_IMAGE_REQUEST_PAYMENT_REQUIRED — on
  * these Facebook avatar URLs, so the optimiser is bypassed entirely
  * and the stored URL loads directly; the rendered element is still a
@@ -18,14 +30,12 @@
  */
 import * as React from 'react';
 import Image from 'next/image';
-import { useRouter, useParams } from 'next/navigation';
 import { ExternalLinkIcon, TriangleAlertIcon } from 'lucide-react';
 
 import { Button } from '@/components/shared/ui/button';
 import { StatusMark, type StatusMarkKind } from '@/components/shared/ui/status-mark';
 import { getUserInitials } from '@/lib/user-initials';
 import { cn } from '@/lib/utils';
-import { buildTenantHref, isTenantSubdomainHost } from '@/lib/tenant-href';
 import {
   getAccountHealth,
   getAccountHealthLabel,
@@ -56,13 +66,10 @@ export interface FacebookAccountItem {
 
 export interface AccountCardProps {
   account: FacebookAccountItem;
-  subdomain?: string | undefined;
   onReconnect?: ((account: FacebookAccountItem) => void) | undefined;
   /** Audit UX5: Reconnect looks disabled while the app-setup check runs. */
   disableReconnect?: boolean | undefined;
   onDisconnect?: ((account: FacebookAccountItem) => void) | undefined;
-  onViewPages?: ((account: FacebookAccountItem) => void) | undefined;
-  defaultPagesExpanded?: boolean | undefined;
   forceAvatarError?: boolean | undefined;
   /** Briefly true right after this account connects — gold highlight while its toast shows. */
   highlighted?: boolean | undefined;
@@ -111,53 +118,6 @@ function AccountHealthMark({
   );
 }
 
-function LinkedPageRow({ page }: Readonly<{ page: FacebookAccountLinkedPageItem }>) {
-  const [failedUrl, setFailedUrl] = React.useState<string | null>(null);
-  const showImg = Boolean(page.profilePictureUrl) && failedUrl !== page.profilePictureUrl;
-  const pageInitials = initialsFor(page.pageName, 'PG');
-
-  return (
-    <div
-      data-testid={`account-linked-page-${page.id}`}
-      className="flex items-center gap-2 py-1 text-body text-ink"
-    >
-      {showImg ? (
-        // Spec 170 F4: unoptimized — the Vercel image optimiser 402s on
-        // Facebook avatar URLs, so load the stored URL directly.
-        <Image
-          src={page.profilePictureUrl!}
-          alt={page.pageName}
-          width={24}
-          height={24}
-          unoptimized
-          onError={() => setFailedUrl(page.profilePictureUrl ?? '__error__')}
-          className="size-6 shrink-0 rounded-full border border-line object-cover"
-        />
-      ) : (
-        <div className="flex size-6 shrink-0 items-center justify-center rounded-full border border-line bg-panel text-xs font-bold text-ink-sub">
-          {pageInitials}
-        </div>
-      )}
-      <span className="truncate">{page.pageName}</span>
-    </div>
-  );
-}
-
-export function AccountLinkedPagesList({
-  pages,
-}: Readonly<{ pages: FacebookAccountLinkedPageItem[] }>) {
-  return (
-    <div
-      data-testid="account-linked-pages-list"
-      className="mb-4 flex flex-col gap-0.5 rounded-sm border border-line bg-subtle px-2 py-1"
-    >
-      {pages.map((page) => (
-        <LinkedPageRow key={page.id} page={page} />
-      ))}
-    </div>
-  );
-}
-
 function AccountAvatar({
   profilePictureUrl,
   displayName,
@@ -179,16 +139,17 @@ function AccountAvatar({
       // Facebook avatar URLs (HAR: all 14 account avatars failed with
       // OPTIMIZED_IMAGE_REQUEST_PAYMENT_REQUIRED, 1–2.6 s queued each),
       // so the stored URL loads directly as a plain img element, never via
-      // /_next/image. Size, ring, and initials fallback are unchanged.
+      // /_next/image. Size follows the Pages card (56px); ring and
+      // initials fallback are unchanged.
       <Image
         src={profilePictureUrl}
         alt={displayName}
-        width={44}
-        height={44}
+        width={56}
+        height={56}
         unoptimized
         data-testid="account-avatar-img"
         onError={onAvatarError}
-        className={cn('size-11 shrink-0 rounded-full border-2 object-cover', ringClass)}
+        className={cn('size-14 shrink-0 rounded-full border-2 object-cover', ringClass)}
       />
     );
   }
@@ -196,7 +157,7 @@ function AccountAvatar({
     <div
       data-testid="account-avatar-initials"
       className={cn(
-        'flex size-11 shrink-0 items-center justify-center rounded-full border-2 bg-subtle text-body font-bold text-ink',
+        'flex size-14 shrink-0 items-center justify-center rounded-full border-2 bg-subtle text-xl font-bold text-ink',
         ringClass
       )}
     >
@@ -205,51 +166,14 @@ function AccountAvatar({
   );
 }
 
-function AccountLinkedPagesAffordance({
-  connectedPagesCount,
-  pagesCountLabel,
-  onNavigateToPages,
-}: Readonly<{
-  connectedPagesCount: number;
-  pagesCountLabel: string;
-  onNavigateToPages: () => void;
-}>) {
-  if (connectedPagesCount > 0) {
-    return (
-      <button
-        type="button"
-        data-testid="account-pages-toggle"
-        onClick={onNavigateToPages}
-        className="inline-flex min-h-11 items-center gap-1.5 rounded-xs px-2 py-1 text-body text-ink-sub outline-none transition-colors hover:bg-subtle hover:text-ink focus-visible:outline-2 focus-visible:outline-link"
-      >
-        <span data-testid="account-pages-count">{pagesCountLabel}</span>
-        <ExternalLinkIcon className="size-3 opacity-70" aria-hidden />
-      </button>
-    );
-  }
-
-  return (
-    <span data-testid="account-pages-count" className="px-2 py-1 text-body text-ink-dim">
-      {pagesCountLabel}
-    </span>
-  );
-}
-
 export function AccountCard({
   account,
-  subdomain,
   onReconnect,
   disableReconnect = false,
   onDisconnect,
-  onViewPages,
-  defaultPagesExpanded = false,
   forceAvatarError = false,
   highlighted = false,
 }: Readonly<AccountCardProps>) {
-  const router = useRouter();
-  const params = useParams();
-  const currentSubdomain = subdomain ?? ((params?.subdomain as string) || '');
-
   const health = getAccountHealth(account);
   const isExpired = health === 'expired';
   const isError = health === 'error';
@@ -265,11 +189,11 @@ export function AccountCard({
       ? 'Expires soon'
       : getAccountHealthLabel(health);
   const ringClass = RING_CLASSES[statusSignal];
+  const showReconnect = isExpired || isExpiringSoon || isError;
 
   const [failedAvatarUrl, setFailedAvatarUrl] = React.useState<string | null>(
     forceAvatarError ? (account.profilePictureUrl ?? '__forced__') : null
   );
-  const [isPagesExpanded, setIsPagesExpanded] = React.useState(defaultPagesExpanded);
 
   const formattedDate = React.useMemo(() => {
     try {
@@ -290,33 +214,12 @@ export function AccountCard({
     !forceAvatarError &&
     failedAvatarUrl !== account.profilePictureUrl;
 
-  const linkedPages = account.connectedPages ?? [];
-  const pagesCountLabel = `${account.connectedPagesCount} ${
-    account.connectedPagesCount === 1 ? 'page linked' : 'pages linked'
-  }`;
-
-  const handleNavigateToPages = () => {
-    if (onViewPages) {
-      onViewPages(account);
-      return;
-    }
-    if (currentSubdomain) {
-      // R16: link by account id, not display name — two accounts
-      // sharing a name used to land on an ambiguous filter. The
-      // Pages route still resolves a legacy display-name param, so
-      // old links keep working.
-      router.push(buildTenantHref(currentSubdomain, `/inapp-schedule?account=${encodeURIComponent(account.id)}`, isTenantSubdomainHost(window.location.hostname, currentSubdomain)));
-    } else {
-      setIsPagesExpanded((prev) => !prev);
-    }
-  };
-
   return (
     <div
       data-testid={`account-card-${account.id}`}
       data-highlighted={highlighted ? 'true' : undefined}
       className={cn(
-        'flex min-h-40 flex-col justify-between rounded-md border bg-panel p-6 shadow-card animate-page-enter transition-all duration-fast ease-enter hover:-translate-y-0.5 hover:shadow-elevated',
+        'flex flex-col rounded-md border bg-panel p-6 shadow-card animate-page-enter transition-all duration-fast ease-enter hover:-translate-y-0.5 hover:shadow-elevated',
         highlighted
           ? 'border-link ring-2 ring-link/40'
           : isExpired
@@ -324,8 +227,8 @@ export function AccountCard({
             : 'border-line'
       )}
     >
-      {/* Profile Header */}
-      <div className="mb-4 flex items-center gap-4">
+      {/* Profile Header — Pages-card style: 56px avatar, title-size name. */}
+      <div className="flex items-center gap-4">
         <AccountAvatar
           profilePictureUrl={account.profilePictureUrl}
           displayName={account.displayName}
@@ -337,7 +240,7 @@ export function AccountCard({
 
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1 overflow-hidden">
-            <h3 data-testid="account-name" className="truncate text-body font-semibold text-ink">
+            <h3 data-testid="account-name" className="m-0 truncate text-lg font-bold leading-heading text-ink">
               {account.displayName}
             </h3>
 
@@ -356,74 +259,65 @@ export function AccountCard({
             )}
           </div>
 
-          <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-            <span data-testid="account-health-label" className="inline-flex">
-              <AccountHealthMark status={statusSignal} label={statusLabel} />
-            </span>
-            <span data-testid="account-connected-date" className="text-metadata text-ink-dim">
-              · Connected {formattedDate}
-            </span>
-          </div>
+          <span data-testid="account-connected-date" className="mt-0.5 block truncate text-metadata text-ink-dim">
+            Connected {formattedDate}
+          </span>
         </div>
       </div>
-
-      {/* Blended Linked Pages Strip */}
-      <div className="mb-4 flex items-center justify-between">
-        <AccountLinkedPagesAffordance
-          connectedPagesCount={account.connectedPagesCount}
-          pagesCountLabel={pagesCountLabel}
-          onNavigateToPages={handleNavigateToPages}
-        />
-      </div>
-
-      {/* Backward-compatible linked pages list when explicitly expanded in tests/props */}
-      {isPagesExpanded && linkedPages.length > 0 && (
-        <AccountLinkedPagesList pages={linkedPages} />
-      )}
 
       {/* Session Expired Alert (Only rendered when expired, zero token validity days) */}
       {isExpired && (
         <div
           data-testid="account-expired-alert"
-          className="mb-4 flex items-center gap-1.5 rounded-sm border border-signal-critical/25 bg-signal-critical/10 px-2.5 py-1.5 text-metadata font-medium text-signal-critical-on-tint"
+          className="mt-4 flex items-center gap-1.5 rounded-sm border border-signal-critical/25 bg-signal-critical/10 px-2.5 py-1.5 text-metadata font-medium text-signal-critical-on-tint"
         >
           <TriangleAlertIcon className="size-3.5 shrink-0" aria-hidden />
           <span>Session expired — reconnect to resume publishing</span>
         </div>
       )}
 
-      {/* Card Actions */}
-      <div className="mt-auto flex flex-wrap items-center justify-between gap-2">
-        {isExpired || isExpiringSoon || isError ? (
+      {/* Divider + footer, directly under the content (no min height,
+          no mt-auto pinning) so no dead space opens up on short cards —
+          the Pages-card pattern. Spacing matches approved mockup v2:
+          20px above the divider, 16px below it. */}
+      <div aria-hidden className="pt-5">
+        <div className="border-t border-line" />
+      </div>
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+        <span data-testid="account-health-label" className="inline-flex">
+          <AccountHealthMark status={statusSignal} label={statusLabel} />
+        </span>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {showReconnect && (
+            <Button
+              type="button"
+              data-testid="account-reconnect-button"
+              variant={isExpired || isError ? 'default' : 'outline'}
+              onClick={() => onReconnect?.(account)}
+              disabled={disableReconnect}
+              title={disableReconnect ? 'Checking app setup…' : undefined}
+            >
+              <span>
+                {disableReconnect
+                  ? 'Checking…'
+                  : isExpired || isError
+                    ? 'Reconnect account'
+                    : 'Refresh connection'}
+              </span>
+            </Button>
+          )}
+
           <Button
             type="button"
-            data-testid="account-reconnect-button"
-            variant={isExpired || isError ? 'default' : 'outline'}
-            onClick={() => onReconnect?.(account)}
-            disabled={disableReconnect}
-            title={disableReconnect ? 'Checking app setup…' : undefined}
+            variant="ghost"
+            data-testid="account-disconnect-button"
+            onClick={() => onDisconnect?.(account)}
+            className="text-ink-dim hover:bg-signal-critical/10 hover:text-signal-critical-on-tint"
           >
-            <span>
-              {disableReconnect
-                ? 'Checking…'
-                : isExpired || isError
-                  ? 'Reconnect account'
-                  : 'Refresh connection'}
-            </span>
+            Disconnect
           </Button>
-        ) : (
-          <div className="flex-1" />
-        )}
-
-        <Button
-          type="button"
-          variant="ghost"
-          data-testid="account-disconnect-button"
-          onClick={() => onDisconnect?.(account)}
-          className="text-ink-dim hover:bg-signal-critical/10 hover:text-signal-critical-on-tint"
-        >
-          Disconnect
-        </Button>
+        </div>
       </div>
     </div>
   );

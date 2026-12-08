@@ -5,18 +5,14 @@
  * (`/_next/image`), which 402s on these URLs
  * (OPTIMIZED_IMAGE_REQUEST_PAYMENT_REQUIRED) and left every card on
  * initials. These tests pin the direct img element: the rendered src is the
- * stored URL verbatim, at 44px in the coloured status ring, with the
- * initials fallback intact when the URL is absent or the image fails.
+ * stored URL verbatim, at 56px in the coloured status ring (spec 300:
+ * Pages-card size), with the initials fallback intact when the URL is
+ * absent or the image fails.
  */
 import * as React from 'react';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { AccountCard, type FacebookAccountItem } from './account-card';
-
-vi.mock('next/navigation', () => ({
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
-  useParams: () => ({ subdomain: 'acme' }),
-}));
 
 const AVATAR_URL = 'https://graph.facebook.com/1234567890/picture?type=large';
 const PAGE_AVATAR_URL = 'https://graph.facebook.com/0987654321/picture?type=small';
@@ -37,7 +33,7 @@ function makeAccount(
   };
 }
 
-describe('AccountCard avatar (spec 170 F4)', () => {
+describe('AccountCard avatar (spec 170 F4, spec 300 size)', () => {
   it('renders the stored avatar URL directly, never via /_next/image', () => {
     const { container } = render(<AccountCard account={makeAccount()} />);
     const img = screen.getByTestId('account-avatar-img');
@@ -48,12 +44,12 @@ describe('AccountCard avatar (spec 170 F4)', () => {
     expect(container.innerHTML).not.toContain('/_next/image');
   });
 
-  it('keeps the 44px circle and the connected status ring', () => {
+  it('keeps the 56px circle and the connected status ring', () => {
     render(<AccountCard account={makeAccount()} />);
     const img = screen.getByTestId('account-avatar-img');
-    expect(img.getAttribute('width')).toBe('44');
-    expect(img.getAttribute('height')).toBe('44');
-    expect(img.className).toContain('size-11');
+    expect(img.getAttribute('width')).toBe('56');
+    expect(img.getAttribute('height')).toBe('56');
+    expect(img.className).toContain('size-14');
     expect(img.className).toContain('rounded-full');
     expect(img.className).toContain('border-signal-operational');
   });
@@ -67,7 +63,7 @@ describe('AccountCard avatar (spec 170 F4)', () => {
     expect(screen.queryByTestId('account-avatar-img')).not.toBeInTheDocument();
     const initials = screen.getByTestId('account-avatar-initials');
     expect(initials).toHaveTextContent('SM');
-    expect(initials.className).toContain('size-11');
+    expect(initials.className).toContain('size-14');
     expect(initials.className).toContain('rounded-full');
     expect(initials.className).toContain('border-signal-operational');
   });
@@ -87,51 +83,50 @@ describe('AccountCard avatar (spec 170 F4)', () => {
   });
 });
 
-describe('AccountCard linked-page avatars (spec 170 F4)', () => {
-  it('renders a linked page photo directly, never via /_next/image', () => {
+describe('AccountCard pages-linked removal (spec 300)', () => {
+  it('renders no pages-linked affordance, count, or linked-pages list even when pages are linked', () => {
     const { container } = render(
       <AccountCard
         account={makeAccount({
-          connectedPagesCount: 1,
+          connectedPagesCount: 3,
           connectedPages: [
             {
               id: 'page-1',
               pageName: 'Baby Boss Diaries',
               profilePictureUrl: PAGE_AVATAR_URL,
             },
+            { id: 'page-2', pageName: 'Tech Resistance Daily', profilePictureUrl: null },
+            { id: 'page-3', pageName: 'Future Chronicles', profilePictureUrl: null },
           ],
         })}
-        defaultPagesExpanded
       />
     );
-    const row = screen.getByTestId('account-linked-page-page-1');
-    const img = row.querySelector('img');
-    expect(img).not.toBeNull();
-    expect(img?.getAttribute('src')).toBe(PAGE_AVATAR_URL);
-    expect(container.innerHTML).not.toContain('/_next/image');
+    expect(screen.queryByTestId('account-pages-toggle')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('account-pages-count')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('account-linked-pages-list')).not.toBeInTheDocument();
+    expect(screen.queryByText('Baby Boss Diaries')).not.toBeInTheDocument();
+    expect(screen.queryByText('Tech Resistance Daily')).not.toBeInTheDocument();
+    expect(screen.queryByText('Future Chronicles')).not.toBeInTheDocument();
+    expect(container.textContent).not.toMatch(/pages? linked/);
   });
 
-  it('falls back to page initials when the linked page photo fails to load', () => {
-    render(
-      <AccountCard
-        account={makeAccount({
-          connectedPagesCount: 1,
-          connectedPages: [
-            {
-              id: 'page-1',
-              pageName: 'Baby Boss Diaries',
-              profilePictureUrl: PAGE_AVATAR_URL,
-            },
-          ],
-        })}
-        defaultPagesExpanded
-      />
+  it('renders no pages-linked affordance when no pages are linked either', () => {
+    render(<AccountCard account={makeAccount()} />);
+    expect(screen.queryByTestId('account-pages-toggle')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('account-pages-count')).not.toBeInTheDocument();
+    expect(screen.queryByText(/pages? linked/)).not.toBeInTheDocument();
+  });
+
+  it('keeps the title-size name, Connected date, health mark, and Disconnect in the footer', () => {
+    render(<AccountCard account={makeAccount()} />);
+    const name = screen.getByTestId('account-name');
+    expect(name.className).toContain('text-lg');
+    expect(name.className).toContain('font-bold');
+    expect(screen.getByTestId('account-connected-date')).toHaveTextContent(
+      'Connected Nov 1, 2026'
     );
-    const row = screen.getByTestId('account-linked-page-page-1');
-    const img = row.querySelector('img');
-    expect(img).not.toBeNull();
-    fireEvent.error(img!);
-    expect(row.querySelector('img')).toBeNull();
-    expect(row.textContent).toContain('BB');
+    expect(screen.getByTestId('account-health-label')).toHaveTextContent('Connected');
+    expect(screen.getByTestId('account-disconnect-button')).toBeInTheDocument();
+    expect(screen.queryByTestId('account-reconnect-button')).not.toBeInTheDocument();
   });
 });
