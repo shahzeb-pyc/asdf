@@ -5,6 +5,8 @@
 
 /* Primitives + scales (mode-independent) */
 :root {
+  --breakpoint-3xl: 1846px;
+  --breakpoint-4xl: 2235px;
   --breakpoint-lg: 1024px;
   --breakpoint-md: 768px;
   --breakpoint-sm: 640px;

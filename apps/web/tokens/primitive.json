@@ -1,7 +1,15 @@
 {
   "$description": "Primitive design tokens — Snap Yellow + Manrope identity (spec 181, 2026-11-13). Hand-edit ONLY files in apps/web/tokens/; everything else is generated. Never reference primitives directly from component code — consume semantic tokens. Neutral and status scales are Tailwind stone / green / red / orange / blue steps (see spec); brand steps are the official Snapchat palette #FFFC00 (see spec).",
   "breakpoint": {
-    "$description": "One breakpoint set, replacing the ad-hoc 440/639/767/768/1023 scatter. Boundaries align to the shipped media queries (max-width 639/767, min-width 768, max-width 1023).",
+    "$description": "One breakpoint set, replacing the ad-hoc 440/639/767/768/1023 scatter. Boundaries align to the shipped media queries (max-width 639/767, min-width 768, max-width 1023). 3xl/4xl (spec 299) are the ADU hub card-column switches: 1846px is where 4 same-size cards fit, 2235px where 5 fit — they exist only so the hub grid can step 5 → 4 → 3 without stretching or narrowing a card.",
+    "3xl": {
+      "$type": "dimension",
+      "$value": "1846px"
+    },
+    "4xl": {
+      "$type": "dimension",
+      "$value": "2235px"
+    },
     "lg": {
       "$type": "dimension",
       "$value": "1024px"
