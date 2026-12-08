@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
-import { PlayIcon, XIcon } from 'lucide-react';
+import { ArrowDownIcon, ArrowLeftIcon, ArrowUpIcon, ExternalLinkIcon, PlayIcon, Trash2Icon, UsersIcon, XIcon } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { destinationFbStatusToAduStatus } from '@fbuploadpro/contracts';
 import {
@@ -156,6 +156,17 @@ const ADU_DETAIL_RING_CLASSES: Record<AduStatusMarkKind, string> = {
   operational: 'border-2 border-signal-operational',
   queued: 'border-2 border-signal-queued',
   critical: 'border-2 border-signal-critical',
+};
+
+// Spec 295: the status pill tint per mark kind — the same signal
+// colours the mark already uses, as a soft tint (the `bg-signal-*/10`
+// + `border-signal-*/25` pattern the hub page already uses for its
+// error callout). Applied through `StatusMark`'s className so the
+// shared mark stays the single home for icon + label.
+const ADU_DETAIL_STATUS_PILL_CLASSES: Record<AduStatusMarkKind, string> = {
+  operational: 'border-signal-operational/25 bg-signal-operational/10',
+  queued: 'border-signal-queued/25 bg-signal-queued/10',
+  critical: 'border-signal-critical/25 bg-signal-critical/10',
 };
 
 interface AduDetailStatusAlert {
@@ -417,8 +428,8 @@ function AduDetailPageInner({ subdomain, configId }: { subdomain: string; config
 
   // Return links carry the hub query state (pagination step 3): the
   // hub card carries `?q=&status=&sort=&page=` through to this page's
-  // URL, and the breadcrumb / "Back to Hub" links re-attach it, so
-  // opening a page from hub page 2 returns to hub page 2 — not page 1.
+  // URL, and the "Back" link re-attaches it, so opening a page from
+  // hub page 2 returns to hub page 2 — not page 1.
   // Only the four hub keys are carried (`tab` and anything else are
   // dropped); the hub re-validates them on mount, so no validation is
   // needed here. Tab switches already preserve the full query string.
@@ -733,43 +744,38 @@ function AduDetailPageInner({ subdomain, configId }: { subdomain: string; config
   const statusAlert = getAduDetailStatusAlert(alertStatus, config.syncStatus);
   const hubHref = `/tenant/${subdomain}/auto-download-upload${hubQuery ? `?${hubQuery}` : ''}`;
 
-  const metaItems: React.ReactNode[] = [
-    <StatusMark key="status" kind={statusKind} label={config.displayStatus} testId="adu-detail-status-mark" />,
-  ];
-  if (config.accountName) {
-    metaItems.push(
-      <span key="account" className="inline-flex items-center gap-1.5">
-        <span
-          data-testid="adu-detail-account-avatar"
-          aria-hidden
-          className="flex size-5 shrink-0 items-center justify-center overflow-hidden rounded-full bg-subtle text-xs font-bold text-link"
-        >
-          {config.accountAvatarUrl &&
-          failedAccountAvatarUrl !== config.accountAvatarUrl ? (
-            <Image
-              src={config.accountAvatarUrl}
-              alt=""
-              width={20}
-              height={20}
-              data-testid="adu-detail-account-avatar-img"
-              onError={() =>
-                setFailedAccountAvatarUrl(config.accountAvatarUrl ?? '__error__')
-              }
-              className="size-5 shrink-0 rounded-full object-cover"
-            />
-          ) : (
-            getUserInitials(config.accountName)
-          )}
-        </span>
-        <span>Connected via {config.accountName}</span>
-      </span>
-    );
-  }
+  // Spec 295: the meta line is only Added / followers / Updated. The
+  // status moved next to the title as a pill, and the account moved to
+  // its own "Connected via" row below — both used to repeat the same
+  // information the header already showed.
+  const metaItems: React.ReactNode[] = [];
   if (addedDate) {
     metaItems.push(<span key="added">Added {addedDate}</span>);
   }
   metaItems.push(
-    <span key="followers"><strong className="font-bold text-ink">{currentFollowers.toLocaleString('en-US')}</strong> followers</span>
+    <span key="followers" data-testid="adu-detail-followers" className="inline-flex items-center gap-1.5">
+      <UsersIcon aria-hidden className="size-4 shrink-0" />
+      <span>
+        <strong className="font-bold text-ink">{currentFollowers.toLocaleString('en-US')}</strong>
+        {' followers'}
+        {netGained !== 0 ? (
+          <span
+            className={cn(
+              'inline-flex items-center font-semibold',
+              netGained > 0 ? 'text-signal-operational' : 'text-signal-critical'
+            )}
+          >
+            {' ('}
+            {netGained > 0 ? (
+              <ArrowUpIcon aria-hidden className="size-3 shrink-0" />
+            ) : (
+              <ArrowDownIcon aria-hidden className="size-3 shrink-0" />
+            )}
+            {` ${netGained > 0 ? '+' : ''}${netGained.toLocaleString('en-US')} gained)`}
+          </span>
+        ) : null}
+      </span>
+    </span>
   );
   {
     // Spec 162: when the stored total was last updated (daily worker
@@ -779,11 +785,6 @@ function AduDetailPageInner({ subdomain, configId }: { subdomain: string; config
     if (updated) {
       metaItems.push(<span key="followers-updated" data-testid="adu-detail-followers-updated">Updated {updated}</span>);
     }
-  }
-  if (netGained !== 0) {
-    metaItems.push(
-      <span key="gained">{netGained > 0 ? '+' : ''}{netGained.toLocaleString('en-US')} gained</span>
-    );
   }
 
   const totalTiles = [
@@ -801,25 +802,39 @@ function AduDetailPageInner({ subdomain, configId }: { subdomain: string; config
 
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-6 py-6">
+      {/* Spec 295: proper back navigation — one "Back" control at the
+          top-left, linking to the existing hubHref (hub query
+          re-attached, so Back returns to where he was). It replaces
+          both the breadcrumb line and the "Back to Hub" button. */}
+      <Link
+        href={hubHref}
+        data-testid="adu-detail-back-link"
+        className="inline-flex w-fit items-center gap-2 rounded-md px-1 py-1 text-body font-semibold text-ink hover:bg-hover focus-visible:outline-2 focus-visible:outline-link"
+      >
+        <span aria-hidden className="flex size-7 shrink-0 items-center justify-center rounded-full border border-line bg-panel">
+          <ArrowLeftIcon aria-hidden className="size-4" />
+        </span>
+        Back
+      </Link>
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div className="flex min-w-0 items-start gap-4">
           {showAvatarImg ? (
             <Image
               src={config.destinationAvatarUrl!}
               alt={config.destinationName}
-              width={56}
-              height={56}
+              width={64}
+              height={64}
               data-testid="adu-detail-avatar-img"
               onError={() =>
                 setFailedAvatarUrl(config.destinationAvatarUrl ?? '__error__')
               }
-              className={cn('size-14 shrink-0 rounded-full object-cover', ringClass)}
+              className={cn('size-16 shrink-0 rounded-full object-cover', ringClass)}
             />
           ) : (
             <div
               data-testid="adu-detail-avatar-initials"
               className={cn(
-                'flex size-14 shrink-0 items-center justify-center rounded-full bg-subtle text-body font-bold text-ink',
+                'flex size-16 shrink-0 items-center justify-center rounded-full bg-subtle text-body font-bold text-ink',
                 ringClass
               )}
             >
@@ -827,11 +842,15 @@ function AduDetailPageInner({ subdomain, configId }: { subdomain: string; config
             </div>
           )}
           <div className="min-w-0">
-            <p className="text-metadata text-ink-dim">
-              <Link className="font-medium text-link" href={hubHref}>Auto Download/Upload</Link>
-              {' / '}{config.destinationName}
-            </p>
-            <h1 className="mt-1 truncate text-xxl leading-heading font-bold text-ink">{config.destinationName}</h1>
+            <div data-testid="adu-detail-title-row" className="flex flex-wrap items-center gap-3">
+              <h1 className="min-w-0 truncate text-xxl leading-heading font-bold text-ink">{config.destinationName}</h1>
+              <StatusMark
+                kind={statusKind}
+                label={config.displayStatus}
+                testId="adu-detail-status-mark"
+                className={cn('shrink-0 rounded-full border px-3 py-1 text-body font-semibold', ADU_DETAIL_STATUS_PILL_CLASSES[statusKind])}
+              />
+            </div>
             <div className="mt-1 flex flex-wrap items-center gap-2 text-body text-ink-sub">
               {metaItems.map((item, index) => (
                 <React.Fragment key={index}>
@@ -840,24 +859,65 @@ function AduDetailPageInner({ subdomain, configId }: { subdomain: string; config
                 </React.Fragment>
               ))}
             </div>
-            <div className="mt-2 flex flex-wrap gap-3">
-              <a className="text-body font-medium text-link" href={`https://www.facebook.com/${config.destinationExternalId}`} target="_blank" rel="noreferrer">Facebook Page</a>
-              <a className="text-body font-medium text-link" href={config.sourceLink} target="_blank" rel="noreferrer">Source: {config.sourceIdentity}</a>
-              {config.accountName ? <span className="text-body text-ink-sub">Owner: {config.accountName}</span> : null}
+            {config.accountName ? (
+              <div data-testid="adu-detail-account-row" className="mt-3 flex items-center gap-2.5">
+                <span
+                  data-testid="adu-detail-account-avatar"
+                  aria-hidden
+                  className="flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-full bg-subtle text-xs font-bold text-link"
+                >
+                  {config.accountAvatarUrl &&
+                  failedAccountAvatarUrl !== config.accountAvatarUrl ? (
+                    <Image
+                      src={config.accountAvatarUrl}
+                      alt=""
+                      width={28}
+                      height={28}
+                      data-testid="adu-detail-account-avatar-img"
+                      onError={() =>
+                        setFailedAccountAvatarUrl(config.accountAvatarUrl ?? '__error__')
+                      }
+                      className="size-7 shrink-0 rounded-full object-cover"
+                    />
+                  ) : (
+                    getUserInitials(config.accountName)
+                  )}
+                </span>
+                <div className="text-body">
+                  <span className="block text-metadata font-semibold uppercase tracking-wide text-ink-dim">Connected via</span>
+                  <span className="font-semibold text-ink">{config.accountName}</span>
+                </div>
+              </div>
+            ) : null}
+            <div className="mt-2 flex flex-wrap gap-2">
+              <a className="inline-flex items-center gap-1 rounded-full border border-line bg-subtle px-3 py-1.5 text-body font-semibold text-link" href={`https://www.facebook.com/${config.destinationExternalId}`} target="_blank" rel="noreferrer">Facebook Page <ExternalLinkIcon aria-hidden className="size-3 shrink-0" /></a>
+              <a className="inline-flex items-center gap-1 rounded-full border border-line bg-subtle px-3 py-1.5 text-body font-semibold text-link" href={config.sourceLink} target="_blank" rel="noreferrer">Source: {config.sourceIdentity} <ExternalLinkIcon aria-hidden className="size-3 shrink-0" /></a>
             </div>
           </div>
         </div>
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
           <label data-testid="adu-automation-label" className="flex items-center gap-2 text-body">
-            Automation {isUpdatingAutomation ? 'Updating...' : config.status === 'active' ? 'Active' : 'Paused'}
+            Automation{' '}
             <Switch
               checked={config.status === 'active'}
               disabled={automationLocked || isUpdatingAutomation}
               onCheckedChange={(checked) => void handleAutomationToggle(checked)}
             />
+            <span
+              data-testid="adu-automation-state"
+              className={cn(
+                isUpdatingAutomation || config.status !== 'active'
+                  ? 'text-ink-sub'
+                  : 'font-semibold text-signal-operational'
+              )}
+            >
+              {isUpdatingAutomation ? 'Updating...' : config.status === 'active' ? 'Active' : 'Paused'}
+            </span>
           </label>
-          <Link href={hubHref}><Button type="button" variant="outline">Back to Hub</Button></Link>
-          <Button type="button" variant="outline" onClick={() => setDeleteOpen(true)}>Delete</Button>
+          <Button type="button" variant="destructive" onClick={() => setDeleteOpen(true)}>
+            <Trash2Icon aria-hidden />
+            Remove page
+          </Button>
         </div>
       </div>
 
@@ -1229,15 +1289,15 @@ function AduDetailPageInner({ subdomain, configId }: { subdomain: string; config
 
       <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <DialogContent>
-          <DialogHeader><DialogTitle>Permanently Delete</DialogTitle>
-          <DialogDescription>This page and its reels will be permanently deleted. This cannot be undone.</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle>Remove page</DialogTitle>
+          <DialogDescription>This page and its reels will be removed from FBUploadPro. This cannot be undone.</DialogDescription></DialogHeader>
           <div className="flex gap-2">
             <Button type="button" variant="outline" onClick={() => setDeleteOpen(false)}>Cancel</Button>
-            <Button type="button" onClick={async () => {
+            <Button type="button" variant="destructive" onClick={async () => {
               const response = await fetch(base, { method: 'DELETE' });
               if (response.ok) window.location.href = buildTenantHref(subdomain, `/auto-download-upload`, isTenantSubdomainHost(window.location.hostname, subdomain));
-              else setError('Could not delete this page.');
-            }}>Permanently Delete</Button>
+              else setError('Could not remove this page.');
+            }}>Remove page</Button>
           </div>
         </DialogContent>
       </Dialog>
