@@ -128,15 +128,25 @@ for (const viewport of [
       };
       // Recorded for the before/after comparison against main.
       console.log(`accounts-cards ${viewport.name}: ${JSON.stringify(boxes)}`);
-      // Same grid cell: identical widths, and identical heights for
-      // identical-structure cards (within 1px — fractional layout
-      // rounding, not a size difference).
-      expect(boxes['a2222222-2222-4222-8222-222222222222'].width).toBe(
-        boxes['a1111111-1111-4111-8111-111111111111'].width
-      );
-      expect(boxes['a3333333-3333-4333-8333-333333333333'].width).toBe(
-        boxes['a1111111-1111-4111-8111-111111111111'].width
-      );
+      // Same grid cell: identical widths and identical heights for
+      // identical-structure cards. Both are compared within 1px:
+      // getBoundingClientRect returns fractional values and the
+      // layout rounds them per card, so two truly identical cards
+      // can differ by ~0.02px — exact float equality is noise,
+      // not a size difference. A real size change moves by a pixel
+      // or more, which this still catches.
+      expect(
+        Math.abs(
+          boxes['a2222222-2222-4222-8222-222222222222'].width -
+            boxes['a1111111-1111-4111-8111-111111111111'].width
+        )
+      ).toBeLessThan(1);
+      expect(
+        Math.abs(
+          boxes['a3333333-3333-4333-8333-333333333333'].width -
+            boxes['a1111111-1111-4111-8111-111111111111'].width
+        )
+      ).toBeLessThan(1);
       expect(
         Math.abs(
           boxes['a2222222-2222-4222-8222-222222222222'].height -
