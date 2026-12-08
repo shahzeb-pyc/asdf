@@ -11,7 +11,7 @@
  * route down in the production build; the shell re-exports these so
  * its existing importers are unchanged.
  *
- * Deep-link contract (spec 135 §5.6, as amended 2026-10-25): the 4 tab
+ * Deep-link contract (spec 135 §5.6, as amended 2026-10-25): the 5 tab
  * ids, the legacy `byoc` value resolving to `facebook`, a
  * missing/unknown value landing on `general`. YouTube, X, and TikTok
  * were removed from the Settings tab row, so their ids now land on
@@ -22,13 +22,17 @@ export type SettingsTab =
   | 'general'
   | 'facebook'
   | 'instagram'
-  | 'threads';
+  | 'threads'
+  | 'posting';
 
 export const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
   { id: 'general', label: 'General' },
   { id: 'facebook', label: 'Facebook App' },
   { id: 'instagram', label: 'Instagram App' },
   { id: 'threads', label: 'Threads App' },
+  // Spec 301: the account-level posting defaults (caption start +
+  // global first comment) live on their own tab.
+  { id: 'posting', label: 'Posting' },
 ];
 
 const SETTINGS_TAB_IDS: readonly string[] = SETTINGS_TABS.map((tab) => tab.id);

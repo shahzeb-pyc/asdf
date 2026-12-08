@@ -136,6 +136,9 @@ export const queryKeys = {
         byoc: [...tenantRoot, 'settings', 'byoc'] as const,
         platformCredentials: (platform: string) =>
           [...tenantRoot, 'settings', 'platform-credentials', platform] as const,
+        /** Spec 301: account-level posting defaults (one setting per
+         *  user, shared across their workspaces). */
+        posting: [...tenantRoot, 'settings', 'posting'] as const,
       },
 
       insights: {

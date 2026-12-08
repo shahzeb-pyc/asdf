@@ -14,8 +14,13 @@ import {
   canAccessTenant,
   decryptToken,
   getTokenEncryptionKey,
+  POSTING_DEFAULTS_OFF,
+  PostingDefaultsSchema,
+  SavePostingSettingsRequestSchema,
   type DatabaseClient,
   type Database,
+  type PostingDefaults,
+  type SavePostingSettingsRequest,
   type SessionPayload,
 } from '@fbuploadpro/contracts';
 import { getSupabaseAdminClient } from '@/lib/auth/clients';
@@ -296,5 +301,153 @@ export async function listWorkspaces(
     if (isApiError(err)) throw err;
     console.error('[Workspaces API] Unhandled GET exception:', err);
     throw httpError(500, 'Failed to retrieve workspaces');
+  }
+}
+
+/**
+ * Global posting defaults (spec 301) — one setting per user account,
+ * the same across ALL their workspaces. Keyed by the session user id,
+ * never by workspace: the second workspace of the same account reads
+ * the same values, and a second user never sees another user's row.
+ * A user with no row gets all-off.
+ */
+export interface GetPostingSettingsInput {
+  /** Verified session (null when there is no/invalid cookie). */
+  session: SessionPayload | null;
+  subdomain: string;
+  /** Test double / Supabase client; production passes none (admin client). */
+  dbClient?: DatabaseClient | SupabaseClient<Database> | undefined;
+}
+
+export async function getPostingSettings(
+  input: GetPostingSettingsInput
+): Promise<PostingDefaults> {
+  const session = requireSession(input.session);
+
+  // Audit S1: live session validation — suspension and password
+  // changes take effect immediately.
+  const { validateSessionActive } = await import('@/lib/auth/session');
+  if (!(await validateSessionActive(session))) {
+    throw sessionExpiredError();
+  }
+
+  const access = canAccessTenant(session, input.subdomain);
+  if (!access.allowed) {
+    throw httpError(403, 'Forbidden');
+  }
+
+  // Unparameterized client, as in listWorkspaces above: the typed
+  // SupabaseClient<Database> infers the select-string columns and
+  // resolves these rows to never.
+  const supabase = (input.dbClient ?? getSupabaseAdminClient()) as
+    | SupabaseClient
+    | null;
+  if (!supabase) {
+    throw httpError(503, 'Database service unavailable');
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('user_posting_settings')
+      .select(
+        'caption_start_enabled, caption_start_text, global_first_comment_enabled, global_first_comment_text'
+      )
+      .eq('user_id', session.userId)
+      .maybeSingle();
+
+    if (error) {
+      console.error(
+        '[Posting Settings API] Failed to fetch posting settings:',
+        error
+      );
+      throw httpError(
+        500,
+        error.message || 'Failed to retrieve posting settings'
+      );
+    }
+
+    if (!data) return POSTING_DEFAULTS_OFF;
+
+    return PostingDefaultsSchema.parse({
+      captionStartEnabled: data.caption_start_enabled as boolean,
+      captionStartText: data.caption_start_text as string,
+      globalFirstCommentEnabled: data.global_first_comment_enabled as boolean,
+      globalFirstCommentText: data.global_first_comment_text as string,
+    });
+  } catch (err) {
+    if (isApiError(err)) throw err;
+    console.error('[Posting Settings API] Unhandled GET exception:', err);
+    throw httpError(500, 'Failed to retrieve posting settings');
+  }
+}
+
+export interface SavePostingSettingsInput {
+  /** Verified session (null when there is no/invalid cookie). */
+  session: SessionPayload | null;
+  subdomain: string;
+  /** The four values, as sent by the client. */
+  values: SavePostingSettingsRequest;
+  /** Test double / Supabase client; production passes none (admin client). */
+  dbClient?: DatabaseClient | SupabaseClient<Database> | undefined;
+}
+
+export async function savePostingSettings(
+  input: SavePostingSettingsInput
+): Promise<PostingDefaults> {
+  const session = requireSession(input.session);
+
+  // Audit S1: live session validation — suspension and password
+  // changes take effect immediately.
+  const { validateSessionActive } = await import('@/lib/auth/session');
+  if (!(await validateSessionActive(session))) {
+    throw sessionExpiredError();
+  }
+
+  const access = canAccessTenant(session, input.subdomain);
+  if (!access.allowed) {
+    throw httpError(403, 'Forbidden');
+  }
+
+  // The server never trusts the client input alone — the body is
+  // re-parsed here, and the route already parsed it too.
+  const values = SavePostingSettingsRequestSchema.parse(input.values);
+
+  // Unparameterized client, as in getPostingSettings above.
+  const supabase = (input.dbClient ?? getSupabaseAdminClient()) as
+    | SupabaseClient
+    | null;
+  if (!supabase) {
+    throw httpError(503, 'Database service unavailable');
+  }
+
+  try {
+    const { error } = await supabase.from('user_posting_settings').upsert(
+      {
+        user_id: session.userId,
+        caption_start_enabled: values.captionStartEnabled,
+        caption_start_text: values.captionStartText,
+        global_first_comment_enabled: values.globalFirstCommentEnabled,
+        global_first_comment_text: values.globalFirstCommentText,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'user_id' }
+    );
+
+    if (error) {
+      console.error(
+        '[Posting Settings API] Failed to save posting settings:',
+        error
+      );
+      throw httpError(
+        500,
+        error.message || 'Failed to save posting settings'
+      );
+    }
+
+    return { ...values };
+  } catch (err) {
+    if (isApiError(err)) throw err;
+    console.error('[Posting Settings API] Unhandled PUT exception:', err);
+    throw httpError(500, 'Failed to save posting settings');
   }
 }

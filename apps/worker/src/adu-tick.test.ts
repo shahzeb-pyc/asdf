@@ -2088,13 +2088,22 @@ describe('runAduTick', () => {
   }
 
   /** Runs one tick for a single pending Facebook ADU job. */
-  async function facebookJobTick(job: Row, publisher: Publisher) {
+  async function facebookJobTick(
+    job: Row,
+    publisher: Publisher,
+    settingsRow?: Row | null,
+  ) {
     const encryptedAccess = await encryptToken('access', MASTER_KEY);
     // The real Facebook publisher reads the destination (page) token:
     // without it publish() fails before publishReel is ever called.
     const encryptedDestination = await encryptToken('dest-token', MASTER_KEY);
     const db = makeDb((table, ops) => {
       if (table === 'workspaces') return { data: { owner_id: 'user-1' }, error: null };
+      // Spec 301: the account's posting defaults, read at publish
+      // time. `undefined` (default) means no row — all off.
+      if (table === 'user_posting_settings') {
+        return { data: settingsRow ?? null, error: null };
+      }
       if (table === 'users') return { data: { role: 'user' }, error: null };
       if (table === 'subscription_periods') {
         return {
@@ -2312,6 +2321,50 @@ describe('runAduTick', () => {
     expect(message).toContain('phase=reel-upload-stream');
     expect(message).toContain('http=400');
     expect(message).not.toContain('unknown');
+  });
+
+  // --- Spec 301: the global posting defaults apply at publish time --
+  // The ADU item is built fresh each tick (caption = source title,
+  // first_comment null), so the caption start and the global comment
+  // land here, in-memory, at the publish call — never written back.
+
+  it('applies the global caption start + global first comment at publish time (spec 301)', async () => {
+    const r2Url = 'https://pub-abc123.r2.dev/adu-buffer/c1/reel-1.mp4';
+    const seenCaptions: string[] = [];
+    const seenComments: string[] = [];
+    const client = {
+      publishReel: vi.fn(async (params: { caption: string }) => {
+        seenCaptions.push(params.caption);
+        return { postId: 'fb_post_1' };
+      }),
+      publishPhoto: vi.fn(async () => {
+        throw new InternalError('publishPhoto not used in these tests');
+      }),
+      postComment: vi.fn(async (params: { message: string }) => {
+        seenComments.push(params.message);
+        return { commentId: 'fb_comment_1' };
+      }),
+    } as unknown as IFacebookPublishClient;
+    const settingsRow: Row = {
+      user_id: 'user-1',
+      caption_start_enabled: true,
+      caption_start_text: 'Follow for more',
+      global_first_comment_enabled: true,
+      global_first_comment_text: 'Nice one!',
+      created_at: '2026-12-08T00:00:00.000Z',
+      updated_at: '2026-12-08T00:00:00.000Z',
+    };
+    const { result } = await facebookJobTick(
+      facebookJob(r2Url),
+      new FacebookPublisher(client),
+      settingsRow,
+    );
+
+    // The reel caption is the source title with the start prepended;
+    // the global comment is posted as the first comment.
+    expect(seenCaptions).toEqual(['Follow for more hi']);
+    expect(seenComments).toEqual(['Nice one!']);
+    expect(result.published).toBe(1);
   });
 
   // --- A published job must not keep showing its old error --------
