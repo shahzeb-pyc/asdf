@@ -41,9 +41,11 @@ interface PutCall {
 }
 
 let putCalls: PutCall[] = [];
+let putStatus = 200;
 
 function installFetchStub() {
   putCalls = [];
+  putStatus = 200;
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: string, init?: RequestInit) => {
@@ -57,7 +59,7 @@ function installFetchStub() {
         putCalls.push(call);
         // The typed client validates the response against
         // PostingSettingsResponseSchema — echo the saved values.
-        return jsonResponse(call.body);
+        return jsonResponse(call.body, putStatus);
       }
       throw new Error(`Unstubbed fetch: ${method} ${url}`);
     }),
@@ -153,6 +155,32 @@ describe('PostingSettingsView (spec 301)', () => {
         globalFirstCommentEnabled: false,
         globalFirstCommentText: 'Nice one!',
       });
+    },
+    INTERACTION_TIMEOUT,
+  );
+
+  it(
+    'a failed save shows the error and keeps the typed text (no reset)',
+    async () => {
+      putStatus = 500;
+      const user = userEvent.setup();
+      render(<PostingSettingsView subdomain={SUBDOMAIN} />);
+
+      await user.click(screen.getByRole('switch', { name: 'Caption start' }));
+      await user.type(screen.getByLabelText('Caption text'), 'Follow for more');
+
+      await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+      await waitFor(() => expect(putCalls.length).toBe(1));
+      // The failure is surfaced in the form error summary — the typed
+      // client reports the HTTP failure ("Request failed with status
+      // 500") as the server's own error text.
+      await waitFor(() =>
+        expect(screen.getByText('Request failed with status 500')).toBeInTheDocument(),
+      );
+      // The failed save never clears the input.
+      expect(screen.getByLabelText('Caption text')).toHaveValue('Follow for more');
+      expect(screen.getByText('15/500')).toBeInTheDocument();
     },
     INTERACTION_TIMEOUT,
   );

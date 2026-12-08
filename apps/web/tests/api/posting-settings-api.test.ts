@@ -19,7 +19,14 @@ type SettingsRow = {
 };
 
 /** In-memory `user_posting_settings` table behind the supabase stub. */
-function makeSupabase(store: Map<string, SettingsRow>) {
+function makeSupabase(
+  store: Map<string, SettingsRow>,
+  opts: {
+    fetchError?: { message?: string } | null;
+    upsertError?: { message?: string } | null;
+    upsertThrows?: Error | null;
+  } = {},
+) {
   return {
     from: vi.fn((table: string) => {
       if (table !== 'user_posting_settings') return {};
@@ -27,12 +34,14 @@ function makeSupabase(store: Map<string, SettingsRow>) {
         select: () => ({
           eq: (_column: string, userId: string) => ({
             maybeSingle: vi.fn(async () => ({
-              data: store.get(userId) ?? null,
-              error: null,
+              data: opts.fetchError ? null : (store.get(userId) ?? null),
+              error: opts.fetchError ?? null,
             })),
           }),
         }),
         upsert: vi.fn(async (values: SettingsRow) => {
+          if (opts.upsertThrows) throw opts.upsertThrows;
+          if (opts.upsertError) return { error: opts.upsertError };
           store.set(values.user_id, { ...values });
           return { error: null };
         }),
@@ -74,6 +83,7 @@ describe('Posting Settings API Routes (spec 301)', () => {
     tenant: string,
     cookie: string | undefined,
     body?: unknown,
+    raw?: { rawBody?: string; extraHeaders?: Record<string, string> },
   ): NextRequest {
     return new NextRequest(
       `http://localhost:3000/api/tenant/${tenant}/settings/posting`,
@@ -81,9 +91,16 @@ describe('Posting Settings API Routes (spec 301)', () => {
         method,
         headers: {
           ...(cookie ? { cookie } : {}),
-          ...(body ? { 'content-type': 'application/json' } : {}),
+          ...(body !== undefined || raw?.rawBody !== undefined
+            ? { 'content-type': 'application/json' }
+            : {}),
+          ...(raw?.extraHeaders ?? {}),
         },
-        ...(body ? { body: JSON.stringify(body) } : {}),
+        ...(raw?.rawBody !== undefined
+          ? { body: raw.rawBody }
+          : body !== undefined
+            ? { body: JSON.stringify(body) }
+            : {}),
       },
     );
   }
@@ -156,6 +173,49 @@ describe('Posting Settings API Routes (spec 301)', () => {
         globalFirstCommentText: '',
       });
     });
+
+    it('returns 401 when the session is no longer active (suspended)', async () => {
+      vi.spyOn(sessionModule, 'validateSessionActive').mockResolvedValue(false);
+      const res = await getPosting(request('GET', subdomain, validSessionCookie), {
+        params: Promise.resolve({ subdomain }),
+      });
+      expect(res.status).toBe(401);
+    });
+
+    it('returns 503 when the database client is unavailable', async () => {
+      vi.spyOn(authModule, 'getSupabaseAdminClient').mockReturnValue(null as never);
+      const res = await getPosting(request('GET', subdomain, validSessionCookie), {
+        params: Promise.resolve({ subdomain }),
+      });
+      expect(res.status).toBe(503);
+    });
+
+    it('returns 500 when the settings read fails', async () => {
+      vi.spyOn(authModule, 'getSupabaseAdminClient').mockReturnValue(
+        makeSupabase(store, { fetchError: {} }) as never,
+      );
+      const res = await getPosting(request('GET', subdomain, validSessionCookie), {
+        params: Promise.resolve({ subdomain }),
+      });
+      expect(res.status).toBe(500);
+    });
+
+    it('returns 500 when the stored row is corrupt (fails validation)', async () => {
+      store.set(userId, {
+        user_id: userId,
+        caption_start_enabled: true,
+        // Corrupt: a number where the schema requires text.
+        caption_start_text: 123 as unknown as string,
+        global_first_comment_enabled: false,
+        global_first_comment_text: '',
+        created_at: '2026-12-08T00:00:00.000Z',
+        updated_at: '2026-12-08T00:00:00.000Z',
+      });
+      const res = await getPosting(request('GET', subdomain, validSessionCookie), {
+        params: Promise.resolve({ subdomain }),
+      });
+      expect(res.status).toBe(500);
+    });
   });
 
   describe('PUT /api/tenant/[subdomain]/settings/posting', () => {
@@ -171,6 +231,71 @@ describe('Posting Settings API Routes (spec 301)', () => {
         params: Promise.resolve({ subdomain }),
       });
       expect(res.status).toBe(401);
+    });
+
+    it('returns 403 when session subdomain does not match request tenant', async () => {
+      const res = await savePosting(
+        request('PUT', subdomain, otherTenantSessionCookie, values),
+        { params: Promise.resolve({ subdomain }) },
+      );
+      expect(res.status).toBe(403);
+    });
+
+    it('returns 401 when the session is no longer active (suspended)', async () => {
+      vi.spyOn(sessionModule, 'validateSessionActive').mockResolvedValue(false);
+      const res = await savePosting(request('PUT', subdomain, validSessionCookie, values), {
+        params: Promise.resolve({ subdomain }),
+      });
+      expect(res.status).toBe(401);
+    });
+
+    it('returns 400 when the request body is not valid JSON', async () => {
+      const res = await savePosting(
+        request('PUT', subdomain, validSessionCookie, undefined, {
+          rawBody: '{not json',
+        }),
+        { params: Promise.resolve({ subdomain }) },
+      );
+      expect(res.status).toBe(400);
+    });
+
+    it('returns 413 when the declared body is over the size cap', async () => {
+      const res = await savePosting(
+        request('PUT', subdomain, validSessionCookie, undefined, {
+          rawBody: '{}',
+          extraHeaders: { 'content-length': '99999999' },
+        }),
+        { params: Promise.resolve({ subdomain }) },
+      );
+      expect(res.status).toBe(413);
+    });
+
+    it('returns 503 when the database client is unavailable', async () => {
+      vi.spyOn(authModule, 'getSupabaseAdminClient').mockReturnValue(null as never);
+      const res = await savePosting(request('PUT', subdomain, validSessionCookie, values), {
+        params: Promise.resolve({ subdomain }),
+      });
+      expect(res.status).toBe(503);
+    });
+
+    it('returns 500 when the settings save fails', async () => {
+      vi.spyOn(authModule, 'getSupabaseAdminClient').mockReturnValue(
+        makeSupabase(store, { upsertError: {} }) as never,
+      );
+      const res = await savePosting(request('PUT', subdomain, validSessionCookie, values), {
+        params: Promise.resolve({ subdomain }),
+      });
+      expect(res.status).toBe(500);
+    });
+
+    it('returns 500 when the save throws (database transport failure)', async () => {
+      vi.spyOn(authModule, 'getSupabaseAdminClient').mockReturnValue(
+        makeSupabase(store, { upsertThrows: new Error('network down') }) as never,
+      );
+      const res = await savePosting(request('PUT', subdomain, validSessionCookie, values), {
+        params: Promise.resolve({ subdomain }),
+      });
+      expect(res.status).toBe(500);
     });
 
     it('returns 400 when the caption start exceeds 500 characters', async () => {

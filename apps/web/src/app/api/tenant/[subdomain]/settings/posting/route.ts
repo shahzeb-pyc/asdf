@@ -1,23 +1,8 @@
 import { type NextRequest, NextResponse } from 'next/server';
-import {
-  getSessionSecret,
-  SavePostingSettingsRequestSchema,
-  verifySessionToken,
-  type SessionPayload,
-} from '@fbuploadpro/contracts';
+import { SavePostingSettingsRequestSchema } from '@fbuploadpro/contracts';
 import { bodyTooLargeResponse, enforceIpRateLimit, readJsonBody } from '@/lib/request-body';
 import { getPostingSettings, savePostingSettings } from '@/lib/server/settings';
-import { tenantErrorResponse } from '@/lib/server/tenant-session';
-
-async function extractSession(request: NextRequest): Promise<SessionPayload | null> {
-  const token = request.cookies.get('fbup_session')?.value;
-  if (!token) return null;
-  try {
-    return await verifySessionToken(token, getSessionSecret());
-  } catch {
-    return null;
-  }
-}
+import { tenantErrorResponse, verifySessionCookie } from '@/lib/server/tenant-session';
 
 /**
  * Global posting defaults (spec 301) — one setting per user account,
@@ -33,7 +18,7 @@ export async function GET(
   context: { params: Promise<{ subdomain: string }> }
 ): Promise<NextResponse> {
   const { subdomain } = await context.params;
-  const session = await extractSession(request);
+  const session = await verifySessionCookie(request.cookies.toString());
   try {
     const data = await getPostingSettings({ session, subdomain });
     return NextResponse.json(data);
@@ -49,7 +34,7 @@ export async function PUT(
   const { subdomain } = await context.params;
   const limited = await enforceIpRateLimit(request, 'tenant_posting_save', 20);
   if (limited) return limited;
-  const session = await extractSession(request);
+  const session = await verifySessionCookie(request.cookies.toString());
 
   const bodyResult = await readJsonBody(request);
   if (!bodyResult.ok) {

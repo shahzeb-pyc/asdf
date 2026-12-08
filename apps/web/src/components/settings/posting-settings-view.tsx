@@ -98,7 +98,10 @@ interface PostingSettingsFormProps {
   initialSettings: PostingDefaults;
   isSaving: boolean;
   serverError: string | null;
-  onSave: (values: PostingDefaults) => Promise<void>;
+  // Resolves true when the save landed, false when it failed — the
+  // adapter surfaces the failure as `serverError` before resolving
+  // false, so the form never needs a catch that swallows the error.
+  onSave: (values: PostingDefaults) => Promise<boolean>;
   onClearServerError: () => void;
 }
 
@@ -124,15 +127,12 @@ function PostingSettingsForm({
   const globalFirstCommentText = form.watch('globalFirstCommentText');
 
   const handleValidSubmit = async (values: PostingDefaults) => {
-    try {
-      await onSave(values);
-      setSubmitAttempted(false);
-      form.reset(values);
-    } catch {
-      // The adapter has already surfaced the failure as `serverError`
-      // (form scope). The typed text stays — a failed save never
-      // clears the input.
-    }
+    const saved = await onSave(values);
+    if (!saved) return; // Failure is already surfaced as `serverError`;
+    // the typed text stays — a failed save never clears the input,
+    // so the form is NOT reset here.
+    setSubmitAttempted(false);
+    form.reset(values);
   };
 
   const captionStartError = form.formState.errors.captionStartText?.message;
@@ -370,9 +370,10 @@ function PostingSettingsWithQuery({
         setServerError(null);
         try {
           await saveMutation.mutateAsync(values);
+          return true;
         } catch (error) {
           setServerError(saveFailureMessage(error));
-          throw error;
+          return false;
         }
       }}
     />
@@ -411,9 +412,10 @@ function PostingSettingsStandalone({
           );
           setSettings(data);
           toast.success('Posting settings saved.');
+          return true;
         } catch (error) {
           setServerError(saveFailureMessage(error));
-          throw error;
+          return false;
         } finally {
           setIsSaving(false);
         }
