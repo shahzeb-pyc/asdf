@@ -1,11 +1,11 @@
 /**
- * Spec 286 slices 1–3 — no-self-fetch: the converted Schedule,
- * Threads-accounts, and Settings prefetches load from the server
- * functions, never from the worker's own public host. With global
- * fetch stubbed to throw, the converted entries must still hydrate;
- * the Schedule pages (fully converted) must not call fetch at all.
- * If a page goes back to `serverApiFetch` for one of these queries,
- * its entry fails to hydrate here.
+ * Spec 286 slices 1–4 — no-self-fetch: the converted Schedule,
+ * Threads-accounts, Settings, and Media prefetches load from the
+ * server functions, never from the worker's own public host. With
+ * global fetch stubbed to throw, the converted entries must still
+ * hydrate; the Schedule pages (fully converted) must not call fetch
+ * at all. If a page goes back to `serverApiFetch` for one of these
+ * queries, its entry fails to hydrate here.
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { signSessionToken, type SessionPayload } from '@fbuploadpro/contracts';
@@ -13,6 +13,7 @@ import TenantInAppSchedulePage from '../../src/app/tenant/[subdomain]/inapp-sche
 import TenantInAppScheduleDetailPage from '../../src/app/tenant/[subdomain]/inapp-schedule/[pageId]/page';
 import TenantThreadsAccountsPage from '../../src/app/tenant/[subdomain]/threads/accounts/page';
 import WorkspaceSettingsPage from '../../src/app/tenant/[subdomain]/settings/page';
+import TenantMediaLibraryPage from '../../src/app/tenant/[subdomain]/media/page';
 import { queryKeys } from '../../src/lib/data';
 import { createMockSupabasePages } from '../helpers/mock-supabase-pages';
 import * as authClients from '@/lib/auth/clients';
@@ -22,6 +23,8 @@ const TEST_SECRET = 'test-session-secret-0123456789abcdef';
 const userId = '11111111-1111-4111-a111-111111111111';
 const accountId = '22222222-2222-4222-a222-222222222222';
 const pageId = '33333333-3333-4333-a333-333333333333';
+const mediaFolderId = '55555555-5555-4555-a555-555555555555';
+const mediaItemId = '44444444-4444-4444-a444-444444444444';
 
 let testCookie = '';
 
@@ -155,6 +158,57 @@ function mockSupabaseAll() {
       }
       if (table === 'platform_credentials') {
         return thenableBuilder(() => ({ data: null, error: null }));
+      }
+      if (table === 'media_folders') {
+        // Slice 4: the folders read selects the full row list; the
+        // item-count query below reads media_items the same way.
+        return thenableBuilder(() => ({
+          data: [
+            {
+              id: mediaFolderId,
+              user_id: userId,
+              parent_id: null,
+              name: 'Reels',
+              item_count: 1,
+              subfolder_count: 0,
+              created_at: '2026-10-07T10:00:00.000Z',
+              updated_at: '2026-10-07T10:00:00.000Z',
+            },
+          ],
+          error: null,
+        }));
+      }
+      if (table === 'media_items') {
+        // Slice 4: the list read (select + count) and the folders
+        // count query both resolve from this one row, whose
+        // folder_id is the seeded folder, so the folder's item
+        // count is 1 and the list total is 1.
+        return thenableBuilder(() => ({
+          data: [
+            {
+              id: mediaItemId,
+              user_id: userId,
+              folder_id: mediaFolderId,
+              name: 'sunset-reel.mp4',
+              file_size: 123456,
+              mime_type: 'video/mp4',
+              media_type: 'video',
+              storage_key: 'users/acme/media/sunset-reel.mp4',
+              url: 'https://example.com/media/sunset-reel.mp4',
+              thumbnail_key: 'users/acme/thumbnails/sunset-reel.jpg',
+              thumbnail_url: 'https://example.com/media/sunset-reel-thumb.jpg',
+              duration_seconds: 45,
+              aspect_ratio: '9:16',
+              caption_text: 'Sunset vibes',
+              width: 1080,
+              height: 1920,
+              created_at: '2026-12-01T10:00:00.000Z',
+              updated_at: '2026-12-01T10:00:00.000Z',
+            },
+          ],
+          error: null,
+          count: 1,
+        }));
       }
       // social_accounts (counts + slices) and queue_items (counts):
       // empty everywhere, so counts are 0 and slices are [].
@@ -432,6 +486,60 @@ describe('spec 286 — converted prefetches never self-fetch', () => {
       configId: null,
       appName: null,
     });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('media page hydrates both entries server-side with fetch never called', async () => {
+    const element = (await TenantMediaLibraryPage({
+      params: Promise.resolve({ subdomain: 'acme' }),
+      searchParams: Promise.resolve({}),
+    })) as unknown as { props: { state: { queries: DehydratedQuery[] } } };
+    const state = element.props.state;
+    const tenant = queryKeys.tenant('acme');
+
+    // Slice 4: both entries hydrate from the lib/server functions.
+    // If either goes back to `serverApiFetch`, it fails to hydrate
+    // here (and TanStack drops the failed entry entirely).
+    const foldersEntry = findQuery(state, tenant.media.folders);
+    expect(foldersEntry?.state.status).toBe('success');
+    expect(foldersEntry?.state.data).toEqual([
+      {
+        id: mediaFolderId,
+        userId,
+        parentId: null,
+        name: 'Reels',
+        itemCount: 1,
+        subfolderCount: 0,
+        createdAt: '2026-10-07T10:00:00.000Z',
+        updatedAt: '2026-10-07T10:00:00.000Z',
+      },
+    ]);
+
+    const listEntry = findQuery(state, tenant.media.list);
+    expect(listEntry?.state.status).toBe('success');
+    expect(listEntry?.state.data).toEqual([
+      {
+        id: mediaItemId,
+        userId,
+        folderId: mediaFolderId,
+        name: 'sunset-reel.mp4',
+        fileSize: 123456,
+        mimeType: 'video/mp4',
+        mediaType: 'video',
+        storageKey: 'users/acme/media/sunset-reel.mp4',
+        url: 'https://example.com/media/sunset-reel.mp4',
+        thumbnailKey: 'users/acme/thumbnails/sunset-reel.jpg',
+        thumbnailUrl: 'https://example.com/media/sunset-reel-thumb.jpg',
+        durationSeconds: 45,
+        aspectRatio: '9:16',
+        captionText: 'Sunset vibes',
+        width: 1080,
+        height: 1920,
+        createdAt: '2026-12-01T10:00:00.000Z',
+        updatedAt: '2026-12-01T10:00:00.000Z',
+      },
+    ]);
 
     expect(fetchSpy).not.toHaveBeenCalled();
   });

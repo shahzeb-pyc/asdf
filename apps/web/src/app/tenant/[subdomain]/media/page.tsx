@@ -1,4 +1,3 @@
-import { buildTenantApiPath } from '@/lib/api';
 import {
   FolderListResponseSchema,
   MediaListResponseSchema,
@@ -9,6 +8,8 @@ import {
   fetchServerFirst,
   prefetchServerQueries,
 } from '@/lib/data/server';
+import { listMediaFolders, listMediaItems } from '@/lib/server/media';
+import { verifySessionCookie } from '@/lib/server/tenant-session';
 import { DataHydration } from '@/lib/data/provider';
 import { MediaLibraryExplorer } from '@/components/media/media-library-explorer';
 import {
@@ -21,12 +22,12 @@ import {
  * Media Library route (spec 133 §6.1 / PR-133-1): a server component.
  *
  * Initial folders + the first media list load server-side IN PARALLEL
- * (spec 137 §3.2.4 — no `lib/server` media functions exist, so the
- * cookie-forwarding server variant of the typed client is used) and
- * dehydrate into the client cache under `queryKeys.media`; the
- * explorer island reads the cache — no fetch-on-mount for initial
- * data. Loading scope per OD-133-2's default: the legacy single-fetch
- * `limit=500` semantics are preserved.
+ * through the `lib/server` media functions (spec 286 slice 4 — no
+ * loopback self-fetch) and dehydrate into the client cache under
+ * `queryKeys.media`; the explorer island reads the cache — no
+ * fetch-on-mount for initial data. Loading scope per OD-133-2's
+ * default: the legacy single-fetch `limit=500` semantics are
+ * preserved.
  */
 export default async function TenantMediaLibraryPage({
   params,
@@ -38,6 +39,11 @@ export default async function TenantMediaLibraryPage({
   const { subdomain } = await params;
   const tenant = queryKeys.tenant(subdomain);
   const queryClient = createServerQueryClient(subdomain);
+
+  // The server functions below take the verified session explicitly;
+  // a missing/invalid session throws there and leaves these keys
+  // unhydrated, so the client refetches (and redirects) as before.
+  const session = await verifySessionCookie();
 
   // The tray's "View in library" deep-links here (?folder=<id>). The id
   // is validated against the fetched folders server-side: an unknown
@@ -51,7 +57,7 @@ export default async function TenantMediaLibraryPage({
       queryKey: tenant.media.folders,
       queryFn: async () => {
         const data = await fetchServerFirst({
-          path: buildTenantApiPath(subdomain, '/media/folders'),
+          serverFn: () => listMediaFolders({ session, subdomain }),
           schema: FolderListResponseSchema,
         });
         return data.folders.map(toMediaFolder);
@@ -61,7 +67,15 @@ export default async function TenantMediaLibraryPage({
       queryKey: tenant.media.list,
       queryFn: async () => {
         const data = await fetchServerFirst({
-          path: `${buildTenantApiPath(subdomain, '/media')}?limit=${MEDIA_LIST_LIMIT}`,
+          serverFn: () =>
+            listMediaItems({
+              session,
+              subdomain,
+              sortBy: 'created_at',
+              sortOrder: 'desc',
+              limit: MEDIA_LIST_LIMIT,
+              offset: 0,
+            }),
           schema: MediaListResponseSchema,
         });
         return data.items.map(toMediaItemResponse);
