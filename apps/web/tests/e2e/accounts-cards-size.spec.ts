@@ -178,9 +178,9 @@ for (const viewport of [
       expect(bodyText).not.toContain('Alpha Page');
       expect(bodyText).not.toContain('Beta Page');
       expect(bodyText).not.toContain('Gamma Page');
-      expect(page.getByTestId('account-pages-toggle')).toHaveCount(0);
-      expect(page.getByTestId('account-pages-count')).toHaveCount(0);
-      expect(page.getByTestId('account-linked-pages-list')).toHaveCount(0);
+      await expect(page.getByTestId('account-pages-toggle')).toHaveCount(0);
+      await expect(page.getByTestId('account-pages-count')).toHaveCount(0);
+      await expect(page.getByTestId('account-linked-pages-list')).toHaveCount(0);
 
       // The footer carries the health mark and Disconnect on every
       // card; the expired card additionally shows the alert strip
