@@ -24,7 +24,7 @@
  *   identity parse, and the abort timeout.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { encryptToken } from '@fbuploadpro/contracts';
+import { encryptToken, InternalError } from '@fbuploadpro/contracts';
 import {
   fetchAccountIdentityFromGraph,
   INSIGHTS_ACCOUNTS_PAGE_SIZE,
@@ -267,7 +267,9 @@ describe('fetchAccountIdentityFromGraph', () => {
       'fb-user-a',
       'token',
       (async () => {
-        throw new Error('network down');
+        // Regression guardrail: worker code throws DomainError, never
+        // a bare Error — same as the tick test's rejection case.
+        throw new InternalError('network down');
       }) as never
     ).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(InsightsGraphError);
