@@ -800,6 +800,12 @@ function AduDetailPageInner({ subdomain, configId }: { subdomain: string; config
   ];
   const statCardClass = 'rounded-md border border-line bg-panel p-6 shadow-card';
 
+  // Spec 295: the automation state word is muted while the toggle is
+  // updating or the page is not active. The boolean is computed here —
+  // not inside the cn() expression below — so the class expression
+  // stays a plain ternary (Regression Guardrails matcher).
+  const automationStateMuted = isUpdatingAutomation || config.status !== 'active';
+
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-6 py-6">
       {/* Spec 295: proper back navigation — one "Back" control at the
@@ -906,9 +912,7 @@ function AduDetailPageInner({ subdomain, configId }: { subdomain: string; config
             <span
               data-testid="adu-automation-state"
               className={cn(
-                isUpdatingAutomation || config.status !== 'active'
-                  ? 'text-ink-sub'
-                  : 'font-semibold text-signal-operational'
+                automationStateMuted ? 'text-ink-sub' : 'font-semibold text-signal-operational'
               )}
             >
               {isUpdatingAutomation ? 'Updating...' : config.status === 'active' ? 'Active' : 'Paused'}
