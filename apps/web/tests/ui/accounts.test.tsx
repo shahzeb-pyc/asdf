@@ -97,13 +97,14 @@ describe('Facebook Accounts UI Components (Spec 027, Spec 029 & Spec 031)', () =
   };
 
   describe('AccountCard', () => {
-    it('renders clean active profile with avatar, display name, profile link, and pages count with zero gender or token expiration clutter', () => {
+    it('renders clean active profile with avatar, display name, and profile link, with no pages-linked line and zero gender or token expiration clutter (Spec 300)', () => {
       const { hasText, hasAttribute, html } = render(
         <AccountCard account={mockActiveAccount} />
       );
 
       expect(hasText('Sarah Connor')).toBe(true);
-      expect(hasText('3 pages linked')).toBe(true);
+      expect(hasText('3 pages linked')).toBe(false); // Spec 300: pages-linked line removed
+      expect(hasAttribute('data-testid', 'account-pages-toggle')).toBe(false);
       expect(hasText('Female')).toBe(false); // Gender eliminated for sleek experience
       expect(hasText('Token valid')).toBe(false); // Token validity eliminated
       expect(hasAttribute('data-testid', 'account-avatar-img')).toBe(true);
@@ -124,7 +125,7 @@ describe('Facebook Accounts UI Components (Spec 027, Spec 029 & Spec 031)', () =
       );
 
       expect(hasText('John Doe')).toBe(true);
-      expect(hasText('1 page linked')).toBe(true);
+      expect(hasText('1 page linked')).toBe(false); // Spec 300: pages-linked line removed
       expect(hasText('Male')).toBe(false); // Gender eliminated
       expect(hasText('JD')).toBe(true); // Fallback initials
       expect(hasText('Session expired — reconnect to resume publishing')).toBe(true);
@@ -172,21 +173,16 @@ describe('Facebook Accounts UI Components (Spec 027, Spec 029 & Spec 031)', () =
       expect(hasText('SC')).toBe(true);
     });
 
-    it('renders expandable pages toggle when connectedPagesCount > 0 and displays linked page names when expanded (Spec 031)', () => {
-      const collapsed = render(
-        <AccountCard account={mockActiveAccount} defaultPagesExpanded={false} />
+    it('renders no pages-linked affordance or linked page names when pages are linked (Spec 300)', () => {
+      const { hasAttribute, hasText } = render(
+        <AccountCard account={mockActiveAccount} />
       );
-      expect(collapsed.hasAttribute('data-testid', 'account-pages-toggle')).toBe(true);
-      expect(collapsed.hasAttribute('data-testid', 'account-linked-pages-list')).toBe(false);
-
-      const expanded = render(
-        <AccountCard account={mockActiveAccount} defaultPagesExpanded={true} />
-      );
-      expect(expanded.hasAttribute('data-testid', 'account-pages-toggle')).toBe(true);
-      expect(expanded.hasAttribute('data-testid', 'account-linked-pages-list')).toBe(true);
-      expect(expanded.hasText('Cyberdyne Reels')).toBe(true);
-      expect(expanded.hasText('Tech Resistance Daily')).toBe(true);
-      expect(expanded.hasText('Future Chronicles')).toBe(true);
+      expect(hasAttribute('data-testid', 'account-pages-toggle')).toBe(false);
+      expect(hasAttribute('data-testid', 'account-linked-pages-list')).toBe(false);
+      expect(hasText('3 pages linked')).toBe(false);
+      expect(hasText('Cyberdyne Reels')).toBe(false);
+      expect(hasText('Tech Resistance Daily')).toBe(false);
+      expect(hasText('Future Chronicles')).toBe(false);
     });
 
     it('triggers onDisconnect callback when Disconnect button is clicked', () => {
