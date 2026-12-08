@@ -330,20 +330,19 @@ async function fetchAduHubList(
 }
 
 /**
- * Hub stats fetch (F6): the same filters, no page, no sort — the key
- * never changes on a pure page turn, so a page turn never refetches
- * stats. Passes `stats=only` for Stream A's split route and reads
- * `response.stats` only; pre-split the server ignores the unknown
- * param and returns the combined response, whose configs are ignored
- * here. A stats failure falls back to zeros (the old stats-RPC-failure
- * path) and never blanks the page.
+ * Hub stats fetch (F6): the Overview numbers are global for the
+ * workspace's ADU section — they never change with search text or
+ * any filter (spec 296). So this call always asks for the unfiltered
+ * stats (empty search, 'All Statuses'), and the query key below
+ * carries no filter at all: typing, filtering or a pure page turn
+ * never refetches stats. Passes `stats=only` for Stream A's split
+ * route and reads `response.stats` only; pre-split the server
+ * ignores the unknown param and returns the combined response, whose
+ * configs are ignored here. A stats failure falls back to zeros (the
+ * old stats-RPC-failure path) and never blanks the page.
  */
-async function fetchAduHubStats(
-  subdomain: string,
-  params: { q: string; status: string },
-  signal: AbortSignal,
-): Promise<AduHubStats> {
-  const query = new URLSearchParams({ q: params.q, status: params.status, stats: 'only' });
+async function fetchAduHubStats(subdomain: string, signal: AbortSignal): Promise<AduHubStats> {
+  const query = new URLSearchParams({ q: '', status: 'All Statuses', stats: 'only' });
   const response = await fetch(
     `${buildTenantApiPath(subdomain, '/auto-download-upload')}?${query}`,
     { signal },
@@ -842,14 +841,14 @@ function AduHubPageInner({ subdomain }: { subdomain: string }) {
     staleTime: 60_000,
   });
 
-  // F6: stats are their own query — same filters, no page, no sort —
-  // with a 5-minute staleTime, so a pure page turn never refetches
-  // them. Reads `response.stats` only; pre-split the server returns
-  // the combined response and its configs are ignored here.
+  // F6: stats are their own query — global for the workspace: no
+  // search, no filter, no page, no sort — with a 5-minute staleTime,
+  // so typing, filtering or a pure page turn never refetches them.
+  // Reads `response.stats` only; pre-split the server returns the
+  // combined response and its configs are ignored here.
   const statsQuery = useQuery({
-    queryKey: ['adu-hub-stats', subdomain, debouncedQuery, statusFilter],
-    queryFn: ({ signal }) =>
-      fetchAduHubStats(subdomain, { q: debouncedQuery, status: statusFilter }, signal),
+    queryKey: ['adu-hub-stats', subdomain],
+    queryFn: ({ signal }) => fetchAduHubStats(subdomain, signal),
     staleTime: 300_000,
   });
 
@@ -922,7 +921,7 @@ function AduHubPageInner({ subdomain }: { subdomain: string }) {
         <div className="relative min-w-55 flex-1 sm:max-w-80">
           <SearchIcon className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-ink-dim" aria-hidden />
           <Input
-            type="search"
+            type="text"
             aria-label="Search pages or sources"
             placeholder="Search pages or sources…"
             value={searchQuery}

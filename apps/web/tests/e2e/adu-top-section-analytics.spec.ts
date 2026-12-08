@@ -157,21 +157,72 @@ const PAID_ENTITLEMENT = {
   hasPriorPeriod: true,
 };
 
+const ERROR_CONFIG_STATUSES = [
+  'fb_verification_required',
+  'fb_rate_limited',
+  'page_not_accessible',
+  'invalid_token',
+  'invalid_username',
+  'creator_suspended',
+  '2fa_required_on_BM',
+  'check_developer_app',
+  'account_suspended',
+  'missing_page_access',
+  'missing_permission',
+];
+
+/** Fixture-side status filter, mirroring the server's reading of the filter labels. */
+function statusMatches(configStatus: string, filter: string): boolean {
+  if (filter === 'All Statuses') return true;
+  if (filter === 'Error') return ERROR_CONFIG_STATUSES.includes(configStatus);
+  const map: Record<string, string> = {
+    Active: 'active',
+    Paused: 'paused',
+    Completed: 'completed',
+    'Invalid Token': 'invalid_token',
+  };
+  return map[filter] === configStatus;
+}
+
 /** Serves the ADU hub list + stats endpoints and the paid entitlement for this spec. */
 async function installAduHubFixtures(page: import('@playwright/test').Page) {
   await page.route(
     (url) => url.pathname === `/api/tenant/${TENANT.subdomain}/auto-download-upload`,
-    (route) =>
-      route.fulfill({
+    (route) => {
+      // Spec 296: the stub behaves like the real server — a filtered
+      // call (search text or a non-default status) returns the
+      // FILTERED numbers and the filtered list, not the workspace
+      // numbers. The client must therefore ask for stats unfiltered
+      // (empty search, 'All Statuses') for the Overview to stay
+      // global; if it ever passes the live filters again, the
+      // Overview numbers visibly change and the stable-numbers
+      // assertions below fail.
+      const params = new URL(route.request().url()).searchParams;
+      const q = (params.get('q') ?? '').trim().toLowerCase();
+      const status = params.get('status') ?? 'All Statuses';
+      const filtered = q !== '' || status !== 'All Statuses';
+      const configs = filtered
+        ? CONFIGS.filter((c) => {
+            const matchesQ =
+              q === '' ||
+              c.destinationName.toLowerCase().includes(q) ||
+              c.sourceIdentity.toLowerCase().includes(q);
+            return matchesQ && statusMatches(c.status, status);
+          })
+        : CONFIGS;
+      return route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
-          configs: CONFIGS,
-          stats: { totalPages: 4, activePages: 2, followersGained: 232, totalFollowers: 232, errorPages: 1 },
-          totalPages: 2,
+          configs,
+          stats: filtered
+            ? { totalPages: 1, activePages: 1, followersGained: 100, totalFollowers: 100, errorPages: 0 }
+            : { totalPages: 4, activePages: 2, followersGained: 232, totalFollowers: 232, errorPages: 1 },
+          totalPages: filtered ? 1 : 2,
           page: 1,
         }),
-      }),
+      });
+    },
   );
   await page.route(
     (url) => url.pathname === `/api/tenant/${TENANT.subdomain}/billing/entitlement`,
@@ -185,6 +236,15 @@ async function installAduHubFixtures(page: import('@playwright/test').Page) {
 }
 
 const within1px = (a: number, b: number) => Math.abs(a - b) < 1;
+
+/** Spec 296: the four Overview numbers and the Error tab count read the workspace-global values. */
+async function expectGlobalOverview(page: import('@playwright/test').Page) {
+  await expect(page.getByTestId('adu-overview-stat-total-pages')).toContainText('4');
+  await expect(page.getByTestId('adu-overview-stat-active-pages')).toContainText('2');
+  await expect(page.getByTestId('adu-overview-stat-followers-gained')).toContainText('+232');
+  await expect(page.getByTestId('adu-overview-stat-total-followers')).toContainText('232');
+  await expect(page.getByTestId('adu-status-tab-error')).toContainText('(1)');
+}
 
 async function token(page: import('@playwright/test').Page, name: string) {
   return page.evaluate(
@@ -343,11 +403,33 @@ for (const viewport of [
         expect(triggerBox.radius).toBe('9999px');
       }
       await expect(page.getByTestId('adu-search-clear-btn')).toHaveCount(0);
+      // Spec 296: the hub search is type="text", not type="search" —
+      // a type="search" input renders the browser's native clear (×)
+      // button next to the app's own clear button (two crosses). A
+      // text input has no native clear control, so the app's button
+      // is the only one. This type assertion is the negative control:
+      // reverting to "search" fails it.
+      await expect(search).toHaveAttribute('type', 'text');
       await search.fill('ellie');
+      await expect(page.getByTestId('adu-search-clear-btn')).toHaveCount(1);
       await expect(page.getByTestId('adu-search-clear-btn')).toBeVisible();
+      await expect(page).toHaveURL(/q=ellie/);
+      // Spec 296: while searching, the Overview numbers stay global
+      // and the Error tab keeps the global error count — only the
+      // card list below filters, and its page count drops to a single
+      // page (the pagination row renders only when totalPages > 1, so
+      // it disappears).
+      await expectGlobalOverview(page);
+      await expect(page.getByTestId('adu-page-card-cfg-1')).toBeVisible();
+      await expect(page.getByTestId('adu-page-card-cfg-4')).toHaveCount(0);
+      await expect(page.getByTestId('adu-hub-pagination')).toHaveCount(0);
       await page.getByTestId('adu-search-clear-btn').click();
       await expect(search).toHaveValue('');
+      await expect(page).not.toHaveURL(/q=/);
       await expect(page.getByTestId('adu-search-clear-btn')).toHaveCount(0);
+      // Clearing the search restores the full list.
+      await expect(page.getByTestId('adu-page-card-cfg-4')).toBeVisible();
+      await expect(page.getByTestId('adu-hub-pagination')).toContainText('Page 1 of 2');
 
       // Status menu: grouped under Posting and Errors, tick on the
       // selected item; picking Error lights the Error tab (shared
@@ -359,12 +441,23 @@ for (const viewport of [
       await expect(page).toHaveURL(/status=Error/);
       await expect(page.getByTestId('adu-status-tab-error')).toHaveAttribute('aria-selected', 'true');
       await expect(page.getByLabel('Filter by status')).toContainText('Error');
+      // Spec 296: under a status filter the Overview numbers still
+      // read the workspace totals and the Error tab keeps the global
+      // count; only the list filters (error page only, single page so
+      // the pagination row is gone).
+      await expectGlobalOverview(page);
+      await expect(page.getByTestId('adu-page-card-cfg-4')).toBeVisible();
+      await expect(page.getByTestId('adu-page-card-cfg-1')).toHaveCount(0);
+      await expect(page.getByTestId('adu-hub-pagination')).toHaveCount(0);
       // A specific error status in the dropdown still lights the
       // Error tab.
       await page.getByLabel('Filter by status').click();
       await page.getByRole('option', { name: 'Invalid Token', exact: true }).click();
       await expect(page).toHaveURL(/status=Invalid\+Token/);
       await expect(page.getByTestId('adu-status-tab-error')).toHaveAttribute('aria-selected', 'true');
+      // Spec 296: a specific error status also leaves the Overview
+      // numbers and the Error tab count global.
+      await expectGlobalOverview(page);
       // Back to All via the tab: the dropdown follows. All is the
       // default status, so the URL carries no status param at all.
       await page.getByTestId('adu-status-tab-all').click();
