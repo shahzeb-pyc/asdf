@@ -11,6 +11,11 @@ export type { IFacebookPublishClient, GraphRateLimitTelemetry, PublishResult };
 // --- Facebook API endpoints ---
 // Centralized here (not env-overridable): tests inject alternatives via options.baseUrl.
 const FB_GRAPH_API_BASE_URL = 'https://graph.facebook.com/v26.0';
+// Spec 293: the AI-label edit (`is_ai_generated`) exists only in
+// Graph API v27.0 — it gets its own base so the proven v26.0 publish
+// calls above stay exactly where they are. Only `setAiGenerated`
+// uses this URL.
+const FB_GRAPH_API_V27_BASE_URL = 'https://graph.facebook.com/v27.0';
 const FB_RUPLOAD_BASE_URL = 'https://rupload.facebook.com/video-upload/v26.0';
 
 // --- Retry/backoff tuning for Graph API calls ---
@@ -109,7 +114,8 @@ export type FacebookPublishPhase =
   | 'reel-upload-file-url'
   | 'reel-upload-stream'
   | 'reel-finish'
-  | 'video-story-upload-stream';
+  | 'video-story-upload-stream'
+  | 'ai-label';
 
 /** One upload attempt's outcome, for the both-attempts-failed diagnostic. */
 export interface FacebookUploadAttemptDiagnostic {
@@ -348,12 +354,20 @@ function trimTrailingSlashes(str: string): string {
 
 export class FacebookPublishClient implements IFacebookPublishClient {
   private readonly baseUrl: string;
+  /** Graph API v27.0 base, used only by `setAiGenerated` (spec 293):
+   * derived from the injected `baseUrl` when one is given (version
+   * segment swapped to v27.0, so a mock base keeps working), else the
+   * production v27.0 URL. */
+  private readonly v27BaseUrl: string;
   private readonly fetchFn: typeof fetch;
   private readonly graphTimeoutMs: number;
   private readonly mediaTimeoutMs: number;
 
   constructor(options?: FacebookPublishClientOptions) {
     this.baseUrl = trimTrailingSlashes(options?.baseUrl ?? FB_GRAPH_API_BASE_URL);
+    this.v27BaseUrl = options?.baseUrl
+      ? trimTrailingSlashes(options.baseUrl).replace(/\/v\d+\.\d+$/, '/v27.0')
+      : FB_GRAPH_API_V27_BASE_URL;
     // Workerd brand-checks its native fetch: storing `globalThis.fetch`
     // as an instance field and calling it as `this.fetchFn(...)` binds
     // `this` to this client, and workerd rejects that receiver with
@@ -965,6 +979,41 @@ export class FacebookPublishClient implements IFacebookPublishClient {
 
     const telemetry = parseGraphRateLimitHeaders(res.headers);
     return { commentId: String(data.id), ...(telemetry ? { telemetry } : {}) };
+  }
+
+  /**
+   * Spec 293: applies the AI-generated self-disclosure to an existing
+   * Page post — `POST /{post-id}` with `is_ai_generated: true` on
+   * Graph API v27.0 (the field exists only in v27, and only on edit).
+   * Retryable policy: this is a non-creating edit, so replaying it
+   * cannot create a post, and re-applying `true` is a no-op on
+   * Facebook. A permanent failure throws `FacebookGraphError` and the
+   * caller decides — the publisher records it as published-with-warning.
+   */
+  async setAiGenerated(params: {
+    postId: string;
+    accessToken: string;
+  }): Promise<void> {
+    const { postId, accessToken } = params;
+    const url = `${this.v27BaseUrl}/${encodeURIComponent(postId)}`;
+
+    const res = await this.fetchWithRetry(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ is_ai_generated: true }),
+    }, this.graphRetryable());
+
+    const { data, rawBody } = await this.parseJsonResponseWithRaw(res);
+    if (!res.ok || data.error) {
+      throw this.createGraphError(res, data, {
+        phase: 'ai-label',
+        httpStatus: res.status,
+        rawBody,
+      });
+    }
   }
 
   /**

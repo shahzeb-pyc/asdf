@@ -233,6 +233,14 @@ export function CreatePostsDialog({
   const [blockFirstComments, setBlockFirstComments] = React.useState<
     Record<string, string>
   >({});
+  // Spec 293: per-block AI content label, keyed by block id — the
+  // same pattern as the first comment, for the same reason: the flag
+  // is dialogue state, not part of ComposerDraftBlock, and it is
+  // only sent to the enqueue API when it is on (absent means off).
+  // Default off everywhere; removing a block's media clears it.
+  const [blockAiLabels, setBlockAiLabels] = React.useState<
+    Record<string, boolean>
+  >({});
   const [pickerOpen, setPickerOpen] = React.useState(false);
   const [pickerMode, setPickerMode] = React.useState<'single' | 'multi'>('multi');
   const [pickerTargetId, setPickerTargetId] = React.useState<string | null>(null);
@@ -307,6 +315,7 @@ export function CreatePostsDialog({
         idempotencyKeysRef.current.clear();
         setComposerFirstComment('');
         setBlockFirstComments({});
+        setBlockAiLabels({});
       }
       preserveDraftsRef.current = false;
       setPickerOpen(false);
@@ -414,6 +423,14 @@ export function CreatePostsDialog({
   const removeMediaFromBlock = React.useCallback(
     (id: string) => {
       rotateKeyIfAttempted(id);
+      // Spec 293: a block with no media has no label — the flag
+      // dies with the media, so it can never label a text post.
+      setBlockAiLabels((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
       setBlocks((prev) =>
         prev.map((block) => (block.id === id ? { ...block, media: null } : block))
       );
@@ -423,6 +440,12 @@ export function CreatePostsDialog({
 
   const removeBlock = React.useCallback((id: string) => {
     setBlockFirstComments((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setBlockAiLabels((prev) => {
       if (!(id in prev)) return prev;
       const next = { ...prev };
       delete next[id];
@@ -443,6 +466,19 @@ export function CreatePostsDialog({
     (id: string, value: string) => {
       rotateKeyIfAttempted(id);
       setBlockFirstComments((prev) => ({ ...prev, [id]: value }));
+    },
+    [rotateKeyIfAttempted]
+  );
+
+  /**
+   * Spec 293: a label toggle is an edit like any other — it rotates
+   * the block's key so a retry after an enqueue attempt queues the
+   * EDITED post, never the pre-toggle one.
+   */
+  const updateBlockAiGenerated = React.useCallback(
+    (id: string, value: boolean) => {
+      rotateKeyIfAttempted(id);
+      setBlockAiLabels((prev) => ({ ...prev, [id]: value }));
     },
     [rotateKeyIfAttempted]
   );
@@ -800,6 +836,10 @@ export function CreatePostsDialog({
         const ownFirstComment = (blockFirstComments[block.id] ?? '').trim();
         const resolvedFirstComment =
           ownFirstComment || composerFirstComment.trim();
+        // Spec 293: the AI label rides platformOptions, only when
+        // this block's toggle is on. Off sends nothing — absent
+        // means off, so existing enqueue bodies stay byte-identical.
+        const aiGenerated = blockAiLabels[block.id] === true;
         let idempotencyKey = idempotencyKeysRef.current.get(block.id);
         if (!idempotencyKey) {
           // newKey() (not crypto.randomUUID() directly): without a
@@ -832,6 +872,9 @@ export function CreatePostsDialog({
               caption: item.caption,
               ...(resolvedFirstComment
                 ? { firstComment: resolvedFirstComment }
+                : {}),
+              ...(aiGenerated
+                ? { platformOptions: { isAiGenerated: true } }
                 : {}),
               mediaItemIds: item.mediaItemIds,
               // Staged media (device uploads from the composer):
@@ -968,7 +1011,7 @@ export function CreatePostsDialog({
       setQueueProgress(null);
       setAbortRequested(false);
     }
-  }, [blocks, readyBlocks, statusGate, subdomain, page.id, queryClient, onOpenChange, router, searchParams, startTimedRequest, blockFirstComments, composerFirstComment]);
+  }, [blocks, readyBlocks, statusGate, subdomain, page.id, queryClient, onOpenChange, router, searchParams, startTimedRequest, blockFirstComments, blockAiLabels, composerFirstComment]);
 
   const monogram = (page.pageName || 'P').slice(0, 2).toUpperCase();
 
@@ -1164,6 +1207,10 @@ export function CreatePostsDialog({
                   firstComment={blockFirstComments[block.id] ?? ''}
                   onFirstCommentChange={(value) =>
                     updateBlockFirstComment(block.id, value)
+                  }
+                  aiGenerated={blockAiLabels[block.id] ?? false}
+                  onAiGeneratedChange={(value) =>
+                    updateBlockAiGenerated(block.id, value)
                   }
                 />
               );

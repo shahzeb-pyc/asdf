@@ -54,10 +54,18 @@ export class MockFacebookPublishClient implements IFacebookPublishClient {
     message: string;
   }> = [];
 
+  // Spec 293: AI content label edits recorded by the mock, so
+  // publisher tests can assert the label call (and its failure).
+  public aiLabelsSet: Array<{
+    postId: string;
+    accessToken: string;
+  }> = [];
+
   public nextPostId = 'mock_post_123';
   public nextCommentId = 'mock_comment_456';
   public errorToThrow: Error | null = null;
   public commentErrorToThrow: Error | null = null;
+  public aiLabelErrorToThrow: Error | null = null;
   public telemetryToReturn?: GraphRateLimitTelemetry | undefined;
 
   publishReel(params: {
@@ -188,6 +196,19 @@ export class MockFacebookPublishClient implements IFacebookPublishClient {
     });
   }
 
+  // Spec 293: the v27 AI-label edit. Records the call like every
+  // other publish call; a configured error rejects like the rest.
+  setAiGenerated(params: {
+    postId: string;
+    accessToken: string;
+  }): Promise<void> {
+    if (this.aiLabelErrorToThrow) {
+      return Promise.reject(this.aiLabelErrorToThrow);
+    }
+    this.aiLabelsSet.push(params);
+    return Promise.resolve();
+  }
+
   reset(): void {
     this.reelsPublished = [];
     this.photosPublished = [];
@@ -196,8 +217,10 @@ export class MockFacebookPublishClient implements IFacebookPublishClient {
     this.photoStoriesPublished = [];
     this.videoStoriesPublished = [];
     this.commentsPosted = [];
+    this.aiLabelsSet = [];
     this.errorToThrow = null;
     this.commentErrorToThrow = null;
+    this.aiLabelErrorToThrow = null;
     this.telemetryToReturn = undefined;
   }
 }

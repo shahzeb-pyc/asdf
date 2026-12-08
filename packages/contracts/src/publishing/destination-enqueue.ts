@@ -52,6 +52,13 @@ export const FacebookDestinationOptionsSchema = z
   .object({
     mediaType: z.enum(['image', 'video']).optional(),
     media_type: z.enum(['image', 'video']).optional(),
+    /**
+     * Spec 293: per-post AI content label, set in the In-App Schedule
+     * composer. Absent (or false) means no label; true means the worker
+     * applies `is_ai_generated` after publishing. Only ever true for
+     * media posts — the request schema refuses it on text posts.
+     */
+    isAiGenerated: z.boolean().optional(),
   })
   .strict();
 export type FacebookDestinationOptions = z.infer<
@@ -315,6 +322,24 @@ export const DestinationEnqueueRequestSchema = z
         code: z.ZodIssueCode.custom,
         message: 'Unsupported post format: carousel',
         path: ['kind'],
+      });
+    }
+
+    // Spec 293: the AI label is media-only — a text post has no
+    // toggle in the composer, so a flagged text post is a client
+    // that cannot be trusted, refused here rather than stored and
+    // silently ignored at publish time.
+    if (
+      val.platform === 'facebook' &&
+      (val.platformOptions as { isAiGenerated?: unknown } | undefined)
+        ?.isAiGenerated === true &&
+      val.kind !== 'image' &&
+      val.kind !== 'video'
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'The AI content label only applies to media posts',
+        path: ['platformOptions', 'isAiGenerated'],
       });
     }
 

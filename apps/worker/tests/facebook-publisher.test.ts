@@ -186,6 +186,7 @@ describe('FacebookPublisher — per-format dispatch (parity with the old dispatc
       },
       publishPhoto: async () => ({ postId: 'unused' }),
       postComment: async () => ({ commentId: 'unused' }),
+      setAiGenerated: async () => {},
       // publishVideo intentionally absent
     };
     const publisher = new FacebookPublisher(client);
@@ -327,6 +328,7 @@ describe('FacebookPublisher — first comment (old flow: 3 attempts, warning set
         if (attempts < 3) throw new Error('flaky comment');
         return { commentId: 'comment-9' };
       },
+      setAiGenerated: async () => {},
     };
     const publisher = new FacebookPublisher(client);
     const outcome = await publisher.publish(
@@ -350,6 +352,7 @@ describe('FacebookPublisher — first comment (old flow: 3 attempts, warning set
         attempts += 1;
         throw new Error('comment boom');
       },
+      setAiGenerated: async () => {},
     };
     const publisher = new FacebookPublisher(client);
     const outcome = await publisher.publish(

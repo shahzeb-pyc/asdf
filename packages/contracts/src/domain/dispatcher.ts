@@ -159,6 +159,21 @@ export interface IFacebookPublishClient {
   }): Promise<{ commentId: string; telemetry?: GraphRateLimitTelemetry | undefined }>;
 
   /**
+   * Spec 293: applies the AI-generated self-disclosure to an existing
+   * Page post — `POST /{post-id}` with `is_ai_generated: true` on
+   * Graph API v27.0 (the field exists only in v27, and only on edit:
+   * the post must already exist). Idempotent: re-applying `true` is a
+   * no-op. Implementations retry transient failures internally; a
+   * permanent failure throws and the caller decides (the Facebook
+   * publisher records it as a published-with-warning, never a post
+   * failure — the post is already live).
+   */
+  setAiGenerated(params: {
+    postId: string;
+    accessToken: string;
+  }): Promise<void>;
+
+  /**
    * Publishes a text/link post
    */
   publishTextPost?(params: {

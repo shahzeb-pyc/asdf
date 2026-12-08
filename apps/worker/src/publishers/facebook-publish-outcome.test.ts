@@ -356,3 +356,136 @@ describe('FacebookPublisher spec-155 outcome fb_status marker', () => {
     expect(outcome.targetDestinationFbStatus).toBeUndefined();
   });
 });
+
+describe('FacebookPublisher AI content label (spec 293)', () => {
+  function labelClient(options: { failLabel?: boolean } = {}): {
+    client: IFacebookPublishClient;
+    calls: string[];
+    labelCalls: Array<{ postId: string; accessToken: string }>;
+  } {
+    const calls: string[] = [];
+    const labelCalls: Array<{ postId: string; accessToken: string }> = [];
+    const client = {
+      publishPhoto: async () => {
+        calls.push('publishPhoto');
+        return { postId: 'post-1' };
+      },
+      publishReel: async () => {
+        calls.push('publishReel');
+        return { postId: 'post-1' };
+      },
+      publishVideo: async () => {
+        calls.push('publishVideo');
+        return { postId: 'post-1' };
+      },
+      publishTextPost: async () => {
+        calls.push('publishTextPost');
+        return { postId: 'post-1' };
+      },
+      postComment: async () => {
+        calls.push('postComment');
+        return { commentId: 'comment-1' };
+      },
+      setAiGenerated: async (params: { postId: string; accessToken: string }) => {
+        calls.push('setAiGenerated');
+        labelCalls.push(params);
+        if (options.failLabel) {
+          throw new FacebookGraphError('Facebook Graph API error: HTTP 400 (ai-label)');
+        }
+      },
+    } as unknown as IFacebookPublishClient;
+    return { client, calls, labelCalls };
+  }
+
+  it('labels a flagged image post after publish, before the first comment', async () => {
+    const { client, calls, labelCalls } = labelClient();
+    const publisher = new FacebookPublisher(client);
+    const outcome = await publisher.publish(
+      queueItem({
+        kind: 'image',
+        platform_format: null,
+        media_url: 'https://media.test/photo.jpg',
+        first_comment: 'First!',
+        platform_options: { isAiGenerated: true },
+      }),
+      destination(),
+      { accessToken: 'user-token', destinationToken: 'page-token' }
+    );
+
+    expect(outcome.status).toBe('published');
+    expect(outcome.externalPostId).toBe('post-1');
+    expect(labelCalls).toEqual([{ postId: 'post-1', accessToken: 'page-token' }]);
+    expect(calls).toEqual(['publishPhoto', 'setAiGenerated', 'postComment']);
+    expect(outcome.commentWarning).toBeUndefined();
+    expect(outcome.detail).toBeUndefined();
+  });
+
+  it('labels a flagged reel post', async () => {
+    const { client, labelCalls } = labelClient();
+    const publisher = new FacebookPublisher(client);
+    const outcome = await publisher.publish(
+      queueItem({ platform_options: { isAiGenerated: true } }),
+      destination(),
+      { accessToken: 'user-token', destinationToken: 'page-token' }
+    );
+    expect(outcome.status).toBe('published');
+    expect(labelCalls).toHaveLength(1);
+  });
+
+  it('does not label an unflagged post', async () => {
+    const { client, labelCalls } = labelClient();
+    const publisher = new FacebookPublisher(client);
+    const outcome = await publisher.publish(
+      queueItem({ kind: 'image', platform_format: null }),
+      destination(),
+      { accessToken: 'user-token', destinationToken: 'page-token' }
+    );
+    expect(outcome.status).toBe('published');
+    expect(labelCalls).toHaveLength(0);
+  });
+
+  it('never labels a text post, even if the flag is somehow set', async () => {
+    const { client, labelCalls } = labelClient();
+    const publisher = new FacebookPublisher(client);
+    const outcome = await publisher.publish(
+      queueItem({
+        kind: 'text',
+        platform_format: null,
+        media_url: null,
+        platform_options: { isAiGenerated: true },
+      }),
+      destination(),
+      { accessToken: 'user-token', destinationToken: 'page-token' }
+    );
+    expect(outcome.status).toBe('published');
+    expect(labelCalls).toHaveLength(0);
+  });
+
+  it('a label failure stays published, with a warning and detail — never a throw or status flip', async () => {
+    const { client, labelCalls } = labelClient({ failLabel: true });
+    const publisher = new FacebookPublisher(client);
+    const outcome = await publisher.publish(
+      queueItem({
+        kind: 'image',
+        platform_format: null,
+        media_url: 'https://media.test/photo.jpg',
+        platform_options: { isAiGenerated: true },
+      }),
+      destination(),
+      { accessToken: 'user-token', destinationToken: 'page-token' }
+    );
+    expect(outcome.status).toBe('published');
+    expect(outcome.externalPostId).toBe('post-1');
+    expect(labelCalls).toHaveLength(1);
+    expect(outcome.commentWarning).toContain('AI content label could not be applied');
+    expect(outcome.detail).toEqual({
+      aiLabel: {
+        attempted: true,
+        applied: false,
+        error: 'Facebook Graph API error: HTTP 400 (ai-label)',
+      },
+    });
+    expect(outcome.targetDestinationStatus).toBeUndefined();
+    expect(outcome.targetAccountStatus).toBeUndefined();
+  });
+});

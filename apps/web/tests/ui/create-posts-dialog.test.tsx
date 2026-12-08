@@ -58,6 +58,43 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => ({ get: () => null, toString: () => '' }),
 }));
 
+// Spec 293: the media picker is stubbed to a single button that
+// attaches a fake image to the block that opened it. The real
+// picker is covered by its own suite; here only the dialogue's
+// reaction to an attached image matters (toggle appears, flag
+// travels to the enqueue body, media removal clears it).
+vi.mock('@/components/pages/dedicated/create-posts/media-library-picker', () => ({
+  MediaLibraryPicker: ({
+    open,
+    onSingleAttach,
+  }: {
+    open: boolean;
+    onSingleAttach: (media: Record<string, unknown>) => void;
+  }) =>
+    open ? (
+      <button
+        type="button"
+        data-testid="mock-picker-attach-image"
+        onClick={() =>
+          onSingleAttach({
+            id: '11111111-1111-4111-a111-111111111111',
+            name: 'photo.jpg',
+            mediaType: 'image',
+            aspectRatio: 'unknown',
+            thumbnailUrl: null,
+            url: 'https://media.test/photo.jpg',
+            width: null,
+            height: null,
+            captionText: null,
+            durationSeconds: null,
+          })
+        }
+      >
+        Attach image
+      </button>
+    ) : null,
+}));
+
 const PAGE_ID = '66666666-6666-4666-a666-666666666666';
 
 function makePage(overrides: Partial<FacebookPageItem> = {}): FacebookPageItem {
@@ -562,5 +599,105 @@ describe('CreatePostsDialog first comments', () => {
     expect(apiPost).not.toHaveBeenCalled();
     expect(toastError.mock.calls[0][0]).toContain('Post 1');
     expect(toastError.mock.calls[0][0]).toContain('first comment');
+  });
+});
+
+describe('CreatePostsDialog AI content label (spec 293)', () => {
+  // The slots pre-check is format-aware: an image post only queues
+  // when an active slot covers the image format. The file-wide slot
+  // mock has no allowedFormats, so these tests use slots that cover
+  // every format instead.
+  beforeEach(() => {
+    apiGet.mockResolvedValue({
+      slots: [
+        {
+          id: 'slot-1',
+          isActive: true,
+          allowedFormats: ['text', 'image', 'video', 'reel'],
+        },
+      ],
+    });
+  });
+
+  function attachImage() {
+    // Two Attach buttons exist (the post block and the trailing
+    // empty "New post" block) — the first is the typed post's.
+    fireEvent.click(
+      screen.getAllByTestId('create-posts-block-attach-btn')[0]
+    );
+    fireEvent.click(screen.getByTestId('mock-picker-attach-image'));
+  }
+
+  function aiLabelSwitch() {
+    return screen.getByTestId(
+      'create-posts-block-ai-label-switch'
+    ) as HTMLButtonElement;
+  }
+
+  function enqueueBodies() {
+    return apiPost.mock.calls.map(
+      (call) => call[1] as Record<string, unknown>
+    );
+  }
+
+  async function queueOnce() {
+    fireEvent.click(queueButton());
+    await waitFor(() => {
+      expect(apiPost).toHaveBeenCalled();
+    });
+  }
+
+  it('shows no toggle on a text-only block', () => {
+    renderDialog();
+    typePost('hello');
+    expect(
+      screen.queryByTestId('create-posts-block-ai-label-switch')
+    ).toBeNull();
+  });
+
+  it('shows the toggle, off, once an image is attached', () => {
+    renderDialog();
+    typePost('hello');
+    attachImage();
+    expect(aiLabelSwitch().getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('sends platformOptions.isAiGenerated when the toggle is on', async () => {
+    renderDialog();
+    typePost('hello');
+    attachImage();
+    fireEvent.click(aiLabelSwitch());
+    await queueOnce();
+    expect(apiPost).toHaveBeenCalledTimes(1);
+    expect(enqueueBodies()[0]).toMatchObject({
+      kind: 'image',
+      platformOptions: { isAiGenerated: true },
+    });
+  });
+
+  it('sends no platformOptions key when the toggle is left off', async () => {
+    renderDialog();
+    typePost('hello');
+    attachImage();
+    await queueOnce();
+    expect(apiPost).toHaveBeenCalledTimes(1);
+    expect('platformOptions' in enqueueBodies()[0]).toBe(false);
+  });
+
+  it('clears the flag when the media is removed, so the post queues unlabeled', async () => {
+    renderDialog();
+    typePost('hello');
+    attachImage();
+    fireEvent.click(aiLabelSwitch());
+    fireEvent.click(
+      screen.getByTestId('create-posts-block-remove-media-btn')
+    );
+    expect(
+      screen.queryByTestId('create-posts-block-ai-label-switch')
+    ).toBeNull();
+    await queueOnce();
+    expect(apiPost).toHaveBeenCalledTimes(1);
+    expect(enqueueBodies()[0].kind).toBe('text');
+    expect('platformOptions' in enqueueBodies()[0]).toBe(false);
   });
 });
