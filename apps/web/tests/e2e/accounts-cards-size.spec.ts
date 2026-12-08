@@ -6,12 +6,10 @@
  * no minimum height, no pinned footer, no empty middle.
  *
  * Hermetic, per the spec 137-A3 pattern: the shared fixture boundary
- * serves the layout, and the accounts list route registered below —
- * after the shared fixtures, so it takes precedence — serves three
- * identical-structure connected accounts plus one expired account.
- * No live network, no real backend. The production build itself
- * (routing, middleware session verification, tenant layout,
- * components) runs for real.
+ * serves the layout, and the accounts list route serves the fixture
+ * accounts each test installs. No live network, no real backend. The
+ * production build itself (routing, middleware session verification,
+ * tenant layout, components) runs for real.
  *
  * The claims are measured, not asserted from markup: every connected
  * card's document-relative bounding box and the grid's computed
@@ -20,6 +18,11 @@
  * cards must share one box height; the avatar must measure 56px;
  * the name must render at the text-lg size; and no "pages linked"
  * text or affordance may appear anywhere on the page.
+ *
+ * The expired card is checked in its own test with only that account
+ * loaded: it is taller by design (alert strip + two footer buttons),
+ * and the grid stretches its row-mates to its height, so mixing it
+ * into the equal-height comparison measures the grid, not the card.
  */
 import { test, expect, type Page } from '@playwright/test';
 
@@ -60,9 +63,7 @@ const THREE_CONNECTED = [
   fixtureAccount({ id: 'a3333333-3333-4333-8333-333333333333', displayName: 'Gamma Account' }),
 ];
 
-// One expired account, for the alert strip + Reconnect state. It is
-// NOT part of the equal-height comparison: its alert strip makes it
-// taller by design, and the shell sorts expired-first.
+// One expired account, for the alert strip + Reconnect state.
 const EXPIRED_ACCOUNT = fixtureAccount({
   id: 'a4444444-4444-4444-8444-444444444444',
   displayName: 'Expired Account',
@@ -73,10 +74,15 @@ const EXPIRED_ACCOUNT = fixtureAccount({
   createdAt: '2026-09-15T00:00:00.000Z',
 });
 
-async function installAccountsSizeFixtures(page: Page) {
-  const state = createFixtureState({
-    accounts: [...THREE_CONNECTED, EXPIRED_ACCOUNT],
-  });
+const CONNECTED_IDS = [
+  'a1111111-1111-4111-8111-111111111111',
+  'a2222222-2222-4222-8222-222222222222',
+  'a3333333-3333-4333-8333-333333333333',
+];
+const EXPIRED_ID = 'a4444444-4444-4444-8444-444444444444';
+
+async function installAccountsFixtures(page: Page, accounts: Array<Record<string, unknown>>) {
+  const state = createFixtureState({ accounts });
   await installApiFixtures(page, state);
 }
 
@@ -88,19 +94,14 @@ for (const viewport of [
     test.beforeEach(async ({ page, context }) => {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
       await context.addCookies([SESSION_COOKIE]);
-      await installAccountsSizeFixtures(page);
     });
 
-    test('cards keep the grid, share one box size, and carry no pages-linked line', async ({
+    test('connected cards keep the grid, share one box size, and carry no pages-linked line', async ({
       page,
     }) => {
+      await installAccountsFixtures(page, THREE_CONNECTED);
       await page.goto(`/tenant/${SUB}/accounts`);
-      for (const id of [
-        'a1111111-1111-4111-8111-111111111111',
-        'a2222222-2222-4222-8222-222222222222',
-        'a3333333-3333-4333-8333-333333333333',
-        'a4444444-4444-4444-8444-444444444444',
-      ]) {
+      for (const id of CONNECTED_IDS) {
         await expect(page.getByTestId(`account-card-${id}`)).toBeVisible();
       }
       // Settle webfonts before measuring — a font swap mid-test
@@ -108,7 +109,7 @@ for (const viewport of [
       await page.evaluate(() => document.fonts.ready);
 
       const gridColumns = await page
-        .getByTestId('account-card-a1111111-1111-4111-8111-111111111111')
+        .getByTestId(`account-card-${CONNECTED_IDS[0]}`)
         .evaluate((el) =>
           getComputedStyle(el.parentElement!).gridTemplateColumns.split(' ').length
         );
@@ -122,9 +123,9 @@ for (const viewport of [
           return { x: rect.x, y: rect.y + window.scrollY, width: rect.width, height: rect.height };
         });
       const boxes = {
-        'a1111111-1111-4111-8111-111111111111': await box('a1111111-1111-4111-8111-111111111111'),
-        'a2222222-2222-4222-8222-222222222222': await box('a2222222-2222-4222-8222-222222222222'),
-        'a3333333-3333-4333-8333-333333333333': await box('a3333333-3333-4333-8333-333333333333'),
+        [CONNECTED_IDS[0]!]: await box(CONNECTED_IDS[0]!),
+        [CONNECTED_IDS[1]!]: await box(CONNECTED_IDS[1]!),
+        [CONNECTED_IDS[2]!]: await box(CONNECTED_IDS[2]!),
       };
       // Recorded for the before/after comparison against main.
       console.log(`accounts-cards ${viewport.name}: ${JSON.stringify(boxes)}`);
@@ -135,35 +136,13 @@ for (const viewport of [
       // can differ by ~0.02px — exact float equality is noise,
       // not a size difference. A real size change moves by a pixel
       // or more, which this still catches.
-      expect(
-        Math.abs(
-          boxes['a2222222-2222-4222-8222-222222222222'].width -
-            boxes['a1111111-1111-4111-8111-111111111111'].width
-        )
-      ).toBeLessThan(1);
-      expect(
-        Math.abs(
-          boxes['a3333333-3333-4333-8333-333333333333'].width -
-            boxes['a1111111-1111-4111-8111-111111111111'].width
-        )
-      ).toBeLessThan(1);
-      expect(
-        Math.abs(
-          boxes['a2222222-2222-4222-8222-222222222222'].height -
-            boxes['a1111111-1111-4111-8111-111111111111'].height
-        )
-      ).toBeLessThan(1);
-      expect(
-        Math.abs(
-          boxes['a3333333-3333-4333-8333-333333333333'].height -
-            boxes['a1111111-1111-4111-8111-111111111111'].height
-        )
-      ).toBeLessThan(1);
+      for (const id of [CONNECTED_IDS[1]!, CONNECTED_IDS[2]!]) {
+        expect(Math.abs(boxes[id]!.width - boxes[CONNECTED_IDS[0]!]!.width)).toBeLessThan(1);
+        expect(Math.abs(boxes[id]!.height - boxes[CONNECTED_IDS[0]!]!.height)).toBeLessThan(1);
+      }
 
       // The avatar is the 56px one with the title-scale name.
-      const card1 = page.getByTestId(
-        'account-card-a1111111-1111-4111-8111-111111111111'
-      );
+      const card1 = page.getByTestId(`account-card-${CONNECTED_IDS[0]}`);
       const avatar = card1.getByTestId('account-avatar-initials');
       const avatarBox = await avatar.evaluate((el) => {
         const rect = el.getBoundingClientRect();
@@ -193,17 +172,41 @@ for (const viewport of [
       await expect(page.getByTestId('account-linked-pages-list')).toHaveCount(0);
 
       // The footer carries the health mark and Disconnect on every
-      // card; the expired card additionally shows the alert strip
-      // and the Reconnect button.
+      // card, and no Reconnect button on a connected card.
       await expect(card1.getByTestId('account-health-label')).toHaveText(/Connected/);
       await expect(card1.getByTestId('account-disconnect-button')).toBeVisible();
       await expect(card1.getByTestId('account-reconnect-button')).toHaveCount(0);
-      const expiredCard = page.getByTestId(
-        'account-card-a4444444-4444-4444-8444-444444444444'
-      );
+
+      if (viewport.name === 'phone') {
+        const overflow = await page.evaluate(
+          () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+        );
+        expect(overflow).toBe(0);
+      }
+    });
+
+    test('expired card keeps the alert strip and Reconnect, with no pages-linked line', async ({
+      page,
+    }) => {
+      await installAccountsFixtures(page, [EXPIRED_ACCOUNT]);
+      await page.goto(`/tenant/${SUB}/accounts`);
+      const expiredCard = page.getByTestId(`account-card-${EXPIRED_ID}`);
+      await expect(expiredCard).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+
       await expect(expiredCard.getByTestId('account-expired-alert')).toBeVisible();
+      await expect(expiredCard.getByTestId('account-health-label')).toHaveText(
+        /Session expired/
+      );
       await expect(expiredCard.getByTestId('account-reconnect-button')).toBeVisible();
       await expect(expiredCard.getByTestId('account-disconnect-button')).toBeVisible();
+
+      const bodyText = await page.evaluate(() => document.body.innerText);
+      expect(bodyText).not.toMatch(/pages? linked/i);
+      expect(bodyText).not.toContain('Old Page');
+      await expect(page.getByTestId('account-pages-toggle')).toHaveCount(0);
+      await expect(page.getByTestId('account-pages-count')).toHaveCount(0);
+      await expect(page.getByTestId('account-linked-pages-list')).toHaveCount(0);
 
       if (viewport.name === 'phone') {
         const overflow = await page.evaluate(
