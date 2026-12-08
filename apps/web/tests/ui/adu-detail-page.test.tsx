@@ -10,12 +10,13 @@
  */
 import React from 'react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 const pushMock = vi.fn();
 const replaceMock = vi.fn();
 let mockTab: string | null = null;
+let mockHubParams: Record<string, string> = {};
 
 vi.mock('next/link', () => ({
   default: ({ href, children }: { href: string; children: React.ReactNode }) => (
@@ -31,7 +32,7 @@ vi.mock('next/image', () => ({
 
 vi.mock('next/navigation', () => ({
   useSearchParams: () => ({
-    get: (key: string) => (key === 'tab' ? mockTab : null),
+    get: (key: string) => (key === 'tab' ? mockTab : (mockHubParams[key] ?? null)),
     toString: () => (mockTab ? `tab=${mockTab}` : ''),
   }),
   useRouter: () => ({ push: pushMock, replace: replaceMock }),
@@ -96,6 +97,7 @@ function renderDetail() {
 beforeEach(() => {
   vi.clearAllMocks();
   mockTab = null;
+  mockHubParams = {};
   global.fetch = fetchMock as unknown as typeof fetch;
 });
 
@@ -132,7 +134,12 @@ describe('header', () => {
     renderDetail();
     const img = await screen.findByTestId('adu-detail-account-avatar-img');
     expect(img).toHaveAttribute('src', 'https://example.com/account.jpg');
-    expect(screen.getByText('Connected via Shahzeb Malik')).toBeInTheDocument();
+    // Spec 295: the "Connected via" row splits label and name across
+    // elements — "Connected via" is its own label line, the account
+    // name is a separate element below it.
+    const row = screen.getByTestId('adu-detail-account-row');
+    expect(within(row).getByText('Connected via')).toBeInTheDocument();
+    expect(within(row).getByText('Shahzeb Malik')).toBeInTheDocument();
   });
 
   it('shows account initials beside Connected via when there is no account avatar photo', async () => {
@@ -153,7 +160,10 @@ describe('header', () => {
     installFetch();
     renderDetail();
     expect(await screen.findByText('23,108')).toBeInTheDocument();
-    expect(screen.getByText('+108 gained')).toBeInTheDocument();
+    // Spec 295: gained renders tucked beside the count as
+    // "(↑ +108 gained)" — the up-arrow icon breaks the text across
+    // elements, so assert on the followers line's full text.
+    expect(screen.getByTestId('adu-detail-followers')).toHaveTextContent(/\(\s*\+108 gained\)/);
   });
 
   it('hides the gained line when net gained is zero', async () => {
@@ -171,11 +181,25 @@ describe('header', () => {
     expect(screen.queryByText('432724216597352')).toBeNull();
   });
 
-  it('links the breadcrumb to the hub', async () => {
+  it('links Back to the hub', async () => {
     installFetch();
     renderDetail();
-    const link = await screen.findByRole('link', { name: 'Auto Download/Upload' });
-    expect(link).toHaveAttribute('href', '/tenant/acme/auto-download-upload');
+    const back = await screen.findByRole('link', { name: 'Back' });
+    expect(back).toHaveAttribute('href', '/tenant/acme/auto-download-upload');
+    expect(screen.queryByRole('link', { name: 'Auto Download/Upload' })).toBeNull();
+  });
+
+  it('preserves the hub query on the Back link', async () => {
+    mockHubParams = { q: 'flux', status: 'Error', sort: 'Most Followers', page: '2' };
+    installFetch();
+    renderDetail();
+    // The next/link mock drops data-testid, so find the Back control by
+    // its accessible name, as in the test above.
+    const back = await screen.findByRole('link', { name: 'Back' });
+    expect(back).toHaveAttribute(
+      'href',
+      '/tenant/acme/auto-download-upload?q=flux&status=Error&sort=Most+Followers&page=2'
+    );
   });
 });
 

@@ -13,7 +13,7 @@
  */
 import * as React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AduDetailPage } from './adu-detail-page';
 
@@ -262,10 +262,9 @@ describe('AduDetailPage (adu-opt-c)', { timeout: 20000 }, () => {
     await screen.findByText('Ellie Blossom');
     await openReelsTab();
     expandCard('First caption');
-    // Two "Delete" buttons exist (page header first, expanded card
-    // second); the card one removes the expanded reel.
-    const deletes = screen.getAllByRole('button', { name: 'Delete' });
-    fireEvent.click(deletes[1]);
+    // Spec 295: the page header button is "Remove page" now, so the
+    // reel card's "Delete" is the only one; it removes the reel.
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     fireEvent.click(screen.getByRole('button', { name: 'Remove reel' }));
     await screen.findByText('Reel removed.');
     expect(screen.queryByText('First caption')).not.toBeInTheDocument();
@@ -353,15 +352,16 @@ describe('AduDetailPage (adu-opt-c)', { timeout: 20000 }, () => {
     expect(await screen.findByTestId('page-tab-insights')).toHaveTextContent('tz:Asia/Karachi');
   });
 
-  it('return links: hub page 2 + filters are carried back — breadcrumb and Back to Hub keep page, search, sort and status, and drop tab', async () => {
+  it('return links: hub page 2 + filters are carried back — the Back link keeps page, search, sort and status, and drops tab', async () => {
     navMocks.searchParams = new URLSearchParams('page=2&q=ellie&status=Active&sort=Most+Followers&tab=reels');
     setupFetch();
     renderPage();
     await screen.findByText('Ellie Blossom');
     const expected = '/tenant/testws/auto-download-upload?q=ellie&status=Active&sort=Most+Followers&page=2';
-    expect(screen.getByRole('link', { name: 'Auto Download/Upload' }).getAttribute('href')).toBe(expected);
-    const backButton = screen.getByRole('button', { name: 'Back to Hub' });
-    expect(backButton.closest('a')?.getAttribute('href')).toBe(expected);
+    expect(screen.getByRole('link', { name: 'Back' }).getAttribute('href')).toBe(expected);
+    // Spec 295: no breadcrumb line and no "Back to Hub" button any more.
+    expect(screen.queryByRole('link', { name: 'Auto Download/Upload' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Back to Hub' })).not.toBeInTheDocument();
   });
 
   it('return links: a filtered page-1 hub keeps the filter and adds no page param', async () => {
@@ -370,8 +370,7 @@ describe('AduDetailPage (adu-opt-c)', { timeout: 20000 }, () => {
     renderPage();
     await screen.findByText('Ellie Blossom');
     const expected = '/tenant/testws/auto-download-upload?status=Active';
-    expect(screen.getByRole('link', { name: 'Auto Download/Upload' }).getAttribute('href')).toBe(expected);
-    expect(screen.getByRole('button', { name: 'Back to Hub' }).closest('a')?.getAttribute('href')).toBe(expected);
+    expect(screen.getByRole('link', { name: 'Back' }).getAttribute('href')).toBe(expected);
   });
 
   it('return links: no hub query on the detail URL keeps the bare hub path', async () => {
@@ -379,8 +378,69 @@ describe('AduDetailPage (adu-opt-c)', { timeout: 20000 }, () => {
     renderPage();
     await screen.findByText('Ellie Blossom');
     const expected = '/tenant/testws/auto-download-upload';
-    expect(screen.getByRole('link', { name: 'Auto Download/Upload' }).getAttribute('href')).toBe(expected);
-    expect(screen.getByRole('button', { name: 'Back to Hub' }).closest('a')?.getAttribute('href')).toBe(expected);
+    expect(screen.getByRole('link', { name: 'Back' }).getAttribute('href')).toBe(expected);
+  });
+
+  it('Spec 295: status is a pill next to the title; the account is shown exactly once as its own Connected via row', async () => {
+    setupFetch();
+    renderPage();
+    await screen.findByText('Ellie Blossom');
+    const mark = screen.getByTestId('adu-detail-status-mark');
+    expect(mark).toHaveTextContent('Active posting');
+    expect(mark).toHaveAttribute('data-status', 'operational');
+    // The pill sits in the title row, next to the heading.
+    expect(screen.getByTestId('adu-detail-title-row')).toContainElement(mark);
+    expect(mark.className).toContain('rounded-full');
+    // The account name appears once, in its own row — no "Connected
+    // via" in the meta line and no "Owner:" anywhere.
+    expect(screen.getAllByText('Connected via')).toHaveLength(1);
+    expect(screen.getByTestId('adu-detail-account-row')).toHaveTextContent('Shahzeb Malik');
+    expect(screen.queryByText(/Owner:/)).not.toBeInTheDocument();
+    // The source links are chips.
+    for (const name of ['Facebook Page', 'Source: @someone']) {
+      expect(screen.getByRole('link', { name }).className).toContain('rounded-full');
+    }
+  });
+
+  it('Spec 295: followers carry the people icon and the gain tucks beside the count; no gain item when zero', async () => {
+    setupFetch();
+    renderPage();
+    await screen.findByText('Ellie Blossom');
+    // Fixture: followersCount 1000, followersGained 5000 — current
+    // 5,000, net gain +4,000.
+    const followers = screen.getByTestId('adu-detail-followers');
+    expect(followers).toHaveTextContent('5,000 followers');
+    expect(followers).toHaveTextContent('+4,000 gained');
+    // People icon + up arrow.
+    expect(followers.querySelectorAll('svg')).toHaveLength(2);
+  });
+
+  it('Spec 295: no gained item when the page has not grown', async () => {
+    setupFetch({ config: { followersCount: 1000, followersGained: 1000 } });
+    renderPage();
+    await screen.findByText('Ellie Blossom');
+    const followers = screen.getByTestId('adu-detail-followers');
+    expect(followers).toHaveTextContent('1,000 followers');
+    expect(followers).not.toHaveTextContent('gained');
+    expect(followers.querySelectorAll('svg')).toHaveLength(1);
+  });
+
+  it('Spec 295: Remove page opens the corrected dialog; Cancel closes it', async () => {
+    setupFetch();
+    renderPage();
+    await screen.findByText('Ellie Blossom');
+    expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove page' }));
+    expect(await screen.findByRole('heading', { name: 'Remove page' })).toBeInTheDocument();
+    expect(
+      screen.getByText('This page and its reels will be removed from FBUploadPro. This cannot be undone.')
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() =>
+      expect(
+        screen.queryByText('This page and its reels will be removed from FBUploadPro. This cannot be undone.')
+      ).not.toBeInTheDocument()
+    );
   });
 
   it('Spec 204: an error destination with a checkpoint marker shows the verification alert even when the config is active', async () => {
