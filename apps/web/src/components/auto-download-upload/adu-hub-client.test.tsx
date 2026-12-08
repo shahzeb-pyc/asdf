@@ -495,7 +495,9 @@ describe('spec 283: Analytics top section', () => {
     renderHub();
     await screen.findByTestId('adu-page-card-cfg-a');
     const overview = screen.getByTestId('adu-hub-overview');
-    expect(overview.textContent).toContain('Overview');
+    // Spec 297: the OVERVIEW label is gone — the stats follow the
+    // title directly, with no label text anywhere in the hero.
+    expect(overview.textContent).not.toContain('Overview');
     const text = overview.textContent!;
     expect(text.indexOf('Total Pages')).toBeLessThan(text.indexOf('Active Pages'));
     expect(text.indexOf('Active Pages')).toBeLessThan(text.indexOf('Followers Gained'));

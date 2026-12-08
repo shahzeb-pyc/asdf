@@ -331,6 +331,26 @@ for (const viewport of [
       expect(pillCenterY).toBeGreaterThanOrEqual(addPageBox.top);
       expect(pillCenterY).toBeLessThanOrEqual(addPageBox.bottom);
 
+      // Spec 297: the OVERVIEW label is gone — no "Overview" text
+      // anywhere on the hub page, while the title and the four stats
+      // are still there. This count is the negative control: restoring
+      // the h2 fails it.
+      await expect(page.getByText('Overview', { exact: true })).toHaveCount(0);
+      // The stats follow the title directly with a deliberate gap —
+      // no collapsed seam and no leftover hole where the label was.
+      // Desktop: header pb-8 + container gap-6 ≈ 56px. Phone: the
+      // header stacks (actions row below the title), so the gap is
+      // larger but still bounded.
+      const titleToStatsGap = await page.evaluate(() => {
+        const title = document.querySelector('h1')!.getBoundingClientRect();
+        const grid = document
+          .querySelector('[data-testid="adu-hub-overview"] div.grid')!
+          .getBoundingClientRect();
+        return grid.top - title.bottom;
+      });
+      expect(titleToStatsGap).toBeGreaterThan(24);
+      expect(titleToStatsGap).toBeLessThan(160);
+
       // Overview hero: four stats in order, one row at every width,
       // open border-divided row (no Card box), gained in emerald
       // with a leading +.

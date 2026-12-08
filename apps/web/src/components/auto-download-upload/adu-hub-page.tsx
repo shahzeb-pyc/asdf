@@ -892,7 +892,6 @@ function AduHubPageInner({ subdomain }: { subdomain: string }) {
       {error ? <Banner variant="critical" title="Could not load pages" description={error} /> : null}
 
       <div data-testid="adu-hub-overview">
-        <h2 className="mb-4 text-xs font-bold uppercase tracking-caption text-ink-dim">Overview</h2>
         <div className="grid grid-cols-4 divide-x divide-line border-y border-line">
           {[
             { label: 'Total Pages', value: stats.totalPages, dotClass: 'bg-ink-dim', valueClass: 'text-ink', testId: 'adu-overview-stat-total-pages' },
