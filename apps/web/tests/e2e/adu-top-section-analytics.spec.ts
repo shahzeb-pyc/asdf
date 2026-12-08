@@ -322,7 +322,7 @@ for (const viewport of [
         .getByRole('button', { name: 'Add Page' })
         .evaluate((el) => {
           const rect = el.getBoundingClientRect();
-          return { top: rect.top, bottom: rect.bottom };
+          return { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right };
         });
       const pillCenterY = await pill.evaluate((el) => {
         const rect = el.getBoundingClientRect();
@@ -330,6 +330,37 @@ for (const viewport of [
       });
       expect(pillCenterY).toBeGreaterThanOrEqual(addPageBox.top);
       expect(pillCenterY).toBeLessThanOrEqual(addPageBox.bottom);
+
+      // Spec 298: the header row spans the full content-area width —
+      // the title in the far-left corner, the plan pill + Add Page in
+      // the far-right corner — while everything below stays in the
+      // centered max-w-300 column. The header wrap is a direct child
+      // of the sidebar inset (the shell adds no wrapper or padding),
+      // so its box equals the inset's box. The title sits at the
+      // wrap's left padding and, at desktop widths, Add Page ends at
+      // its right padding (16px phone, 24px desktop). On phones the
+      // header stacks, so only the title's left edge is asserted
+      // there — the button follows the pill in the stacked actions
+      // row. The wide-viewport test below proves the wrap escapes
+      // the centered column; the negative control is the wrap
+      // sitting inside the container (widths equal, not wider).
+      const wrapBox = await box(page, 'adu-hub-header-wrap');
+      const insetBox = await page.evaluate(() => {
+        const el = document.querySelector('[data-slot="sidebar-inset"]')!;
+        const rect = el.getBoundingClientRect();
+        return { left: rect.left, right: rect.right, width: rect.width };
+      });
+      expect(within1px(wrapBox.x, insetBox.left)).toBe(true);
+      expect(within1px(wrapBox.x + wrapBox.width, insetBox.right)).toBe(true);
+      const sidePadding = viewport.name === 'phone' ? 16 : 24;
+      const titleBox = await heading.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        return { left: rect.left, right: rect.right };
+      });
+      expect(within1px(titleBox.left, wrapBox.x + sidePadding)).toBe(true);
+      if (viewport.name !== 'phone') {
+        expect(within1px(addPageBox.right, wrapBox.x + wrapBox.width - sidePadding)).toBe(true);
+      }
 
       // Spec 297: the OVERVIEW label is gone — no "Overview" text
       // anywhere on the hub page, while the title and the four stats
@@ -591,3 +622,102 @@ for (const viewport of [
     });
   });
 }
+
+/**
+ * Spec 298 — header corners at a wide viewport (1920px).
+ *
+ * At 1280px with the sidebar expanded the content area (~1024px) is
+ * narrower than the max-w-300 column (1200px), so the centered body
+ * and a full-width header measure the same — the loop test above can
+ * only check the corner alignment there. At 1920px the content area
+ * (~1664px) is wider than the column, so this test proves the header
+ * wrap escapes the centered column (wider than the body container)
+ * while the body itself stays capped at max-w-300 and centred in the
+ * inset. Negative control: with the header restored inside the
+ * centered container the wrap is exactly as wide as the body, so the
+ * wider-than-body assertion fails.
+ */
+test.describe('ADU hub header corners — wide (1920px)', () => {
+  test.beforeEach(async ({ page, context }) => {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await context.addCookies([SESSION_COOKIE]);
+    const state = createFixtureState();
+    await installApiFixtures(page, state);
+    await installAduHubFixtures(page);
+  });
+
+  test('header spans the full content area while the body stays in the centered column', async ({
+    page,
+  }) => {
+    await page.goto(`/tenant/${TENANT.subdomain}/auto-download-upload`);
+    await expect(page.getByTestId('adu-page-card-cfg-1')).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+
+    const wrapBox = await box(page, 'adu-hub-header-wrap');
+    const insetBox = await page.evaluate(() => {
+      const el = document.querySelector('[data-slot="sidebar-inset"]')!;
+      const rect = el.getBoundingClientRect();
+      return { left: rect.left, right: rect.right, width: rect.width };
+    });
+    expect(within1px(wrapBox.x, insetBox.left)).toBe(true);
+    expect(within1px(wrapBox.x + wrapBox.width, insetBox.right)).toBe(true);
+
+    // The centered body container (found the same way the loop test
+    // finds it: walk up from the overview to the max-w-300 parent).
+    // Its width is the border box, so the overview (a flex child)
+    // is compared against the content box: border box minus padding.
+    const containerBox = await page
+      .getByTestId('adu-hub-overview')
+      .evaluate((el) => {
+        let parent: HTMLElement | null = el.parentElement;
+        while (parent && !parent.className.includes('max-w-300')) parent = parent.parentElement;
+        const rect = parent!.getBoundingClientRect();
+        const style = getComputedStyle(parent!);
+        return {
+          left: rect.left,
+          right: rect.right,
+          width: rect.width,
+          maxWidth: parseFloat(style.maxWidth),
+          paddingLeft: parseFloat(style.paddingLeft),
+          paddingRight: parseFloat(style.paddingRight),
+        };
+      });
+    // The header escapes the centered column: strictly wider than
+    // the body container, which is capped at its max-width token.
+    expect(within1px(containerBox.width, containerBox.maxWidth)).toBe(true);
+    expect(wrapBox.width).toBeGreaterThan(containerBox.width + 1);
+    // And the body is centred in the inset, not stretched with it.
+    expect(within1px(containerBox.left, insetBox.left + (insetBox.width - containerBox.width) / 2)).toBe(
+      true,
+    );
+
+    // Corners: title at the left padding, Add Page at the right
+    // padding (24px, sm:px-6).
+    const titleBox = await page
+      .getByRole('heading', { name: 'Auto Download/Upload' })
+      .evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        return { left: rect.left };
+      });
+    expect(within1px(titleBox.left, wrapBox.x + 24)).toBe(true);
+    const addPageBox = await page
+      .getByRole('button', { name: 'Add Page' })
+      .evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        return { right: rect.right };
+      });
+    expect(within1px(addPageBox.right, wrapBox.x + wrapBox.width - 24)).toBe(true);
+
+    // The stats row below is unchanged by the header move: same four
+    // cells, one row, filling the body's content box (border box
+    // minus its side padding).
+    const overviewBox = await page.getByTestId('adu-hub-overview').evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      return { left: rect.left, width: rect.width };
+    });
+    expect(
+      within1px(overviewBox.width, containerBox.width - containerBox.paddingLeft - containerBox.paddingRight),
+    ).toBe(true);
+    expect(within1px(overviewBox.left, containerBox.left + containerBox.paddingLeft)).toBe(true);
+  });
+});

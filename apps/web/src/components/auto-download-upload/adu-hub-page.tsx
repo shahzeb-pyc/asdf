@@ -871,20 +871,32 @@ function AduHubPageInner({ subdomain }: { subdomain: string }) {
   const hasActiveFilter = debouncedQuery !== '' || statusFilter !== ADU_HUB_DEFAULT_STATUS;
 
   return (
-    <div className="mx-auto box-border flex w-full max-w-300 flex-col gap-6 px-4 py-6 sm:px-6">
-      <header className="flex flex-col gap-5 pb-8 md:flex-row md:items-end md:justify-between">
-        <div className="min-w-0">
-          <h1 className="text-xxxl font-bold tracking-h1 text-ink">Auto Download/Upload</h1>
-        </div>
-        <div className="flex flex-wrap items-center gap-3">
-          {facebookCap ? (
-            <FeatureCapPill cap={facebookCap} platform="facebook" />
-          ) : null}
-          <Button type="button" onClick={() => setDialogOpen(true)} disabled={facebookCap?.atCap ?? false}>
-            <PlusIcon aria-hidden /><span>Add Page</span>
-          </Button>
-        </div>
-      </header>
+    <>
+      {/* Spec 298: the header row spans the full content-area width —
+          title in the far-left corner, plan pill + Add Page in the
+          far-right corner — while everything below stays in the
+          centered max-w-300 column. The wrap is a direct child of the
+          sidebar inset (the shell adds no wrapper or padding), with
+          the page's normal side padding (px-4, sm:px-6) and the top
+          padding the container used to give (pt-6). The body keeps
+          pt-6 so the title-to-stats gap stays header pb-8 + 24px,
+          exactly as before. */}
+      <div data-testid="adu-hub-header-wrap" className="box-border w-full px-4 pt-6 sm:px-6">
+        <header data-testid="adu-hub-header" className="flex flex-col gap-5 pb-8 md:flex-row md:items-end md:justify-between">
+          <div className="min-w-0">
+            <h1 className="text-xxxl font-bold tracking-h1 text-ink">Auto Download/Upload</h1>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            {facebookCap ? (
+              <FeatureCapPill cap={facebookCap} platform="facebook" />
+            ) : null}
+            <Button type="button" onClick={() => setDialogOpen(true)} disabled={facebookCap?.atCap ?? false}>
+              <PlusIcon aria-hidden /><span>Add Page</span>
+            </Button>
+          </div>
+        </header>
+      </div>
+      <div className="mx-auto box-border flex w-full max-w-300 flex-col gap-6 px-4 pt-6 pb-6 sm:px-6">
 
       {migrationMissing ? (
         <Banner variant="warning" title="ADU tables are not created yet" description="Apply migration 20261030120001_adu.sql to the database, then refresh this page. Until then, no ADU pages can be added." />
@@ -1043,7 +1055,8 @@ function AduHubPageInner({ subdomain }: { subdomain: string }) {
           void queryClient.invalidateQueries({ queryKey: ['adu-hub-stats', subdomain] });
         }}
       />
-    </div>
+      </div>
+    </>
   );
 }
 
