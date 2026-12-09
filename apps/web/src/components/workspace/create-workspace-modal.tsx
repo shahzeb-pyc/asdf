@@ -28,6 +28,16 @@
  * full-page navigation. The legacy modal's own extra self-navigation
  * is not carried over — the switch flow is the single navigation,
  * ending in the new workspace's home either way.
+ *
+ * Error timing (spec 304): the name error — red border AND inline
+ * message, both driven by the field error — shows only once the user
+ * has typed in the field (`nameTyped`, latched on the first
+ * non-empty change so typing-then-clearing still shows it) or tried
+ * to submit. A blur before typing stays clean: with `onTouched` the
+ * autoFocused empty field validates on its first blur, and "touched"
+ * is not "typed". The gate is display-only via the shared
+ * `FormControl` / `FormMessage` `showError` prop; validation mode
+ * and submit behaviour are unchanged.
  */
 
 import React, { useEffect, useState } from 'react';
@@ -103,6 +113,7 @@ export function CreateWorkspaceModal({
 }: Readonly<CreateWorkspaceModalProps>) {
   const [serverError, setServerError] = useState<string | null>(null);
   const [submitAttempted, setSubmitAttempted] = useState(false);
+  const [nameTyped, setNameTyped] = useState(false);
 
   const form = useForm<CreateWorkspaceFormValues>({
     resolver: zodResolver(createWorkspaceFormSchema),
@@ -116,6 +127,7 @@ export function CreateWorkspaceModal({
       form.reset({ name: '' });
       setServerError(null);
       setSubmitAttempted(false);
+      setNameTyped(false);
     }
   }, [isOpen, form]);
 
@@ -149,6 +161,9 @@ export function CreateWorkspaceModal({
   const summaryEntries: FormErrorSummaryEntry[] = [
     ...(submitAttempted && nameError ? [{ fieldId: NAME_FIELD_ID, message: nameError }] : []),
   ];
+  // Spec 304: the inline error (border + message) shows only once the
+  // user has typed or tried to submit — never on a pre-typing blur.
+  const showNameError = submitAttempted || nameTyped;
 
   return (
     <Dialog open={isOpen} onOpenChange={handleOpenChange}>
@@ -210,7 +225,7 @@ export function CreateWorkspaceModal({
               render={({ field }) => (
                 <FormItem>
                   <FormLabel htmlFor={NAME_FIELD_ID}>Workspace Name</FormLabel>
-                  <FormControl>
+                  <FormControl showError={showNameError}>
                     <Input
                       id={NAME_FIELD_ID}
                       type="text"
@@ -218,13 +233,19 @@ export function CreateWorkspaceModal({
                       disabled={isSubmitting}
                       autoFocus
                       {...field}
+                      onChange={(event) => {
+                        // Latch the first keystroke: clearing back to
+                        // empty must not hide the error again (spec 304).
+                        if (event.target.value) setNameTyped(true);
+                        field.onChange(event);
+                      }}
                     />
                   </FormControl>
                   <p className="text-metadata text-ink-dim">
                     Give your workspace a recognizable name, such as your brand, company, or
                     client project.
                   </p>
-                  <FormMessage />
+                  <FormMessage showError={showNameError} />
                 </FormItem>
               )}
             />
