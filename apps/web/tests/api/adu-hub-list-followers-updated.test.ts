@@ -202,6 +202,92 @@ describe('Facebook ADU hub GET (followers_updated_at wiring)', () => {
   });
 });
 
+describe('Facebook ADU hub GET (page size 50, spec 302)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  async function getHubAt(url: string, rows: Row[]) {
+    const db: Record<string, Row[]> = {
+      destinations: [
+        {
+          id: '33333333-3333-4333-a333-333333333333',
+          name: 'Alpha Page',
+          external_destination_id: 'alpha-ext',
+          avatar_url: null,
+          status: 'active',
+          account_id: '22222222-2222-4222-a222-222222222222',
+          handle: null,
+          platform: 'facebook',
+          social_accounts: { display_name: 'Rig Account', avatar_url: null },
+        },
+      ],
+      adu_reels: [],
+      adu_posting_jobs: [],
+    };
+    const rpc = vi.fn(async (name: string, args?: { p_config_ids?: string[] }) => {
+      if (name === 'adu_hub_list') return { data: rows, error: null };
+      if (name === 'adu_config_counts') {
+        return {
+          data: (args?.p_config_ids ?? []).map((id) => ({
+            config_id: id,
+            in_pipeline: 0,
+            published: 0,
+            failed: 0,
+            failed_in_pipeline: 0,
+            published_today: 0,
+            failed_today: 0,
+          })),
+          error: null,
+        };
+      }
+      return {
+        data: [{ total_count: rows.length, total_followers_sum: 150, net_gained_sum: 50 }],
+        error: null,
+      };
+    });
+    const supabase = {
+      rpc,
+      from: (table: string) => new FakeBuilder(table, db),
+    };
+    mockedAduContext.mockResolvedValue({ context: { workspaceId: 'ws-1', supabase } });
+    const res = await hubGET(new NextRequest(url), params());
+    expect(res.status).toBe(200);
+    return { body: (await res.json()) as { configs: unknown[]; total: number; totalPages: number }, rpc };
+  }
+
+  it('requests 50 rows for the first page', async () => {
+    const { rpc } = await getHubAt(
+      'http://localhost:3000/api/tenant/acme/auto-download-upload',
+      [hubRow()],
+    );
+    expect(rpc).toHaveBeenCalledWith(
+      'adu_hub_list',
+      expect.objectContaining({ p_limit: 50, p_offset: 0 }),
+    );
+  });
+
+  it('offsets by 50 on page 2', async () => {
+    const { rpc } = await getHubAt(
+      'http://localhost:3000/api/tenant/acme/auto-download-upload?page=2',
+      [hubRow()],
+    );
+    expect(rpc).toHaveBeenCalledWith(
+      'adu_hub_list',
+      expect.objectContaining({ p_limit: 50, p_offset: 50 }),
+    );
+  });
+
+  it('reports 5 total pages for 215 rows', async () => {
+    const { body } = await getHubAt(
+      'http://localhost:3000/api/tenant/acme/auto-download-upload?status=Error',
+      [hubRow({ total_count: 215 })],
+    );
+    expect(body.total).toBe(215);
+    expect(body.totalPages).toBe(5);
+  });
+});
+
 describe('Facebook ADU single create (followers_updated_at stamp)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
