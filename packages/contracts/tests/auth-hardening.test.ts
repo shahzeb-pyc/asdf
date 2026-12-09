@@ -52,17 +52,21 @@ describe('Auth Hardening Contracts (Spec 014)', () => {
       expect(() => canonicalizeGmailAddress('@gmail.com')).toThrow();
     });
 
-    it('rejects usernames shorter than 6 characters (1-5 characters)', () => {
-      expect(() => canonicalizeGmailAddress('a@gmail.com')).toThrow(/between 6 and 30 characters/i);
-      expect(() => canonicalizeGmailAddress('ab@gmail.com')).toThrow(/between 6 and 30 characters/i);
-      expect(() => canonicalizeGmailAddress('abc@gmail.com')).toThrow(/between 6 and 30 characters/i);
-      expect(() => canonicalizeGmailAddress('john@gmail.com')).toThrow(/between 6 and 30 characters/i);
+    it('rejects usernames shorter than 4 characters (1-3 characters)', () => {
+      expect(() => canonicalizeGmailAddress('a@gmail.com')).toThrow(/between 4 and 30 characters/i);
+      expect(() => canonicalizeGmailAddress('ab@gmail.com')).toThrow(/between 4 and 30 characters/i);
+      expect(() => canonicalizeGmailAddress('abc@gmail.com')).toThrow(/between 4 and 30 characters/i);
       expect(() => canonicalizeGmailAddress('admin@gmail.com')).toThrow();
+    });
+
+    it('accepts usernames of 4 and 5 characters', () => {
+      expect(canonicalizeGmailAddress('john@gmail.com')).toBe('john@gmail.com');
+      expect(canonicalizeGmailAddress('jane1@gmail.com')).toBe('jane1@gmail.com');
     });
 
     it('rejects usernames longer than 30 characters', () => {
       const thirtyOneChars = 'a1234567890123456789012345678901@gmail.com';
-      expect(() => canonicalizeGmailAddress(thirtyOneChars)).toThrow(/between 6 and 30 characters/i);
+      expect(() => canonicalizeGmailAddress(thirtyOneChars)).toThrow(/between 4 and 30 characters/i);
     });
 
     it('rejects reserved system keywords', () => {
@@ -74,8 +78,8 @@ describe('Auth Hardening Contracts (Spec 014)', () => {
       expect(() => canonicalizeGmailAddress('status@gmail.com')).toThrow(/reserved/i);
     });
 
-    it('accepts usernames at exact 6 and 30 character boundaries', () => {
-      expect(canonicalizeGmailAddress('sixchr@gmail.com')).toBe('sixchr@gmail.com');
+    it('accepts usernames at exact 4 and 30 character boundaries', () => {
+      expect(canonicalizeGmailAddress('john@gmail.com')).toBe('john@gmail.com');
       const thirtyChars = 'a12345678901234567890123456789';
       expect(canonicalizeGmailAddress(`${thirtyChars}@gmail.com`)).toBe(`${thirtyChars}@gmail.com`);
     });
