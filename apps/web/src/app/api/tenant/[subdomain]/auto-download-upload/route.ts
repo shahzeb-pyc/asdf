@@ -17,6 +17,7 @@ import {
   ensureAduDestination,
   fetchAduAccountDiscoveredPages,
   registerAduConfigUsage,
+  wipeAduConfigData,
   aduMissingTable,
   aduRpcMissing,
   buildAduConfigViews,
@@ -24,6 +25,7 @@ import {
   parseAduHubStatsRow,
   type AduHubConfigView,
   type AduDiscoveredGraphPage,
+  type AduWipedConfigPreserved,
 } from '@/lib/server/adu';
 import {
   assertFeatureAddWithinCap,
@@ -394,7 +396,7 @@ async function createOne(
   if (!username) return { ok: false, error: 'Enter a source username.' };
   const { data: destination, error: destError } = await supabase
     .from('destinations')
-    .select('id, avatar_url, metadata')
+    .select('id, avatar_url, metadata, status')
     .eq('workspace_id', workspaceId)
     .eq('id', input.destinationId)
     .eq('platform', 'facebook')
@@ -408,8 +410,62 @@ async function createOne(
       ? (input.postingTimes ?? [])
       : generateDailyRandomTimes(input.postsPerDay);
   const metadata = (destination.metadata ?? {}) as Record<string, unknown>;
+  // Spec 307 decision 2: a re-add starts fresh — but ONLY for a
+  // page the dialog treats as re-addable (disconnected and not
+  // paused, the same predicate as the dialog's alreadyAdded check).
+  // An actively configured page, or a paused one, is NOT wiped: a
+  // create for it must still fail with "already configured", never
+  // silently destroy a live config.
+  const readdable =
+    (destination as { status?: unknown }).status === 'disconnected' &&
+    metadata.fb_status !== 'paused';
+  // Any pre-fix leftovers (a config + queued reels + published job
+  // history left behind by a removal that predates the wipe) are
+  // cleared before the new config is created, so the page behaves
+  // exactly like a brand-new add. Followers + analytics are NOT
+  // cleared: the old config's analytics seed the new row below, and
+  // the follower baseline comes from the destination metadata
+  // (decision e).
+  const { data: staleConfig, error: staleError } = readdable
+    ? await supabase
+        .from('adu_configs')
+        .select('id')
+        .eq('workspace_id', workspaceId)
+        .eq('destination_id', input.destinationId)
+        .maybeSingle()
+    : { data: null, error: null };
+  if (staleError) {
+    return { ok: false, error: 'Could not add this page. Please try again.' };
+  }
+  let preservedAnalytics: AduWipedConfigPreserved | null = null;
+  if (staleConfig) {
+    const wiped = await wipeAduConfigData(
+      supabase,
+      workspaceId,
+      (staleConfig as { id: string }).id,
+    );
+    if (!wiped.ok) {
+      return { ok: false, error: 'Could not add this page. Please try again.' };
+    }
+    preservedAnalytics = wiped.preserved;
+  }
+  // Spec 307 decision (e): the baseline is the count from when the
+  // page first came to the tool — the destination metadata carries
+  // it across a removal, so a re-add keeps it and only the current
+  // count is refreshed (from Facebook on the discovered path, from
+  // the last known total on the destination-id path). The old code
+  // seeded both from current_followers, which zeroed the gained
+  // count on every re-add.
   const startingFollowers =
-    typeof metadata.current_followers === 'number' ? metadata.current_followers : 0;
+    typeof metadata.starting_followers === 'number'
+      ? metadata.starting_followers
+      : typeof metadata.current_followers === 'number'
+        ? metadata.current_followers
+        : 0;
+  const currentFollowers =
+    typeof metadata.current_followers === 'number'
+      ? metadata.current_followers
+      : startingFollowers;
   const { data, error } = await supabase
     .from('adu_configs')
     .insert({
@@ -424,12 +480,24 @@ async function createOne(
       status: 'active',
       sync_status: 'pending',
       starting_followers: startingFollowers,
-      current_followers: startingFollowers,
+      current_followers: currentFollowers,
       // Spec 162 (send-back fix): the creation path writes
       // current_followers, so it stamps the last-updated time too —
       // the migration header promises the timestamp is set by the
       // daily worker AND by the ADU creation paths.
       followers_updated_at: new Date().toISOString(),
+      // Spec 307 decision 3: analytics survive a re-add — the wiped
+      // config's values seed the new row until the next insights run
+      // refills them from Facebook. No stale config, no seeding.
+      ...(preservedAnalytics
+        ? {
+            analytics_1d: preservedAnalytics.analytics1d,
+            analytics_7d: preservedAnalytics.analytics7d,
+            analytics_28d: preservedAnalytics.analytics28d,
+            analytics_locations: preservedAnalytics.analyticsLocations,
+            analytics_updated_at: preservedAnalytics.analyticsUpdatedAt,
+          }
+        : {}),
     })
     .select('id')
     .single();

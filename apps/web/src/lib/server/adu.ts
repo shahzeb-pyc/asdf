@@ -476,10 +476,14 @@ export async function ensureAduDestination(
   const existingMetadata = ((existing?.metadata ?? {}) as Record<string, unknown>);
   const paused =
     existing?.status === 'disconnected' && existingMetadata.fb_status === 'paused';
+  // Spec 307 decision (e): the follower baseline is NEVER reset on
+  // re-add — it is the count from when the page first came to the
+  // tool, so followers gained (current − baseline) stays visible
+  // after a remove + re-add. The old condition reset the baseline
+  // whenever the existing row was disconnected — i.e. exactly on
+  // re-add — which zeroed the gained count.
   const preserveBaseline =
-    existing != null &&
-    (existing.status !== 'disconnected' || paused) &&
-    typeof existingMetadata.starting_followers === 'number';
+    existing != null && typeof existingMetadata.starting_followers === 'number';
   const startingFollowers = preserveBaseline
     ? (existingMetadata.starting_followers as number)
     : page.followers;
@@ -524,6 +528,169 @@ export async function ensureAduDestination(
     return { ok: false, error: 'Could not add this page. Please try again.' };
   }
   return { ok: true, destinationId: upserted.id as string };
+}
+
+/**
+ * The analytics values a wipe preserves, so a re-add can seed the
+ * fresh config with them (spec 307 decisions 3 + e). The same values
+ * live on the `destinations` row too (the Analytics page prefers
+ * that copy); the config copy is seeded here so a re-added page
+ * shows its old analytics until the next insights run refills them
+ * from Facebook.
+ */
+export interface AduWipedConfigPreserved {
+  analytics1d: unknown;
+  analytics7d: unknown;
+  analytics28d: unknown;
+  analyticsLocations: unknown;
+  analyticsUpdatedAt: string | null;
+}
+
+/**
+ * Wipe one ADU config's setup + posts (spec 307 decisions 1 + 2):
+ * published job history, queued reels, then the config row itself.
+ * The destination identity row is NOT touched here — the caller
+ * strips it (removal) or reuses it (re-add) — and followers +
+ * analytics are never deleted: they survive on the destination row
+ * and are returned here so the re-add path can seed the new config.
+ *
+ * Delete order is the dependency order (jobs reference reels, reels
+ * reference the config); every step is a single indexed delete, so
+ * the spec-306 `idx_adu_jobs_reel_id` index keeps even a 700+ reel
+ * page far under the 15s database timeout. Any step that errors
+ * fails loud with `{ ok: false }` and stops — a half-wiped config
+ * must never read as a clean removal. A config that is already gone
+ * (raced away) reads as a successful wipe with no preserved values.
+ */
+export async function wipeAduConfigData(
+  supabase: SupabaseClient,
+  workspaceId: string,
+  configId: string,
+): Promise<
+  | { ok: true; preserved: AduWipedConfigPreserved | null }
+  | { ok: false }
+> {
+  const { data: config, error: loadError } = await supabase
+    .from('adu_configs')
+    .select(
+      'id, analytics_1d, analytics_7d, analytics_28d, analytics_locations, analytics_updated_at',
+    )
+    .eq('workspace_id', workspaceId)
+    .eq('id', configId)
+    .maybeSingle();
+  if (loadError) {
+    logServerError('[adu] Failed to load config for wipe', loadError, {
+      source: 'adu-wipe-config',
+    });
+    return { ok: false };
+  }
+  if (!config) return { ok: true, preserved: null };
+  const configRow = config as Record<string, unknown>;
+  const preserved: AduWipedConfigPreserved = {
+    analytics1d: configRow.analytics_1d ?? null,
+    analytics7d: configRow.analytics_7d ?? null,
+    analytics28d: configRow.analytics_28d ?? null,
+    analyticsLocations: configRow.analytics_locations ?? null,
+    analyticsUpdatedAt:
+      typeof configRow.analytics_updated_at === 'string'
+        ? (configRow.analytics_updated_at as string)
+        : null,
+  };
+  const { error: jobsError } = await supabase
+    .from('adu_posting_jobs')
+    .delete()
+    .eq('config_id', configId);
+  if (jobsError) {
+    logServerError('[adu] Failed to delete ADU posting jobs for wipe', jobsError, {
+      source: 'adu-wipe-config',
+    });
+    return { ok: false };
+  }
+  const { error: reelsError } = await supabase
+    .from('adu_reels')
+    .delete()
+    .eq('config_id', configId);
+  if (reelsError) {
+    logServerError('[adu] Failed to delete ADU reels for wipe', reelsError, {
+      source: 'adu-wipe-config',
+    });
+    return { ok: false };
+  }
+  const { error: configError } = await supabase
+    .from('adu_configs')
+    .delete()
+    .eq('workspace_id', workspaceId)
+    .eq('id', configId);
+  if (configError) {
+    logServerError('[adu] Failed to delete ADU config for wipe', configError, {
+      source: 'adu-wipe-config',
+    });
+    return { ok: false };
+  }
+  return { ok: true, preserved };
+}
+
+/**
+ * Strip an ADU destination on removal (spec 307 decision 2 + the
+ * never-hard-delete rule): the identity row stays saved, hidden
+ * from the hub, so the page can be re-added later — but its token
+ * and working data go, exactly like the Schedule disconnect strip.
+ * Followers + analytics NEVER go: the follower keys, the analytics
+ * columns and the analytics timestamps stay on the row, so a re-add
+ * shows the old baseline against a refreshed current count
+ * (decision e) and the Analytics page keeps its history. A
+ * destination row that is already gone reads as success.
+ */
+export async function stripAduDestinationOnRemove(
+  supabase: SupabaseClient,
+  workspaceId: string,
+  destinationId: string,
+): Promise<{ ok: true } | { ok: false }> {
+  const { data: destination, error: loadError } = await supabase
+    .from('destinations')
+    .select('id, metadata')
+    .eq('workspace_id', workspaceId)
+    .eq('id', destinationId)
+    .eq('section', 'adu')
+    .maybeSingle();
+  if (loadError) {
+    logServerError('[adu] Failed to load destination for removal strip', loadError, {
+      source: 'adu-remove-strip',
+    });
+    return { ok: false };
+  }
+  if (!destination) return { ok: true };
+  const currentMetadata = (destination as Record<string, unknown>).metadata;
+  const metadata: Record<string, unknown> =
+    currentMetadata != null && typeof currentMetadata === 'object'
+      ? { ...(currentMetadata as Record<string, unknown>) }
+      : {};
+  // Working data only: the transient Facebook markers and the
+  // pending task list. Kept: identity-adjacent keys (category),
+  // followers (starting/current + updated-at) and the analytics
+  // timestamps — decision 3.
+  delete metadata.fb_status;
+  delete metadata.rate_limited_at;
+  delete metadata.tasks;
+  const { error: updateError } = await supabase
+    .from('destinations')
+    .update({
+      status: 'disconnected',
+      encrypted_destination_token: null,
+      metadata,
+      timezone: 'UTC',
+      updated_at: new Date().toISOString(),
+    })
+    .eq('workspace_id', workspaceId)
+    .eq('id', destinationId)
+    .eq('section', 'adu');
+  if (updateError) {
+    logServerError('[adu] Failed to strip destination on removal', updateError, {
+      source: 'adu-remove-strip',
+    });
+    return { ok: false };
+  }
+  return { ok: true };
 }
 
 /**

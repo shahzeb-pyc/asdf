@@ -38,7 +38,7 @@ vi.mock('@/lib/server-analytics', () => ({
   logServerError: vi.fn(),
 }));
 
-import { GET } from './route';
+import { GET, POST } from './route';
 
 type Row = Record<string, unknown>;
 
@@ -493,5 +493,336 @@ describe('ADU hub list GET (adu-opt-a F2/F6/F7)', () => {
       stats: { totalPages: 0, followersGained: 0, totalFollowers: 0, activePages: 0, errorPages: 0 },
       migrationMissing: true,
     });
+  });
+});
+
+/**
+ * ADU add POST — re-add starts fresh (spec 307). Runs the REAL
+ * createOne (with the REAL wipe helper) against an in-memory
+ * Supabase stand-in, so the re-add is proven end to end at the
+ * route boundary:
+ *
+ * - a disconnected page with pre-fix leftovers (stale config +
+ *   queued reels + published job history) is wiped first, then
+ *   created brand-new — with the OLD follower baseline, the
+ *   refreshed current count, and the old config's analytics seeded
+ *   (decisions 1, 2, 3, e);
+ * - a fresh add is unchanged;
+ * - a still-configured ACTIVE page, or a PAUSED page, is never
+ *   wiped — the create still fails with "already configured";
+ * - a wipe failure fails loud and creates nothing.
+ *
+ * The context is admin, so the cap gate and the usage register are
+ * skipped (admins never register) and the tests exercise createOne
+ * purely. The adu_configs insert enforces the real unique index on
+ * destination_id (23505), and deletes can be made to fail via
+ * `failDeletesOn` so a wipe failure is provable.
+ */
+describe('ADU add POST — re-add starts fresh (spec 307)', () => {
+  type PostRow = Record<string, unknown>;
+
+  class PostFakeQuery {
+    private filters: Array<(row: PostRow) => boolean> = [];
+    private mode: 'single' | 'maybeSingle' | 'many' = 'many';
+
+    constructor(
+      private readonly table: PostRow[],
+      private readonly op: 'select' | 'insert' | 'delete',
+      private readonly payload: PostRow | PostRow[] | null,
+      private readonly tableName: string,
+      private readonly hooks: { failDeletesOn: Set<string>; idSeq: () => string },
+    ) {}
+
+    select(): this {
+      return this;
+    }
+
+    eq(key: string, value: unknown): this {
+      this.filters.push((row) => row[key] === value);
+      return this;
+    }
+
+    maybeSingle(): this {
+      this.mode = 'maybeSingle';
+      return this;
+    }
+
+    single(): this {
+      this.mode = 'single';
+      return this;
+    }
+
+    private matches(row: PostRow): boolean {
+      return this.filters.every((filter) => filter(row));
+    }
+
+    private run(): { data: unknown; error: { code: string } | null } {
+      if (this.op === 'insert') {
+        const rows = Array.isArray(this.payload) ? this.payload : [this.payload as PostRow];
+        if (this.tableName === 'adu_configs') {
+          for (const row of rows) {
+            if (
+              this.table.some((existing) => existing['destination_id'] === row['destination_id'])
+            ) {
+              return { data: null, error: { code: '23505' } };
+            }
+          }
+        }
+        const inserted = rows.map((row) => {
+          const fresh: PostRow = { id: this.hooks.idSeq(), ...row };
+          this.table.push(fresh);
+          return { ...fresh };
+        });
+        if (this.mode === 'single') return { data: inserted[0] ?? null, error: null };
+        return { data: inserted, error: null };
+      }
+      if (this.op === 'delete') {
+        if (this.hooks.failDeletesOn.has(this.tableName)) {
+          return { data: null, error: { code: '42501' } };
+        }
+        const deleted: PostRow[] = [];
+        for (let i = this.table.length - 1; i >= 0; i -= 1) {
+          if (this.matches(this.table[i] as PostRow)) {
+            deleted.push({ ...(this.table[i] as PostRow) });
+            this.table.splice(i, 1);
+          }
+        }
+        return { data: deleted, error: null };
+      }
+      const rows = this.table.filter((row) => this.matches(row)).map((row) => ({ ...row }));
+      if (this.mode === 'single' || this.mode === 'maybeSingle') {
+        return { data: rows[0] ?? null, error: null };
+      }
+      return { data: rows, error: null };
+    }
+
+    then(
+      resolve: (value: { data: unknown; error: { code: string } | null }) => unknown,
+      reject?: (reason: unknown) => unknown,
+    ): Promise<unknown> {
+      return Promise.resolve()
+        .then(() => this.run())
+        .then(resolve, reject);
+    }
+  }
+
+  function makePostFake() {
+    const tables: Record<string, PostRow[]> = {
+      destinations: [],
+      adu_configs: [],
+      adu_posting_jobs: [],
+      adu_reels: [],
+    };
+    let seq = 0;
+    const hooks = {
+      failDeletesOn: new Set<string>(),
+      idSeq: () => `post-fake-${++seq}`,
+    };
+    const client = {
+      from(table: string) {
+        const rows = tables[table] ?? (tables[table] = []);
+        return {
+          select: () => new PostFakeQuery(rows, 'select', null, table, hooks),
+          insert: (payload: PostRow | PostRow[]) =>
+            new PostFakeQuery(rows, 'insert', payload, table, hooks),
+          delete: () => new PostFakeQuery(rows, 'delete', null, table, hooks),
+        };
+      },
+    };
+    return { client: client as unknown as SupabaseClient, tables, hooks };
+  }
+
+  const WS_ID = '44444444-4444-4444-8444-444444444444';
+  const DEST_ID = '11111111-1111-4111-8111-111111111111';
+  const OTHER_DEST_ID = '55555555-5555-4555-8555-555555555555';
+  const STALE_CONFIG_ID = '22222222-2222-4222-8222-222222222222';
+  const OTHER_CONFIG_ID = '33333333-3333-4333-8333-333333333333';
+
+  function seedDestination(
+    tables: Record<string, PostRow[]>,
+    overrides: PostRow,
+  ) {
+    tables['destinations'].push({
+      id: DEST_ID,
+      workspace_id: WS_ID,
+      platform: 'facebook',
+      section: 'adu',
+      status: 'disconnected',
+      metadata: { starting_followers: 100, current_followers: 150 },
+      ...overrides,
+    });
+  }
+
+  function seedStaleConfig(tables: Record<string, PostRow[]>) {
+    tables['adu_configs'].push({
+      id: STALE_CONFIG_ID,
+      workspace_id: WS_ID,
+      destination_id: DEST_ID,
+      status: 'active',
+      source_platform: 'tiktok',
+      source_username: 'oldsource',
+      analytics_1d: { views: 10 },
+      analytics_7d: { views: 70 },
+      analytics_28d: { views: 280 },
+      analytics_locations: [{ country: 'PK', views: 5 }],
+      analytics_updated_at: '2026-12-01T00:00:00.000Z',
+    });
+    tables['adu_configs'].push({
+      id: OTHER_CONFIG_ID,
+      workspace_id: WS_ID,
+      destination_id: OTHER_DEST_ID,
+      status: 'active',
+      source_platform: 'tiktok',
+      source_username: 'other',
+    });
+    tables['adu_posting_jobs'] = [
+      { id: 'job-1', config_id: STALE_CONFIG_ID, reel_id: 'reel-1' },
+      { id: 'job-2', config_id: STALE_CONFIG_ID, reel_id: 'reel-2' },
+      { id: 'job-3', config_id: OTHER_CONFIG_ID, reel_id: 'reel-3' },
+    ];
+    tables['adu_reels'] = [
+      { id: 'reel-1', config_id: STALE_CONFIG_ID },
+      { id: 'reel-2', config_id: STALE_CONFIG_ID },
+      { id: 'reel-3', config_id: OTHER_CONFIG_ID },
+    ];
+  }
+
+  function postAddRequest(destinationId: string): NextRequest {
+    return new NextRequest('http://localhost/api/tenant/ws1/auto-download-upload', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        destinationId,
+        sourcePlatform: 'tiktok',
+        sourceUsername: 'newsource',
+        timezone: 'Asia/Karachi',
+        postsPerDay: 2,
+        scheduleType: 'dailyrandom',
+      }),
+    });
+  }
+
+  function mockPostContext(client: SupabaseClient) {
+    mocks.aduContext.mockResolvedValue({
+      context: { workspaceId: WS_ID, supabase: client, userId: 'user-1', role: 'admin' },
+    });
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  it('re-add with pre-fix leftovers wipes them and seeds followers + analytics', async () => {
+    const { client, tables } = makePostFake();
+    seedDestination(tables, {});
+    seedStaleConfig(tables);
+    mockPostContext(client);
+
+    const res = await POST(postAddRequest(DEST_ID), getParams());
+    const body = await res.json();
+    expect(res.status).toBe(201);
+    expect(typeof body.id).toBe('string');
+
+    // Exactly one config for the destination — the new one — and the
+    // other page's config is untouched.
+    const configs = tables['adu_configs'].filter((row) => row['destination_id'] === DEST_ID);
+    expect(configs).toHaveLength(1);
+    expect(configs[0]?.['id']).not.toBe(STALE_CONFIG_ID);
+    expect(configs[0]).toMatchObject({
+      source_username: 'newsource',
+      status: 'active',
+      // Decision (e): the OLD baseline (100) is kept, the current
+      // count (150) is refreshed — followers gained (50) stays
+      // visible instead of zeroing.
+      starting_followers: 100,
+      current_followers: 150,
+      // Decision 3: the old config's analytics seed the new row.
+      analytics_1d: { views: 10 },
+      analytics_7d: { views: 70 },
+      analytics_28d: { views: 280 },
+      analytics_locations: [{ country: 'PK', views: 5 }],
+      analytics_updated_at: '2026-12-01T00:00:00.000Z',
+    });
+    expect(tables['adu_configs'].map((row) => row['id'])).toContain(OTHER_CONFIG_ID);
+    // The stale config's jobs and reels are gone; the other's remain.
+    expect(tables['adu_posting_jobs'].map((row) => row['id'])).toEqual(['job-3']);
+    expect(tables['adu_reels'].map((row) => row['id'])).toEqual(['reel-3']);
+  });
+
+  it('a fresh add seeds the baseline from the destination metadata', async () => {
+    const { client, tables } = makePostFake();
+    seedDestination(tables, {
+      status: 'active',
+      metadata: { current_followers: 80 },
+    });
+    mockPostContext(client);
+
+    const res = await POST(postAddRequest(DEST_ID), getParams());
+    expect(res.status).toBe(201);
+    const configs = tables['adu_configs'].filter((row) => row['destination_id'] === DEST_ID);
+    expect(configs).toHaveLength(1);
+    expect(configs[0]).toMatchObject({
+      starting_followers: 80,
+      current_followers: 80,
+    });
+    expect(configs[0]?.['analytics_1d']).toBeUndefined();
+  });
+
+  it('a still-configured active page is never wiped — it stays already configured', async () => {
+    const { client, tables } = makePostFake();
+    seedDestination(tables, { status: 'active' });
+    seedStaleConfig(tables);
+    mockPostContext(client);
+
+    const res = await POST(postAddRequest(DEST_ID), getParams());
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'This page is already configured.' });
+    // The live config survives byte-identically — no wipe happened.
+    const configs = tables['adu_configs'].filter((row) => row['destination_id'] === DEST_ID);
+    expect(configs).toHaveLength(1);
+    expect(configs[0]?.['id']).toBe(STALE_CONFIG_ID);
+    expect(configs[0]?.['source_username']).toBe('oldsource');
+    expect(tables['adu_posting_jobs']).toHaveLength(3);
+    expect(tables['adu_reels']).toHaveLength(3);
+  });
+
+  it('a paused page is never wiped — it stays already configured', async () => {
+    const { client, tables } = makePostFake();
+    seedDestination(tables, {
+      status: 'disconnected',
+      metadata: { starting_followers: 100, current_followers: 150, fb_status: 'paused' },
+    });
+    seedStaleConfig(tables);
+    mockPostContext(client);
+
+    const res = await POST(postAddRequest(DEST_ID), getParams());
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'This page is already configured.' });
+    const configs = tables['adu_configs'].filter((row) => row['destination_id'] === DEST_ID);
+    expect(configs).toHaveLength(1);
+    expect(configs[0]?.['id']).toBe(STALE_CONFIG_ID);
+    expect(tables['adu_posting_jobs']).toHaveLength(3);
+    expect(tables['adu_reels']).toHaveLength(3);
+  });
+
+  it('a wipe failure fails loud and creates nothing', async () => {
+    const { client, tables, hooks } = makePostFake();
+    seedDestination(tables, {});
+    seedStaleConfig(tables);
+    hooks.failDeletesOn.add('adu_posting_jobs');
+    mockPostContext(client);
+
+    const res = await POST(postAddRequest(DEST_ID), getParams());
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'Could not add this page. Please try again.' });
+    // Nothing was created and nothing was wiped: the stale config,
+    // its jobs and its reels all survive for a retry.
+    expect(tables['adu_configs'].map((row) => row['id'])).toEqual([
+      STALE_CONFIG_ID,
+      OTHER_CONFIG_ID,
+    ]);
+    expect(tables['adu_posting_jobs']).toHaveLength(3);
+    expect(tables['adu_reels']).toHaveLength(3);
   });
 });
