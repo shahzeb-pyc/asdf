@@ -50,7 +50,7 @@ class FakeQuery {
   private mode: 'single' | 'maybeSingle' | 'many' = 'many';
   private head = false;
   private selectCalled = false;
-  private upsertOpts?: { onConflict?: string };
+  private upsertOpts: { onConflict?: string } | undefined = undefined;
 
   constructor(
     private readonly table: Row[],
