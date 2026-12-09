@@ -19,6 +19,13 @@
  * - **Validation mode**: `mode: "onTouched"` — validate on blur; after
  *   a submit attempt RHF re-validates on change. Real-time validation
  *   only for unambiguous formats (character counts, availability).
+ * - **Error display gate** (spec 304): the field error exists in form
+ *   state as soon as validation runs, but `FormControl` / `FormMessage`
+ *   only *show* it when their `showError` prop is true (default). A
+ *   consumer passes false until the user has typed in the field or
+ *   tried to submit, so a blur before typing stays clean — "touched"
+ *   is not "typed". The gate is display-only: validation, submit
+ *   behaviour and the error state itself are untouched.
  * - **Error pattern** (UI Rule 4 / UX Rule 23): on submit failure, focus
  *   moves to the `FormErrorSummary` (`role="alert"`); each summary entry
  *   is an anchor link to its field and its wording matches the inline
@@ -139,14 +146,28 @@ function FormLabel({ className, ...props }: React.ComponentProps<typeof LabelPri
   );
 }
 
-function FormControl({ ...props }: React.ComponentProps<typeof Slot.Root>) {
+type FormControlProps = React.ComponentProps<typeof Slot.Root> & {
+  /**
+   * Display gate for the field error (spec 304): when false, the error
+   * exists in form state but is not shown — `aria-invalid` stays false
+   * and the message id stays out of `aria-describedby`. Defaults to
+   * true, preserving the standard behaviour for every existing
+   * consumer.
+   */
+  showError?: boolean | undefined;
+};
+
+function FormControl({ showError = true, ...props }: FormControlProps) {
   const { error, formItemId, formDescriptionId, formMessageId } = useFormField();
+  const visibleError = showError ? error : undefined;
   return (
     <Slot.Root
       data-slot="form-control"
       id={formItemId}
-      aria-describedby={error ? `${formDescriptionId} ${formMessageId}` : formDescriptionId}
-      aria-invalid={!!error}
+      aria-describedby={
+        visibleError ? `${formDescriptionId} ${formMessageId}` : formDescriptionId
+      }
+      aria-invalid={!!visibleError}
       {...props}
     />
   );
@@ -164,15 +185,28 @@ function FormDescription({ className, ...props }: React.ComponentProps<"p">) {
   );
 }
 
-function FormMessage({ className, children, ...props }: React.ComponentProps<"p">) {
+function FormMessage({
+  className,
+  children,
+  showError = true,
+  ...props
+}: React.ComponentProps<"p"> & {
+  /**
+   * Display gate for the field error (spec 304) — same contract as
+   * `FormControl`'s `showError`: when false, an existing error renders
+   * nothing. Defaults to true.
+   */
+  showError?: boolean | undefined;
+}) {
   const { error, formMessageId } = useFormField();
-  const body = error ? String(error.message ?? "") : children;
+  const visibleError = showError ? error : undefined;
+  const body = visibleError ? String(visibleError.message ?? "") : children;
   if (!body) return null;
   return (
     <p
       data-slot="form-message"
       id={formMessageId}
-      role={error ? "alert" : undefined}
+      role={visibleError ? "alert" : undefined}
       className={cn("text-metadata font-medium text-signal-critical", className)}
       {...props}
     >

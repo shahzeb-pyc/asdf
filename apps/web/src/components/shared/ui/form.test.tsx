@@ -317,3 +317,103 @@ describe("Form standard (react-hook-form + zod, §3.8)", () => {
     await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
   });
 });
+
+/* ------------------------------------------------------------------ */
+/* The spec 304 error display gate: an existing field error stays     */
+/* hidden until showError is true — border and message together.      */
+/* ------------------------------------------------------------------ */
+
+const gatedSchema = z.object({
+  handle: z.string().min(3, "Handle must be at least 3 characters"),
+});
+type GatedValues = z.infer<typeof gatedSchema>;
+
+function GatedForm({ showError }: { showError?: boolean }) {
+  const form = useForm<GatedValues>({
+    resolver: zodResolver(gatedSchema),
+    mode: "onTouched",
+    shouldFocusError: false,
+    defaultValues: { handle: "" },
+  });
+  return (
+    <Form {...form}>
+      <form noValidate>
+        <FormField
+          control={form.control}
+          name="handle"
+          render={({ field }) => (
+            <FormItem id="gated-handle">
+              <FormLabel>Handle</FormLabel>
+              <FormControl showError={showError}>
+                <Input {...field} />
+              </FormControl>
+              <FormDescription>Letters and numbers only</FormDescription>
+              <FormMessage showError={showError} />
+            </FormItem>
+          )}
+        />
+      </form>
+    </Form>
+  );
+}
+
+describe("FormControl / FormMessage error display gate (spec 304)", () => {
+  it("showError=false hides an existing error: no border, no text, no message id", async () => {
+    const user = userEvent.setup();
+    render(<GatedForm showError={false} />);
+    const handle = screen.getByLabelText("Handle");
+    await user.click(handle);
+    await user.type(handle, "ab");
+    await user.tab(); // blur → touched → validate → error exists, display gated
+
+    await waitFor(() =>
+      expect(handle.getAttribute("aria-invalid")).toBe("false")
+    );
+    expect(
+      screen.queryByText("Handle must be at least 3 characters")
+    ).toBeNull();
+    expect(handle.getAttribute("aria-describedby")).not.toContain(
+      "gated-handle-message"
+    );
+    expect(handle.getAttribute("aria-describedby")).toContain(
+      "gated-handle-description"
+    );
+  });
+
+  it("showError=true shows the same error: red border + text", async () => {
+    const user = userEvent.setup();
+    render(<GatedForm showError />);
+    const handle = screen.getByLabelText("Handle");
+    await user.click(handle);
+    await user.type(handle, "ab");
+    await user.tab(); // blur → touched → validate
+
+    const inline = await screen.findByText("Handle must be at least 3 characters");
+    expect(inline.getAttribute("role")).toBe("alert");
+    expect(handle.getAttribute("aria-invalid")).toBe("true");
+    expect(handle.getAttribute("aria-describedby")).toContain("gated-handle-message");
+  });
+
+  it("flipping showError false → true reveals the already-present error", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<GatedForm showError={false} />);
+    const handle = screen.getByLabelText("Handle");
+    await user.click(handle);
+    await user.type(handle, "ab");
+    await user.tab(); // blur → error exists in form state, hidden
+    await waitFor(() =>
+      expect(handle.getAttribute("aria-invalid")).toBe("false")
+    );
+    expect(
+      screen.queryByText("Handle must be at least 3 characters")
+    ).toBeNull();
+
+    // No further interaction: the gate opens and the error appears.
+    rerender(<GatedForm showError />);
+    expect(
+      await screen.findByText("Handle must be at least 3 characters")
+    ).toBeTruthy();
+    expect(handle.getAttribute("aria-invalid")).toBe("true");
+  });
+});
+
