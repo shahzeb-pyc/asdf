@@ -7,11 +7,16 @@ import {
 
 describe('[ISSUE-30] Gmail Username Bounds and Reserved Keywords Enforcement', () => {
   describe('canonicalizeGmailAddress', () => {
-    it('rejects usernames under 6 characters', () => {
+    it('rejects usernames under 4 characters', () => {
       expect(() => canonicalizeGmailAddress('a@gmail.com')).toThrow();
       expect(() => canonicalizeGmailAddress('ab@gmail.com')).toThrow();
+      expect(() => canonicalizeGmailAddress('abc@gmail.com')).toThrow();
       expect(() => canonicalizeGmailAddress('admin@gmail.com')).toThrow();
-      expect(() => canonicalizeGmailAddress('user@gmail.com')).toThrow();
+    });
+
+    it('accepts usernames of 4 and 5 characters', () => {
+      expect(canonicalizeGmailAddress('user@gmail.com')).toBe('user@gmail.com');
+      expect(canonicalizeGmailAddress('jane1@gmail.com')).toBe('jane1@gmail.com');
     });
 
     it('rejects usernames over 30 characters', () => {
@@ -25,18 +30,19 @@ describe('[ISSUE-30] Gmail Username Bounds and Reserved Keywords Enforcement', (
       expect(() => canonicalizeGmailAddress('internal@gmail.com')).toThrow();
     });
 
-    it('accepts valid 6-30 character Gmail addresses', () => {
+    it('accepts valid 4-30 character Gmail addresses', () => {
+      expect(canonicalizeGmailAddress('john@gmail.com')).toBe('john@gmail.com');
       expect(canonicalizeGmailAddress('johndoe@gmail.com')).toBe('johndoe@gmail.com');
       expect(canonicalizeGmailAddress('alexander@gmail.com')).toBe('alexander@gmail.com');
     });
   });
 
   describe('SignupRequestSchema validation', () => {
-    it('rejects signup payload with username under 6 characters', () => {
+    it('rejects signup payload with username under 4 characters', () => {
       const payload = {
         name: 'Short User',
         phone: '+14155552671',
-        email: 'user@gmail.com',
+        email: 'abc@gmail.com',
         password: 'Password123!',
       };
       const result = SignupRequestSchema.safeParse(payload);
@@ -54,7 +60,7 @@ describe('[ISSUE-30] Gmail Username Bounds and Reserved Keywords Enforcement', (
       expect(result.success).toBe(false);
     });
 
-    it('accepts valid signup payload with 6+ character username', () => {
+    it('accepts valid signup payload with 4+ character username', () => {
       const payload = {
         name: 'Valid Operator',
         phone: '+14155552671',
@@ -67,9 +73,9 @@ describe('[ISSUE-30] Gmail Username Bounds and Reserved Keywords Enforcement', (
   });
 
   describe('LoginRequestSchema validation', () => {
-    it('rejects login payload with username under 6 characters', () => {
+    it('rejects login payload with username under 4 characters', () => {
       const payload = {
-        email: 'admin@gmail.com',
+        email: 'abc@gmail.com',
         password: 'Password123!',
       };
       const result = LoginRequestSchema.safeParse(payload);
@@ -85,7 +91,7 @@ describe('[ISSUE-30] Gmail Username Bounds and Reserved Keywords Enforcement', (
       expect(result.success).toBe(false);
     });
 
-    it('accepts valid login payload with 6+ character username', () => {
+    it('accepts valid login payload with 4+ character username', () => {
       const payload = {
         email: 'operator@gmail.com',
         password: 'Password123!',
