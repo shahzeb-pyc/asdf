@@ -1,0 +1,29 @@
+-- ADU page removal timeout (spec 306): missing index on adu_posting_jobs(reel_id).
+--
+-- Removing an ADU page deletes its adu_reels first (route
+-- apps/web/src/app/api/tenant/[subdomain]/auto-download-upload/[id]/route.ts),
+-- and each reel delete forces Postgres to check the foreign key
+-- adu_posting_jobs_reel_id_fkey (reel_id REFERENCES adu_reels(id)
+-- ON DELETE CASCADE, defined in 20261030120001_adu.sql). With no index
+-- on adu_posting_jobs(reel_id), every check is a sequential scan of the
+-- whole table — verified live 2026-12-10 on newdb: 151,362 rows,
+-- EXPLAIN ANALYZE on a reel_id lookup shows a Seq Scan at ~20 ms per
+-- lookup, so a page with 804 reels (Street Foodie) takes ~16 s, past
+-- the 15 s admin fetch timeout (SUPABASE_ADMIN_FETCH_TIMEOUT_MS),
+-- and the delete dies mid-way. 1,340 of 4,382 ADU configs have 700+
+-- reels and cannot be removed right now.
+--
+-- This migration adds the missing index. Index-only: no function,
+-- grant, constraint, or default changes, no rows touched.
+--
+-- CONCURRENTLY note: CREATE INDEX CONCURRENTLY cannot run inside a
+-- transaction, and Supabase migrations execute inside one — so this is
+-- a plain CREATE INDEX, following the repo pattern established in
+-- 20261023193000_db_hygiene.sql. That takes a SHARE lock on
+-- adu_posting_jobs for the duration of the build, blocking writes to
+-- the table while it runs; at ~151k rows a single-column uuid btree
+-- build is seconds, not minutes. The out-of-band CONCURRENTLY escape
+-- in the db-hygiene note cannot be used here — agents may not run SQL
+-- directly on the live database; migrations go through PRs only.
+create index if not exists idx_adu_jobs_reel_id
+  on public.adu_posting_jobs (reel_id);
