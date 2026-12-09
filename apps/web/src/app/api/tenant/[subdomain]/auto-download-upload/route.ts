@@ -75,15 +75,15 @@ export async function GET(
   // unified adu_hub_list / adu_hub_stats RPCs (20261113170000, F21):
   // one platform-parameterised pair for all three hubs, called here
   // with p_platform 'facebook'. The old code loaded every config for
-  // the workspace and sliced 9/page in memory, which silently
-  // truncated past PostgREST's 1,000-row limit. Only the 9 rows of
+  // the workspace and sliced one page in memory, which silently
+  // truncated past PostgREST's 1,000-row limit. Only the 50 rows of
   // the requested page are ever built into views, and totals/stats
   // come from the database, not from a sliced array.
   const search = request.nextUrl.searchParams.get('q')?.trim() ?? '';
   const statusFilter = request.nextUrl.searchParams.get('status') ?? 'All Statuses';
   const sort = request.nextUrl.searchParams.get('sort') ?? 'Newest First';
   const page = Math.max(1, Number(request.nextUrl.searchParams.get('page') ?? '1') || 1);
-  const pageSize = 9;
+  const pageSize = 50;
   // Spec 283: 'Error' is a group value (the 11 error statuses plus
   // sync errors), not a single config status — it passes straight
   // through to the RPCs as the group sentinel and never reaches
