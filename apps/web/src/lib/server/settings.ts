@@ -290,10 +290,20 @@ export async function listWorkspaces(
       updatedAt: w.updated_at as string | undefined,
     }));
 
+    // Spec 305: the list is alphabetical by name, not creation order.
+    // PostgREST `.order('name')` is plain lexicographic ("Copyright 10"
+    // before "Copyright 9"), so the sort happens here, case-insensitive
+    // and numeric-aware. The rows arrive in creation order and
+    // `Array.prototype.sort` is stable, so equal names keep creation
+    // order. The DB query above is unchanged on purpose.
+    const sorted = [...rows].sort((a, b) =>
+      a.name.localeCompare(b.name, 'en', { numeric: true, sensitivity: 'base' })
+    );
+
     // The route returned this payload unparsed; the data function parses
     // it so the server-component caller is guaranteed the shape the page
     // validates against (fetchServerFirst does not validate serverFn output).
-    return ListWorkspacesResponseSchema.parse({ workspaces: rows });
+    return ListWorkspacesResponseSchema.parse({ workspaces: sorted });
   } catch (err) {
     // ApiErrors carry the route's own status (e.g. 500 query failure);
     // anything else is the route's 500 'Failed to retrieve workspaces',
