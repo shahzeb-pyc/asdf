@@ -60,7 +60,7 @@ const DISPATCH_RETRY_MAX_DELAY_SECONDS = 3600;
 const FIRST_COMMENT_MAX_ATTEMPTS = 3;
 const FIRST_COMMENT_RETRY_DELAY_MS = 500;
 
-type FacebookFormat = 'text' | 'image' | 'reel' | 'video' | 'story' | 'carousel';
+export type FacebookFormat = 'text' | 'image' | 'reel' | 'video' | 'story' | 'carousel';
 
 interface ExtractedError {
   code: number | undefined;
@@ -266,7 +266,13 @@ function mapDestinationStatus(
   }
 }
 
-function resolveFormat(item: DatabaseUnifiedQueueItemRow): FacebookFormat {
+/**
+ * Resolves the post's Facebook format from its stored fields. Exported
+ * for the spec-301 posting-defaults helper, which needs the same
+ * reel-vs-video decision at publish time (the 90-second rule may have
+ * converted a reel to a feed video at enqueue).
+ */
+export function resolveFacebookFormat(item: DatabaseUnifiedQueueItemRow): FacebookFormat {
   const pf = item.platform_format?.trim().toLowerCase();
   switch (pf) {
     case 'text':
@@ -420,7 +426,7 @@ export class FacebookPublisher implements Publisher {
       };
     }
 
-    const format = resolveFormat(item);
+    const format = resolveFacebookFormat(item);
     const effectiveMaxRetries = item.max_retries ?? 3;
 
     let publishResult: { postId: string; telemetry?: GraphRateLimitTelemetry | undefined };

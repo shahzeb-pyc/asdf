@@ -10,7 +10,7 @@
  * active tab kept in sync with `?tab=` in both directions via
  * `router.replace` (no history spam), and the per-tab panels.
  *
- * Deep-link contract (spec §5.6, as amended 2026-10-25): the 4 tab ids,
+ * Deep-link contract (spec §5.6, as amended 2026-10-25): the 5 tab ids,
  * the legacy `byoc` value resolving to `facebook`, a missing/unknown
  * value landing on `general`, and the `settings-tab-<id>` testids.
  * Credential panels keep reading `?notice=reconnect` themselves, as
@@ -51,6 +51,11 @@ const InstagramSettingsView = React.lazy(() =>
 const ThreadsSettingsView = React.lazy(() =>
   import('@/components/settings/threads-settings-view').then((m) => ({
     default: m.ThreadsSettingsView,
+  }))
+);
+const PostingSettingsView = React.lazy(() =>
+  import('@/components/settings/posting-settings-view').then((m) => ({
+    default: m.PostingSettingsView,
   }))
 );
 function TabPanelFallback() {
@@ -127,6 +132,11 @@ export function SettingsShell({ subdomain, initialTab }: Readonly<SettingsShellP
         <TabsContent value="threads">
           <React.Suspense fallback={<TabPanelFallback />}>
             <ThreadsSettingsView subdomain={subdomain} />
+          </React.Suspense>
+        </TabsContent>
+        <TabsContent value="posting">
+          <React.Suspense fallback={<TabPanelFallback />}>
+            <PostingSettingsView subdomain={subdomain} />
           </React.Suspense>
         </TabsContent>
       </Tabs>

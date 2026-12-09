@@ -1,5 +1,16 @@
 import { z } from 'zod';
+import { PostingDefaultsSchema, type PostingDefaults } from '@fbuploadpro/contracts';
 import { CredentialsStatusSchema } from './common';
+
+/**
+ * Spec 301: the global posting-defaults payload is the contracts
+ * `PostingDefaults` shape itself — the route returns the four values
+ * directly (no wrapper), and the save request is the same shape.
+ * The all-off value (`POSTING_DEFAULTS_OFF`, from contracts) is the
+ * fresh-user / no-row default.
+ */
+export const PostingSettingsResponseSchema = PostingDefaultsSchema;
+export type PostingSettingsResponse = PostingDefaults;
 
 /**
  * Settings resources (BYOC / per-platform app details).

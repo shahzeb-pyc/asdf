@@ -19,6 +19,10 @@ import {
 import { decryptToken } from '@fbuploadpro/contracts';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { workspaceCanPublishForDestination } from './entitlement.js';
+import {
+  withPostingDefaults,
+  type PostingDefaultsDb,
+} from './posting-defaults.js';
 
 /**
  * ADU worker tick — schedule intake + reel publish, on the minute tick.
@@ -1308,9 +1312,22 @@ export async function runAduTick(options: {
       created_at: now.toISOString(),
       updated_at: now.toISOString(),
     } as unknown as DatabaseUnifiedQueueItemRow;
+    // Spec 301: the same publish-time posting defaults as Schedule —
+    // ADU items are built fresh each tick with first_comment null, so
+    // the global comment and the reel caption start land here. The
+    // transform is in-memory only; nothing is written back to the job
+    // or the reel row. A settings-read failure never blocks the post.
+    const effectiveItem =
+      item.platform === 'facebook'
+        ? await withPostingDefaults(
+            supabase as unknown as PostingDefaultsDb,
+            item,
+            dest.workspace_id,
+          )
+        : item;
     let outcome;
     try {
-      outcome = await publisher.publish(item, dest, {
+      outcome = await publisher.publish(effectiveItem, dest, {
         accessToken: await decryptToken(acc.encrypted_access_token, masterKey),
         refreshToken: acc.encrypted_refresh_token
           ? await decryptToken(acc.encrypted_refresh_token, masterKey)

@@ -21,6 +21,17 @@ export interface DatabaseWorkspaceRow {
   updated_at: string;
 }
 
+/** Spec 301: one account-level posting-defaults row per user. */
+export interface DatabaseUserPostingSettingsRow {
+  user_id: string;
+  caption_start_enabled: boolean;
+  caption_start_text: string;
+  global_first_comment_enabled: boolean;
+  global_first_comment_text: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface DatabaseMediaFolderRow {
   id: string;
   user_id: string;
@@ -393,6 +404,11 @@ export interface Database {
         Row: DatabaseWorkspaceRow;
         Insert: Partial<DatabaseWorkspaceRow> & { owner_id: string; name: string; subdomain: string };
         Update: Partial<DatabaseWorkspaceRow>;
+      };
+      user_posting_settings: {
+        Row: DatabaseUserPostingSettingsRow;
+        Insert: Partial<DatabaseUserPostingSettingsRow> & { user_id: string };
+        Update: Partial<DatabaseUserPostingSettingsRow>;
       };
       media_folders: {
         Row: DatabaseMediaFolderRow;

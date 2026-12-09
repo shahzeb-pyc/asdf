@@ -26,6 +26,7 @@ export * from './domain/countik-video.js';
 export * from './scheduling.js';
 export * from './domain/dispatcher.js';
 export * from './domain/publishing.js';
+export * from './domain/posting-settings.js';
 export * from './domain/insights.js';
 export * from './domain/analytics.js';
 export * from './domain/auth.js';

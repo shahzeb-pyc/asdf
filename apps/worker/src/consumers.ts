@@ -34,6 +34,7 @@ import {
   refreshFacebookAccounts,
   type InsightsAccountsRefreshMessage,
 } from './insights-accounts-refresh.js';
+import { withPostingDefaults } from './posting-defaults.js';
 
 // ==========================================
 // Queue consumers (spec 121 Scope 5) + DLQ consumers (Scope 6)
@@ -834,7 +835,19 @@ async function processPublishMessage(
     tokenExpiresAt: account.token_expires_at ?? null,
   };
 
-  let outcome = await publisher.publish(item, destination, tokens);
+  // Spec 301: account-level posting defaults (caption start + global
+  // first comment) apply at publish time, so posts already queued pick
+  // up a setting changed after queueing. Facebook only; other
+  // platforms publish their stored item unchanged. The transform runs
+  // once, on the stored item, before the first publish call — the BG5
+  // retry below re-publishes this same effective item, never a second
+  // transform. A settings-read failure never blocks the post (the
+  // loader logs loudly and returns the stored item).
+  let publishItem = item;
+  if (item.platform === 'facebook') {
+    publishItem = await withPostingDefaults(deps.db, item, destination.workspace_id);
+  }
+  let outcome = await publisher.publish(publishItem, destination, tokens);
 
   // Audit BG5: a 190 against the stored page token is retried
   // ONCE with a token re-discovered from the live user token.
@@ -892,7 +905,7 @@ async function processPublishMessage(
           err
         );
       }
-      outcome = await publisher.publish(item, destination, {
+      outcome = await publisher.publish(publishItem, destination, {
         ...tokens,
         destinationToken: freshToken,
       });
