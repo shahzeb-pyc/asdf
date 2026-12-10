@@ -531,6 +531,49 @@ export async function ensureAduDestination(
 }
 
 /**
+ * Restores a disconnected ADU destination through live discovery
+ * (spec 308): re-discovers the owning account's Facebook pages,
+ * finds the page by its Facebook page id, and runs
+ * `ensureAduDestination` so the row comes back with a fresh
+ * encrypted page token and status `active`. A page the account no
+ * longer returns, or one that returns no token, is refused — the
+ * destination is left disconnected, never force-flipped. A
+ * tokenless active page can never publish, so flipping status
+ * without a token is not an option here.
+ *
+ * The caller passes the destination's OWN account id: a page under
+ * two accounts is two separate rows, and the upsert keys on
+ * (`account_id`, `external_destination_id`, `section`).
+ */
+export async function restoreDisconnectedAduDestination(
+  supabase: SupabaseClient,
+  workspaceId: string,
+  destination: { id: string; account_id: string; external_destination_id: string },
+): Promise<{ ok: true; destinationId: string } | { ok: false; error: string }> {
+  const fetched = await fetchAduAccountDiscoveredPages(
+    supabase,
+    workspaceId,
+    destination.account_id,
+  );
+  if (!fetched.ok) return { ok: false, error: fetched.error };
+  const page = fetched.pages.find((p) => p.fbPageId === destination.external_destination_id);
+  if (!page) {
+    return {
+      ok: false,
+      error: 'That Facebook page was not found on this account.',
+    };
+  }
+  const ensured = await ensureAduDestination(
+    supabase,
+    workspaceId,
+    destination.account_id,
+    page,
+  );
+  if (!ensured.ok) return { ok: false, error: ensured.error };
+  return { ok: true, destinationId: ensured.destinationId };
+}
+
+/**
  * The analytics values a wipe preserves, so a re-add can seed the
  * fresh config with them (spec 307 decisions 3 + e). The same values
  * live on the `destinations` row too (the Analytics page prefers

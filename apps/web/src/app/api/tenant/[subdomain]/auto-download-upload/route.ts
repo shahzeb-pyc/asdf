@@ -17,6 +17,7 @@ import {
   ensureAduDestination,
   fetchAduAccountDiscoveredPages,
   registerAduConfigUsage,
+  restoreDisconnectedAduDestination,
   wipeAduConfigData,
   aduMissingTable,
   aduRpcMissing,
@@ -396,7 +397,7 @@ async function createOne(
   if (!username) return { ok: false, error: 'Enter a source username.' };
   const { data: destination, error: destError } = await supabase
     .from('destinations')
-    .select('id, avatar_url, metadata, status')
+    .select('id, avatar_url, metadata, status, account_id, external_destination_id')
     .eq('workspace_id', workspaceId)
     .eq('id', input.destinationId)
     .eq('platform', 'facebook')
@@ -419,6 +420,55 @@ async function createOne(
   const readdable =
     (destination as { status?: unknown }).status === 'disconnected' &&
     metadata.fb_status !== 'paused';
+  // Spec 308: a disconnected page is restored through LIVE
+  // discovery before anything else is created — the account's pages
+  // are re-fetched from Facebook and the destination is ensured
+  // with a fresh encrypted page token and status `active`. A
+  // tokenless active page can never publish, so the restore runs
+  // FIRST: a restore failure fails loud with nothing created and
+  // the stale config left intact for a retry, while a wipe failure
+  // after a successful restore leaves the page tokened and active
+  // (the retry then succeeds from there). The restore re-reads the
+  // destination afterwards, so the config below seeds followers
+  // from the FRESH row (spec 307 decision e): baseline kept,
+  // current refreshed from Facebook.
+  let seedMetadata = metadata;
+  if (readdable) {
+    const accountId = (destination as { account_id?: unknown }).account_id;
+    const externalId = (destination as { external_destination_id?: unknown })
+      .external_destination_id;
+    if (
+      typeof accountId !== 'string' ||
+      !accountId ||
+      typeof externalId !== 'string' ||
+      !externalId
+    ) {
+      return {
+        ok: false,
+        error: 'This page could not be reconnected. Please remove it and add it again from Facebook.',
+      };
+    }
+    const restored = await restoreDisconnectedAduDestination(supabase, workspaceId, {
+      id: input.destinationId,
+      account_id: accountId,
+      external_destination_id: externalId,
+    });
+    if (!restored.ok) {
+      return { ok: false, error: restored.error };
+    }
+    const { data: fresh, error: freshError } = await supabase
+      .from('destinations')
+      .select('id, avatar_url, metadata, status')
+      .eq('workspace_id', workspaceId)
+      .eq('id', input.destinationId)
+      .eq('platform', 'facebook')
+      .eq('section', 'adu')
+      .maybeSingle();
+    if (freshError || !fresh) {
+      return { ok: false, error: 'Could not add this page. Please try again.' };
+    }
+    seedMetadata = (fresh.metadata ?? {}) as Record<string, unknown>;
+  }
   // Any pre-fix leftovers (a config + queued reels + published job
   // history left behind by a removal that predates the wipe) are
   // cleared before the new config is created, so the page behaves
@@ -457,14 +507,14 @@ async function createOne(
   // seeded both from current_followers, which zeroed the gained
   // count on every re-add.
   const startingFollowers =
-    typeof metadata.starting_followers === 'number'
-      ? metadata.starting_followers
-      : typeof metadata.current_followers === 'number'
-        ? metadata.current_followers
+    typeof seedMetadata.starting_followers === 'number'
+      ? seedMetadata.starting_followers
+      : typeof seedMetadata.current_followers === 'number'
+        ? seedMetadata.current_followers
         : 0;
   const currentFollowers =
-    typeof metadata.current_followers === 'number'
-      ? metadata.current_followers
+    typeof seedMetadata.current_followers === 'number'
+      ? seedMetadata.current_followers
       : startingFollowers;
   const { data, error } = await supabase
     .from('adu_configs')

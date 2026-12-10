@@ -14,13 +14,16 @@
  * stand-in; only the tenant context is mocked (same pattern as the
  * Threads ADU route tests).
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { NextRequest } from 'next/server';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { decryptToken, encryptToken, getTokenEncryptionKey } from '@fbuploadpro/contracts';
 
-const mocks = vi.hoisted(() => ({
-  aduContext: vi.fn(),
-}));
+const mocks = vi.hoisted(() => {
+  return {
+    aduContext: vi.fn(),
+  };
+});
 
 vi.mock('@/lib/server/adu', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/server/adu')>()),
@@ -527,10 +530,18 @@ describe('ADU add POST — re-add starts fresh (spec 307)', () => {
 
     constructor(
       private readonly table: PostRow[],
-      private readonly op: 'select' | 'insert' | 'delete',
+      private readonly op: 'select' | 'insert' | 'delete' | 'upsert' | 'update',
       private readonly payload: PostRow | PostRow[] | null,
       private readonly tableName: string,
-      private readonly hooks: { failDeletesOn: Set<string>; idSeq: () => string },
+      private readonly hooks: {
+        failDeletesOn: Set<string>;
+        idSeq: () => string;
+        // Spec 308: fail the Nth select on `destinations` (1-based).
+        // Lets one test prove the re-read after a restore fails loud
+        // (load = 1, ensure's load = 2, re-read = 3).
+        failDestinationSelectAt: number | null;
+        destinationSelectCount: number;
+      },
     ) {}
 
     select(): this {
@@ -539,6 +550,11 @@ describe('ADU add POST — re-add starts fresh (spec 307)', () => {
 
     eq(key: string, value: unknown): this {
       this.filters.push((row) => row[key] === value);
+      return this;
+    }
+
+    in(key: string, values: unknown[]): this {
+      this.filters.push((row) => values.includes(row[key]));
       return this;
     }
 
@@ -557,6 +573,46 @@ describe('ADU add POST — re-add starts fresh (spec 307)', () => {
     }
 
     private run(): { data: unknown; error: { code: string } | null } {
+      if (this.op === 'upsert') {
+        // Spec 308: ensureAduDestination upserts on
+        // (account_id, external_destination_id, section) — an
+        // existing row is merged in place, a new one is inserted.
+        const rows = Array.isArray(this.payload) ? this.payload : [this.payload as PostRow];
+        const conflictKeys = ['account_id', 'external_destination_id', 'section'];
+        const upserted = rows.map((row) => {
+          const existing = this.table.find((e) =>
+            conflictKeys.every((key) => e[key] === row[key]),
+          );
+          if (existing) {
+            Object.assign(existing, row);
+            return { ...existing };
+          }
+          const fresh: PostRow = { id: this.hooks.idSeq(), ...row };
+          this.table.push(fresh);
+          return { ...fresh };
+        });
+        if (this.mode === 'single') return { data: upserted[0] ?? null, error: null };
+        return { data: upserted, error: null };
+      }
+      if (this.op === 'update') {
+        const affected = this.table.filter((row) => this.matches(row));
+        for (const row of affected) {
+          Object.assign(row, this.payload);
+        }
+        return { data: affected.map((row) => ({ ...row })), error: null };
+      }
+      if (this.op === 'select' && this.tableName === 'destinations') {
+        // Spec 308: the re-read after a restore is a destinations
+        // select like any other — failing the Nth one proves the
+        // route fails loud instead of seeding from a missing row.
+        this.hooks.destinationSelectCount += 1;
+        if (
+          this.hooks.failDestinationSelectAt !== null &&
+          this.hooks.destinationSelectCount === this.hooks.failDestinationSelectAt
+        ) {
+          return { data: null, error: { code: 'PGRST301' } };
+        }
+      }
       if (this.op === 'insert') {
         const rows = Array.isArray(this.payload) ? this.payload : [this.payload as PostRow];
         if (this.tableName === 'adu_configs') {
@@ -617,6 +673,8 @@ describe('ADU add POST — re-add starts fresh (spec 307)', () => {
     const hooks = {
       failDeletesOn: new Set<string>(),
       idSeq: () => `post-fake-${++seq}`,
+      failDestinationSelectAt: null as number | null,
+      destinationSelectCount: 0,
     };
     const client = {
       from(table: string) {
@@ -625,6 +683,10 @@ describe('ADU add POST — re-add starts fresh (spec 307)', () => {
           select: () => new PostFakeQuery(rows, 'select', null, table, hooks),
           insert: (payload: PostRow | PostRow[]) =>
             new PostFakeQuery(rows, 'insert', payload, table, hooks),
+          update: (payload: PostRow) =>
+            new PostFakeQuery(rows, 'update', payload, table, hooks),
+          upsert: (payload: PostRow | PostRow[]) =>
+            new PostFakeQuery(rows, 'upsert', payload, table, hooks),
           delete: () => new PostFakeQuery(rows, 'delete', null, table, hooks),
         };
       },
@@ -648,6 +710,8 @@ describe('ADU add POST — re-add starts fresh (spec 307)', () => {
       platform: 'facebook',
       section: 'adu',
       status: 'disconnected',
+      account_id: 'acc-1',
+      external_destination_id: 'page-1',
       metadata: { starting_followers: 100, current_followers: 150 },
       ...overrides,
     });
@@ -708,15 +772,65 @@ describe('ADU add POST — re-add starts fresh (spec 307)', () => {
     });
   }
 
+  /**
+   * Spec 308: the restore path runs the REAL discovery + ensure
+   * functions, so the tests seed a real (encrypted) Facebook
+   * account token and stub global fetch to answer for Facebook's
+   * Graph API. The account token is the dev fallback key's
+   * encryption of 'user-token' — the same key the real decryption
+   * path uses under test.
+   */
+  async function seedAccount(tables: Record<string, PostRow[]>) {
+    const encrypted = await encryptToken('user-token', getTokenEncryptionKey());
+    tables['social_accounts'] = [
+      {
+        id: 'acc-1',
+        workspace_id: WS_ID,
+        platform: 'facebook',
+        status: 'active',
+        encrypted_access_token: encrypted,
+      },
+    ];
+  }
+
+  function graphPage(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 'page-1',
+      name: 'Test Page',
+      category: 'Digital creator',
+      tasks: [],
+      access_token: 'fresh-page-token',
+      followers_count: 180,
+      picture: { data: { url: null } },
+      ...overrides,
+    };
+  }
+
+  function stubGraph(pages: unknown[], status = 200) {
+    const fetchMock = vi.fn(async () => ({
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => ({ data: pages }),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
   beforeEach(() => {
     vi.clearAllMocks();
     vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it('re-add with pre-fix leftovers wipes them and seeds followers + analytics', async () => {
     const { client, tables } = makePostFake();
     seedDestination(tables, {});
     seedStaleConfig(tables);
+    await seedAccount(tables);
+    stubGraph([graphPage()]);
     mockPostContext(client);
 
     const res = await POST(postAddRequest(DEST_ID), getParams());
@@ -732,11 +846,13 @@ describe('ADU add POST — re-add starts fresh (spec 307)', () => {
     expect(configs[0]).toMatchObject({
       source_username: 'newsource',
       status: 'active',
-      // Decision (e): the OLD baseline (100) is kept, the current
-      // count (150) is refreshed — followers gained (50) stays
-      // visible instead of zeroing.
+      // Decision (e): the OLD baseline (100) is kept. Spec 308: the
+      // re-add now restores via live discovery, so the current count
+      // is refreshed from Facebook (180 in the mock) instead of the
+      // last known total (150) — followers gained (80) stays visible
+      // instead of zeroing.
       starting_followers: 100,
-      current_followers: 150,
+      current_followers: 180,
       // Decision 3: the old config's analytics seed the new row.
       analytics_1d: { views: 10 },
       analytics_7d: { views: 70 },
@@ -811,6 +927,8 @@ describe('ADU add POST — re-add starts fresh (spec 307)', () => {
     seedDestination(tables, {});
     seedStaleConfig(tables);
     hooks.failDeletesOn.add('adu_posting_jobs');
+    await seedAccount(tables);
+    stubGraph([graphPage()]);
     mockPostContext(client);
 
     const res = await POST(postAddRequest(DEST_ID), getParams());
@@ -825,4 +943,264 @@ describe('ADU add POST — re-add starts fresh (spec 307)', () => {
     expect(tables['adu_posting_jobs']).toHaveLength(3);
     expect(tables['adu_reels']).toHaveLength(3);
   });
+/**
+ * ADU add POST — re-add of a disconnected page restores its token
+ * (spec 308). The tests below run the REAL restore path end to
+ * end: the route calls the real restoreDisconnectedAduDestination,
+ * which runs the real discovery (global fetch stubbed to answer
+ * for Facebook) and the real ensureAduDestination against the
+ * in-memory tables. The dead-page test must FAIL on the pre-fix
+ * code (the destination stays disconnected and tokenless while the
+ * config is created anyway) and pass with the fix. The stored
+ * token is asserted by decrypting it — a placeholder string would
+ * not pass.
+ */
+describe('ADU add POST — re-add restores a disconnected page (spec 308)', () => {
+  type PostRow = Record<string, unknown>;
+
+  function postBulkAddRequest(destinationId: string): NextRequest {
+    return new NextRequest('http://localhost/api/tenant/ws1/auto-download-upload', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        items: [
+          {
+            destinationId,
+            sourcePlatform: 'tiktok',
+            sourceUsername: 'newsource',
+          },
+        ],
+        timezone: 'Asia/Karachi',
+        postsPerDay: 2,
+        scheduleType: 'dailyrandom',
+      }),
+    });
+  }
+
+  function destinationRow(tables: Record<string, PostRow[]>) {
+    return tables['destinations'].find((row) => row['id'] === DEST_ID);
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  it('re-add of a disconnected page ends with a live token + active destination', async () => {
+    const { client, tables } = makePostFake();
+    seedDestination(tables, {});
+    seedStaleConfig(tables);
+    await seedAccount(tables);
+    stubGraph([graphPage()]);
+    mockPostContext(client);
+
+    const res = await POST(postAddRequest(DEST_ID), getParams());
+    const body = await res.json();
+    expect(res.status).toBe(201);
+    expect(typeof body.id).toBe('string');
+
+    // The destination was restored, not just left disconnected:
+    // active, fresh encrypted token (decrypts to the live one),
+    // current followers refreshed from Facebook (180).
+    const dest = destinationRow(tables);
+    expect(dest?.['status']).toBe('active');
+    const stored = dest?.['encrypted_destination_token'] as string;
+    expect(stored).not.toBe('fresh-page-token');
+    expect(await decryptToken(stored, getTokenEncryptionKey())).toBe('fresh-page-token');
+    expect(
+      (dest?.['metadata'] as Record<string, unknown>)['current_followers'],
+    ).toBe(180);
+    // The config is brand-new (spec 307 wipe) and seeded from the
+    // FRESH metadata: old baseline kept, current refreshed.
+    const configs = tables['adu_configs'].filter((row) => row['destination_id'] === DEST_ID);
+    expect(configs).toHaveLength(1);
+    expect(configs[0]?.['id']).not.toBe(STALE_CONFIG_ID);
+    expect(configs[0]).toMatchObject({
+      source_username: 'newsource',
+      status: 'active',
+      starting_followers: 100,
+      current_followers: 180,
+    });
+    expect(tables['adu_posting_jobs'].map((row) => row['id'])).toEqual(['job-3']);
+    expect(tables['adu_reels'].map((row) => row['id'])).toEqual(['reel-3']);
+  });
+
+  it('a dead account token fails loud and creates nothing', async () => {
+    const { client, tables } = makePostFake();
+    seedDestination(tables, {});
+    seedStaleConfig(tables);
+    await seedAccount(tables);
+    stubGraph([], 401);
+    mockPostContext(client);
+
+    const res = await POST(postAddRequest(DEST_ID), getParams());
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'Failed to query Facebook Graph API.' });
+    // Nothing created, nothing wiped, destination untouched — the
+    // retry can succeed once the account is reconnected.
+    expect(tables['adu_configs'].map((row) => row['id'])).toEqual([
+      STALE_CONFIG_ID,
+      OTHER_CONFIG_ID,
+    ]);
+    expect(tables['adu_posting_jobs']).toHaveLength(3);
+    expect(tables['adu_reels']).toHaveLength(3);
+    expect(destinationRow(tables)?.['status']).toBe('disconnected');
+    expect(destinationRow(tables)?.['encrypted_destination_token']).toBeUndefined();
+  });
+
+  it('a page the account no longer returns fails loud and creates nothing', async () => {
+    const { client, tables } = makePostFake();
+    seedDestination(tables, {});
+    seedStaleConfig(tables);
+    await seedAccount(tables);
+    stubGraph([]);
+    mockPostContext(client);
+
+    const res = await POST(postAddRequest(DEST_ID), getParams());
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      error: 'That Facebook page was not found on this account.',
+    });
+    expect(tables['adu_configs'].map((row) => row['id'])).toEqual([
+      STALE_CONFIG_ID,
+      OTHER_CONFIG_ID,
+    ]);
+    expect(destinationRow(tables)?.['status']).toBe('disconnected');
+  });
+
+  it('a page that returns no token is refused and creates nothing', async () => {
+    const { client, tables } = makePostFake();
+    seedDestination(tables, {});
+    seedStaleConfig(tables);
+    await seedAccount(tables);
+    stubGraph([graphPage({ access_token: null })]);
+    mockPostContext(client);
+
+    const res = await POST(postAddRequest(DEST_ID), getParams());
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      error:
+        'This page did not return a page token from Facebook and was not added: page-1.',
+    });
+    expect(tables['adu_configs'].map((row) => row['id'])).toEqual([
+      STALE_CONFIG_ID,
+      OTHER_CONFIG_ID,
+    ]);
+    expect(destinationRow(tables)?.['status']).toBe('disconnected');
+    expect(destinationRow(tables)?.['encrypted_destination_token']).toBeUndefined();
+  });
+
+  it('a connected re-add never calls discovery', async () => {
+    const { client, tables } = makePostFake();
+    seedDestination(tables, { status: 'active' });
+    seedStaleConfig(tables);
+    const fetchMock = stubGraph([graphPage()]);
+    mockPostContext(client);
+
+    const res = await POST(postAddRequest(DEST_ID), getParams());
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'This page is already configured.' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('bulk add restores a disconnected page exactly like the single add', async () => {
+    const { client, tables } = makePostFake();
+    seedDestination(tables, {});
+    seedStaleConfig(tables);
+    await seedAccount(tables);
+    stubGraph([graphPage()]);
+    mockPostContext(client);
+
+    const res = await POST(postBulkAddRequest(DEST_ID), getParams());
+    const body = await res.json();
+    expect(res.status).toBe(201);
+    expect(body.failed).toEqual([]);
+    expect(body.created).toHaveLength(1);
+    const dest = destinationRow(tables);
+    expect(dest?.['status']).toBe('active');
+    const stored = dest?.['encrypted_destination_token'] as string;
+    expect(await decryptToken(stored, getTokenEncryptionKey())).toBe('fresh-page-token');
+    const configs = tables['adu_configs'].filter((row) => row['destination_id'] === DEST_ID);
+    expect(configs).toHaveLength(1);
+    expect(configs[0]?.['id']).not.toBe(STALE_CONFIG_ID);
+  });
+
+  it('a wipe failure after a successful restore leaves the destination restored', async () => {
+    const { client, tables, hooks } = makePostFake();
+    seedDestination(tables, {});
+    seedStaleConfig(tables);
+    hooks.failDeletesOn.add('adu_posting_jobs');
+    await seedAccount(tables);
+    stubGraph([graphPage()]);
+    mockPostContext(client);
+
+    const res = await POST(postAddRequest(DEST_ID), getParams());
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'Could not add this page. Please try again.' });
+    // The restore already happened (strictly an improvement: the
+    // page is tokened and active again) while the stale config,
+    // jobs and reels survive untouched for a retry — and the retry
+    // succeeds from there, because the destination is already live.
+    const dest = destinationRow(tables);
+    expect(dest?.['status']).toBe('active');
+    const stored = dest?.['encrypted_destination_token'] as string;
+    expect(await decryptToken(stored, getTokenEncryptionKey())).toBe('fresh-page-token');
+    expect(tables['adu_configs'].map((row) => row['id'])).toEqual([
+      STALE_CONFIG_ID,
+      OTHER_CONFIG_ID,
+    ]);
+    expect(tables['adu_posting_jobs']).toHaveLength(3);
+    expect(tables['adu_reels']).toHaveLength(3);
+  });
+
+  it('a re-add with no account or page id fails loud and creates nothing', async () => {
+    const { client, tables } = makePostFake();
+    // A destination row that somehow lost its account / page ids
+    // cannot be re-discovered — refuse it instead of guessing.
+    seedDestination(tables, { account_id: undefined, external_destination_id: undefined });
+    seedStaleConfig(tables);
+    await seedAccount(tables);
+    stubGraph([graphPage()]);
+    mockPostContext(client);
+
+    const res = await POST(postAddRequest(DEST_ID), getParams());
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      error: 'This page could not be reconnected. Please remove it and add it again from Facebook.',
+    });
+    expect(tables['adu_configs'].map((row) => row['id'])).toEqual([
+      STALE_CONFIG_ID,
+      OTHER_CONFIG_ID,
+    ]);
+    expect(destinationRow(tables)?.['status']).toBe('disconnected');
+  });
+
+  it('a re-read failure after a successful restore fails loud and creates nothing', async () => {
+    const { client, tables, hooks } = makePostFake();
+    seedDestination(tables, {});
+    seedStaleConfig(tables);
+    await seedAccount(tables);
+    stubGraph([graphPage()]);
+    // Destinations selects in this flow: the load (1), ensure's
+    // load (2), the re-read (3) — failing the third proves the
+    // route fails loud instead of seeding from a missing row.
+    hooks.failDestinationSelectAt = 3;
+    mockPostContext(client);
+
+    const res = await POST(postAddRequest(DEST_ID), getParams());
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'Could not add this page. Please try again.' });
+    // The restore itself happened (the destination is tokened and
+    // active, so a retry succeeds from there); nothing was created
+    // and the stale config survives for the retry.
+    const dest = destinationRow(tables);
+    expect(dest?.['status']).toBe('active');
+    const stored = dest?.['encrypted_destination_token'] as string;
+    expect(await decryptToken(stored, getTokenEncryptionKey())).toBe('fresh-page-token');
+    expect(tables['adu_configs'].map((row) => row['id'])).toEqual([
+      STALE_CONFIG_ID,
+      OTHER_CONFIG_ID,
+    ]);
+  });
+});
 });
