@@ -533,7 +533,15 @@ describe('ADU add POST — re-add starts fresh (spec 307)', () => {
       private readonly op: 'select' | 'insert' | 'delete' | 'upsert' | 'update',
       private readonly payload: PostRow | PostRow[] | null,
       private readonly tableName: string,
-      private readonly hooks: { failDeletesOn: Set<string>; idSeq: () => string },
+      private readonly hooks: {
+        failDeletesOn: Set<string>;
+        idSeq: () => string;
+        // Spec 308: fail the Nth select on `destinations` (1-based).
+        // Lets one test prove the re-read after a restore fails loud
+        // (load = 1, ensure's load = 2, re-read = 3).
+        failDestinationSelectAt: number | null;
+        destinationSelectCount: number;
+      },
     ) {}
 
     select(): this {
@@ -592,6 +600,18 @@ describe('ADU add POST — re-add starts fresh (spec 307)', () => {
           Object.assign(row, this.payload);
         }
         return { data: affected.map((row) => ({ ...row })), error: null };
+      }
+      if (this.op === 'select' && this.tableName === 'destinations') {
+        // Spec 308: the re-read after a restore is a destinations
+        // select like any other — failing the Nth one proves the
+        // route fails loud instead of seeding from a missing row.
+        this.hooks.destinationSelectCount += 1;
+        if (
+          this.hooks.failDestinationSelectAt !== null &&
+          this.hooks.destinationSelectCount === this.hooks.failDestinationSelectAt
+        ) {
+          return { data: null, error: { code: 'PGRST301' } };
+        }
       }
       if (this.op === 'insert') {
         const rows = Array.isArray(this.payload) ? this.payload : [this.payload as PostRow];
@@ -653,6 +673,8 @@ describe('ADU add POST — re-add starts fresh (spec 307)', () => {
     const hooks = {
       failDeletesOn: new Set<string>(),
       idSeq: () => `post-fake-${++seq}`,
+      failDestinationSelectAt: null as number | null,
+      destinationSelectCount: 0,
     };
     const client = {
       from(table: string) {
@@ -1129,6 +1151,56 @@ describe('ADU add POST — re-add restores a disconnected page (spec 308)', () =
     ]);
     expect(tables['adu_posting_jobs']).toHaveLength(3);
     expect(tables['adu_reels']).toHaveLength(3);
+  });
+
+  it('a re-add with no account or page id fails loud and creates nothing', async () => {
+    const { client, tables } = makePostFake();
+    // A destination row that somehow lost its account / page ids
+    // cannot be re-discovered — refuse it instead of guessing.
+    seedDestination(tables, { account_id: undefined, external_destination_id: undefined });
+    seedStaleConfig(tables);
+    await seedAccount(tables);
+    stubGraph([graphPage()]);
+    mockPostContext(client);
+
+    const res = await POST(postAddRequest(DEST_ID), getParams());
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      error: 'This page could not be reconnected. Please remove it and add it again from Facebook.',
+    });
+    expect(tables['adu_configs'].map((row) => row['id'])).toEqual([
+      STALE_CONFIG_ID,
+      OTHER_CONFIG_ID,
+    ]);
+    expect(destinationRow(tables)?.['status']).toBe('disconnected');
+  });
+
+  it('a re-read failure after a successful restore fails loud and creates nothing', async () => {
+    const { client, tables, hooks } = makePostFake();
+    seedDestination(tables, {});
+    seedStaleConfig(tables);
+    await seedAccount(tables);
+    stubGraph([graphPage()]);
+    // Destinations selects in this flow: the load (1), ensure's
+    // load (2), the re-read (3) — failing the third proves the
+    // route fails loud instead of seeding from a missing row.
+    hooks.failDestinationSelectAt = 3;
+    mockPostContext(client);
+
+    const res = await POST(postAddRequest(DEST_ID), getParams());
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'Could not add this page. Please try again.' });
+    // The restore itself happened (the destination is tokened and
+    // active, so a retry succeeds from there); nothing was created
+    // and the stale config survives for the retry.
+    const dest = destinationRow(tables);
+    expect(dest?.['status']).toBe('active');
+    const stored = dest?.['encrypted_destination_token'] as string;
+    expect(await decryptToken(stored, getTokenEncryptionKey())).toBe('fresh-page-token');
+    expect(tables['adu_configs'].map((row) => row['id'])).toEqual([
+      STALE_CONFIG_ID,
+      OTHER_CONFIG_ID,
+    ]);
   });
 });
 });
