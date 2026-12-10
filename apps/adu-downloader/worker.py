@@ -17,8 +17,8 @@ from config import (
     R2_UPLOAD_CHUNK_BYTES,
     RESOLVE_BACKOFF_SECONDS,
     RESOLVE_MIN_INTERVAL_SECONDS,
-    RESOLVE_PROXY_URL,
     STALE_MINUTES,
+    TIKTOK_RESOLVE_PROXY_POOL,
     public_url_for_key,
 )
 from idle_backoff import next_idle_wait_seconds
@@ -38,28 +38,30 @@ from r2_upload import object_key, upload_file
 from resolve_pacing import ResolvePacer
 from sources import source_url
 from tiktok_download import TikTokDeps, TikTokDownloadFailure, download_tiktok_reel
-from tiktok_resolve import DownloadFailure, build_resolve_opener
+from tiktok_resolve import DownloadFailure, build_rotating_resolve_opener
 
 log = logging.getLogger(LOGGER_NAME)
 
 
 def _build_tiktok_deps():
-    """Build the TikTok resolve opener + pacer once. Returns None (and
-    logs loudly) when the resolve proxy is not configured: TikTok
+    """Build the TikTok resolve opener + pacer once. The opener rotates
+    round-robin across the residential proxy pool (owner order
+    2026-12-10: the rotating DataImpulse proxy is out of traffic).
+    Returns None (and logs loudly) when the pool is empty: TikTok
     claiming is then disabled and the non-TikTok service keeps running."""
-    if not RESOLVE_PROXY_URL:
+    if not TIKTOK_RESOLVE_PROXY_POOL:
         log.error(
             json.dumps(
                 {
-                    "event": "tiktok_resolve_proxy_missing",
-                    "message": "RESOLVE_PROXY_URL is not set; TikTok claiming disabled",
+                    "event": "tiktok_resolve_pool_missing",
+                    "message": "INSTAGRAM_PROXIES is empty; TikTok claiming disabled",
                 }
             )
         )
         return None
     try:
         return TikTokDeps(
-            opener=build_resolve_opener(RESOLVE_PROXY_URL),
+            opener=build_rotating_resolve_opener(TIKTOK_RESOLVE_PROXY_POOL),
             pacer=ResolvePacer(RESOLVE_MIN_INTERVAL_SECONDS, RESOLVE_BACKOFF_SECONDS),
         )
     except Exception:
@@ -173,13 +175,13 @@ def _process_one_tiktok(row: dict, tiktok_deps) -> None:
     )
 
     if tiktok_deps is None:
-        # The loop claims zero TikTok rows without a resolve proxy, so
+        # The loop claims zero TikTok rows without the resolve pool, so
         # this should not happen; if it does, leave the row `processing`
         # (stale reset returns it) rather than burning a retry.
         log.error(
             json.dumps(
                 {
-                    "event": "tiktok_resolve_proxy_missing",
+                    "event": "tiktok_resolve_pool_missing",
                     "reel_internal_id": reel_id,
                     "reel_id": reel_external_id,
                 }
@@ -523,7 +525,7 @@ def main() -> None:
                 "aria2_max_connection": ARIA2_MAX_CONNECTION,
                 "aria2_split": ARIA2_SPLIT,
                 "r2_upload_chunk_bytes": R2_UPLOAD_CHUNK_BYTES,
-                "resolve_proxy_configured": bool(RESOLVE_PROXY_URL),
+                "tiktok_resolve_pool_size": len(TIKTOK_RESOLVE_PROXY_POOL),
                 "resolve_min_interval_seconds": RESOLVE_MIN_INTERVAL_SECONDS,
                 "resolve_backoff_seconds": RESOLVE_BACKOFF_SECONDS,
             }

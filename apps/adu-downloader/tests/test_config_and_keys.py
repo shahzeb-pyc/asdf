@@ -39,10 +39,12 @@ def test_env_bounds_clamp(monkeypatch):
 
 
 def test_resolve_proxy_defaults_to_none_and_tunables_are_bounded(monkeypatch):
-    # No RESOLVE_PROXY_URL in CI/dev: TikTok claiming must be disabled,
-    # not crash at import. The value itself is never asserted (it is a
-    # server-side secret, never present here).
+    # No INSTAGRAM_PROXIES in CI/dev: the TikTok resolve pool is empty,
+    # so TikTok claiming must be disabled, not crash at import. The
+    # values themselves are never asserted (server-side secrets, never
+    # present here).
     assert config.RESOLVE_PROXY_URL is None
+    assert config.TIKTOK_RESOLVE_PROXY_POOL == []
     assert config.RESOLVE_MIN_INTERVAL_SECONDS == 2
     assert config.RESOLVE_BACKOFF_SECONDS == 120
     monkeypatch.setenv("ADU_RESOLVE_MIN_INTERVAL_SECONDS", "9999")

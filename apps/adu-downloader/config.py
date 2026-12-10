@@ -192,23 +192,24 @@ def direct_env() -> dict:
         env.pop(var, None)
     return env
 
-# Owner-supplied rotating residential proxy for TikTok resolve +
-# Countik calls ONLY (never downloads: it fetches links, the file
-# download stays direct). The value lives in the server .env (mode
-# 600) and is never recorded anywhere else. Empty means TikTok
-# claiming is disabled (the worker logs loudly and claims zero TikTok
-# rows) — the other platforms keep running. Instagram metadata uses
-# it only as the fallback when INSTAGRAM_PROXY_POOL is empty
-# (spec 194 behaviour); with a pool configured, Instagram metadata
-# never touches this proxy.
+# Owner-supplied rotating residential proxy (DataImpulse). TikTok
+# resolve + Countik NO LONGER use it (owner order 2026-12-10: the
+# tunnel is out of traffic) — they rotate across
+# TIKTOK_RESOLVE_PROXY_POOL below. The value stays in the server .env
+# (mode 600), untouched, and is never recorded anywhere else: it
+# remains the Instagram metadata fallback when INSTAGRAM_PROXY_POOL
+# is empty (spec 194 behaviour); with a pool configured, Instagram
+# metadata never touches this proxy.
 RESOLVE_PROXY_URL = os.environ.get("RESOLVE_PROXY_URL", "").strip() or None
 
-# Instagram metadata proxy pool: owner-supplied residential proxies
-# (Doppler secret INSTAGRAM_PROXIES in prd, comma-separated proxy
-# URLs), Instagram metadata ONLY — TikTok resolve stays on
-# RESOLVE_PROXY_URL above. The value lives in the server .env (mode
-# 600) and is never recorded anywhere else. Unset -> empty pool and
-# the Instagram branch falls back to RESOLVE_PROXY_URL (spec 194).
+# Residential proxy pool: owner-supplied proxies (Doppler secret
+# INSTAGRAM_PROXIES in prd, comma-separated proxy URLs). Shared by
+# Instagram metadata AND TikTok resolve + Countik (owner order
+# 2026-12-10): TikTok rotates round-robin across the full pool, never
+# a single IP. The value lives in the server .env (mode 600) and is
+# never recorded anywhere else. Unset -> empty pool: the Instagram
+# branch falls back to RESOLVE_PROXY_URL (spec 194) and TikTok
+# claiming is disabled (the worker logs loudly).
 def parse_instagram_proxy_pool(raw: str) -> list[str]:
     """Parse the INSTAGRAM_PROXIES value: split on commas, strip
     whitespace, drop empties. A value that is set but parses to
@@ -223,6 +224,10 @@ def parse_instagram_proxy_pool(raw: str) -> list[str]:
 
 
 INSTAGRAM_PROXY_POOL = parse_instagram_proxy_pool(os.environ.get("INSTAGRAM_PROXIES", ""))
+
+# TikTok resolve + Countik rotate across this pool (same list object
+# as INSTAGRAM_PROXY_POOL — one pool, shared, never a single IP).
+TIKTOK_RESOLVE_PROXY_POOL = INSTAGRAM_PROXY_POOL
 
 # Resolve pacing (shared across all TikTok worker threads): minimum
 # interval between resolve API calls, and the backoff armed after a 429.

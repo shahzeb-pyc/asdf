@@ -2,8 +2,9 @@
 
 Resolver order (fixed): tikwm first, Countik only when tikwm fails.
 Both resolvers are called through the injected urllib opener, which
-production builds with a ProxyHandler from RESOLVE_PROXY_URL — resolve
-calls NEVER go direct. Downloads never touch this module.
+production builds as a round-robin opener across the residential proxy
+pool (INSTAGRAM_PROXIES) — resolve calls NEVER go direct. Downloads
+never touch this module.
 
 Failure vocabulary mirrors
 `apps/tiktok-downloader/src/{tikwm,countik}.ts` exactly (stage / reason /
@@ -16,8 +17,10 @@ line is unchanged. The opener is injected (test seam) — tests drive it
 with a fake opener, production passes the proxied one.
 """
 
+import itertools
 import json
 import socket
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -125,6 +128,56 @@ def build_resolve_opener(proxy_url: str):
     return urllib.request.build_opener(
         urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
     )
+
+
+class RotatingResolveOpener:
+    """Round-robin opener across the residential proxy pool.
+
+    One urllib opener per pool member; each open() call takes the next
+    member in strict rotation (thread-safe: the worker pool calls this
+    from up to MAX_CONCURRENT threads). No call ever sticks to one IP —
+    the whole pool shares the resolve load, which is what keeps TikTok
+    from blocking a single fixed egress IP. The interface matches what
+    the resolvers use (open(request, timeout) -> response context
+    manager), so it drops into TikTokDeps.opener unchanged.
+    """
+
+    def __init__(self, openers) -> None:
+        openers = list(openers)
+        if not openers:
+            raise RuntimeError(
+                "INSTAGRAM_PROXIES is empty: TikTok resolve needs the "
+                "residential proxy pool — set it in the downloader .env"
+            )
+        self._openers = openers
+        self._cycle = itertools.cycle(openers)
+        self._lock = threading.Lock()
+
+    @property
+    def pool_size(self) -> int:
+        return len(self._openers)
+
+    def open(self, request, timeout=None):
+        with self._lock:
+            opener = next(self._cycle)
+        return opener.open(request, timeout=timeout)
+
+
+def build_rotating_resolve_opener(proxy_urls):
+    """Build the round-robin resolve opener from the proxy pool.
+
+    Each member gets its own ProxyHandler opener (via
+    build_resolve_opener); calls rotate strictly across them in pool
+    order. An empty pool is a config error — fail loud, naming the
+    variable.
+    """
+    urls = [url.strip() for url in (proxy_urls or []) if url and url.strip()]
+    if not urls:
+        raise RuntimeError(
+            "INSTAGRAM_PROXIES is empty: TikTok resolve needs the "
+            "residential proxy pool — set it in the downloader .env"
+        )
+    return RotatingResolveOpener(build_resolve_opener(url) for url in urls)
 
 
 def stream_host(stream_url: str) -> str:
