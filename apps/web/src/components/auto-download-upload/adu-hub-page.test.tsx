@@ -19,14 +19,19 @@ const PAGES = [
   { id: 'p3', account_id: '22222222-2222-4222-8222-222222222222', external_destination_id: 'fb-page-103', name: 'Example Page', avatar_url: null, status: 'active', metadata: { category: 'Example category', current_followers: 5000 } },
   { id: 'p4', account_id: 'a3', external_destination_id: 'fb-page-104', name: 'Stale Page', avatar_url: null, status: 'active', metadata: { category: 'Old', current_followers: 9 } },
   { id: 'p6', account_id: 'a4', external_destination_id: 'fb-page-106', name: 'Broken Page', avatar_url: null, status: 'active', metadata: { category: 'Broken', current_followers: 3 } },
-  // Disconnected destination that DOES have an ADU config: it still
-  // counts as linked in ADU (destination status is irrelevant).
+  // Spec 307: a disconnected destination with an ADU config is NOT
+  // linked — its config is a stale leftover, and the page must be
+  // re-addable (no "Already added"). A PAUSED page (disconnected +
+  // fb_status 'paused') IS still linked: pausing is a live state,
+  // not a removal, and its config is live.
   { id: 'p7', account_id: '11111111-1111-4111-8111-111111111111', external_destination_id: 'fb-page-109', name: 'Disconnected ADU Page', avatar_url: null, status: 'disconnected', metadata: { category: 'Gone' } },
+  { id: 'p8', account_id: '11111111-1111-4111-8111-111111111111', external_destination_id: 'fb-page-111', name: 'Paused ADU Page', avatar_url: null, status: 'disconnected', metadata: { category: 'Paused', fb_status: 'paused' } },
 ];
 
 const CONFIGURED = [
   { destination_id: 'p1', source_platform: 'tiktok', source_username: 'sdf' },
   { destination_id: 'p7', source_platform: 'tiktok', source_username: 'gone' },
+  { destination_id: 'p8', source_platform: 'tiktok', source_username: 'paused' },
 ];
 
 function discoverPage(fbPageId: string, pageName: string, category: string | null, currentFollowers: number, isImported: boolean) {
@@ -193,8 +198,10 @@ describe('ADU Add Page dialog — live discovery', () => {
     await openDialog();
     expect(screen.getByText('Step 1 of 4: Select Accounts')).toBeTruthy();
     expect(screen.getByText('Shahzeb Malik')).toBeTruthy();
-    // ADU-only: Shahzeb has 2 ADU configs (p1 + the disconnected p7),
-    // Example Account has 0 — the old counts (3 and 1) counted every
+    // ADU-only: Shahzeb has 2 ADU configs that count (p1 active +
+    // p8 paused). The disconnected p7 does NOT count (spec 307):
+    // its config is a stale leftover, not a live link. Example
+    // Account has 0 — the old counts (3 and 1) counted every
     // section's destinations.
     expect(screen.getByText('2 pages linked')).toBeTruthy();
     expect(screen.getByText('0 pages linked')).toBeTruthy();
@@ -300,6 +307,57 @@ describe('ADU Add Page dialog — live discovery', () => {
     // The configured row stays checked-and-disabled through select-all toggling.
     expect(checkboxState('adu-page-checkbox-11111111-1111-4111-8111-111111111111-fb-page-101')).toBe('checked');
     expect((screen.getByTestId('adu-page-checkbox-11111111-1111-4111-8111-111111111111-fb-page-101') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  // Spec 307: a disconnected page with a stale ADU config is
+  // selectable again — NOT "Already added" — while an actively
+  // configured page and a paused page stay "Already added". On
+  // today's code the disconnected row says "Already added" and its
+  // checkbox is disabled, so this test fails before the fix.
+  it('a disconnected page with a stale config is selectable again; active and paused pages stay Already added', async () => {
+    const accountA = DISCOVER['11111111-1111-4111-8111-111111111111'] as {
+      accountId: string;
+      accountDisplayName: string;
+      pages: unknown[];
+      total: number;
+      truncated: boolean;
+      partial: boolean;
+      droppedCount: number;
+    };
+    const discoverWithLimbo = {
+      ...DISCOVER,
+      '11111111-1111-4111-8111-111111111111': {
+        ...accountA,
+        pages: [
+          ...accountA.pages,
+          discoverPage('fb-page-109', 'Disconnected ADU Page', 'Gone', 1200, true),
+          discoverPage('fb-page-111', 'Paused ADU Page', 'Paused', 50, true),
+        ],
+        total: 7,
+      },
+    };
+    await openDialog([], discoverWithLimbo);
+    await goToPagesStep();
+
+    // Two "Already added" labels: the active page (p1) and the
+    // paused page (p8). The disconnected page (p7) carries none.
+    expect(screen.getAllByText('Already added')).toHaveLength(2);
+
+    // The disconnected page is enabled, unchecked, and pickable.
+    const disconnectedBox = screen.getByTestId(
+      'adu-page-checkbox-11111111-1111-4111-8111-111111111111-fb-page-109',
+    );
+    expect((disconnectedBox as HTMLButtonElement).disabled).toBe(false);
+    expect(disconnectedBox.getAttribute('data-state')).toBe('unchecked');
+    fireEvent.click(disconnectedBox);
+    expect(disconnectedBox.getAttribute('data-state')).toBe('checked');
+
+    // The paused page stays checked-and-disabled like the active one.
+    const pausedBox = screen.getByTestId(
+      'adu-page-checkbox-11111111-1111-4111-8111-111111111111-fb-page-111',
+    );
+    expect(pausedBox.getAttribute('data-state')).toBe('checked');
+    expect((pausedBox as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('page rows always show category and followers with the Pages fallback rule', async () => {

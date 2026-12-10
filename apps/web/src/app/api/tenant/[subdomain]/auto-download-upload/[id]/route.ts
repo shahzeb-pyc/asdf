@@ -6,6 +6,8 @@ import {
 } from '@fbuploadpro/contracts';
 import { aduContext, loadAduConfigView,
   releaseAduConfigUsage,
+  stripAduDestinationOnRemove,
+  wipeAduConfigData,
 } from '@/lib/server/adu';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
@@ -441,15 +443,25 @@ export async function DELETE(
     .maybeSingle();
   if (!owned) return NextResponse.json({ error: 'Page not found.' }, { status: 404 });
   const ownedDestinationId = (owned as { destination_id?: unknown }).destination_id;
-  // Old behaviour: reels are deleted first (in batches in the old app;
-  // a single delete by config is equivalent here), then the page.
-  await supabase.from('adu_reels').delete().eq('config_id', id);
-  const { error } = await supabase
-    .from('adu_configs')
-    .delete()
-    .eq('workspace_id', workspaceId)
-    .eq('id', id);
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  // Spec 307: removing a page wipes its setup + posts — published
+  // job history, queued reels, then the config row — and strips the
+  // destination to a saved disconnected identity row, so the page
+  // can be re-added from a clean slate. Followers + analytics are
+  // never removed; they stay on the destination row. The wipe runs
+  // before the strip: if the wipe fails, the destination stays
+  // active and the removal can be retried; if the strip fails after
+  // a wipe, the page is already addable again (no config left), so
+  // the failure is recoverable through re-add, never limbo.
+  const wiped = await wipeAduConfigData(supabase, workspaceId, id);
+  if (!wiped.ok) {
+    return NextResponse.json({ error: 'Could not remove this page.' }, { status: 500 });
+  }
+  if (typeof ownedDestinationId === 'string' && ownedDestinationId.length > 0) {
+    const stripped = await stripAduDestinationOnRemove(supabase, workspaceId, ownedDestinationId);
+    if (!stripped.ok) {
+      return NextResponse.json({ error: 'Could not remove this page.' }, { status: 500 });
+    }
+  }
   // Cap-at-add release (audit fix 2026-11-01): deleting the config
   // frees its unit when the registry row still carries the ADU
   // feature. Best-effort — the delete already succeeded.

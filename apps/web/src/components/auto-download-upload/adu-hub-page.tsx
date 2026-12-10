@@ -1361,12 +1361,33 @@ export function AddPageDialog({ subdomain, open, onOpenChange, onCreated }: {
   // "Pages linked" counts ONLY pages linked in ADU itself: the
   // account's destinations that have an `adu_configs` row
   // (computable from the already-loaded `configured` list).
-  // Destination status is irrelevant — a disconnected ADU
-  // destination is still an ADU link. Pages linked in any other
-  // section are never counted here.
+  // Pages linked in any other section are never counted here.
+  // Spec 307: a DISCONNECTED destination is NOT linked — its config
+  // is a stale leftover (from a removal that predates the wipe, or
+  // from a disconnect), so it must not block re-adding the page:
+  // the configured set excludes disconnected destinations, and the
+  // dialog's "Already added" check follows. A PAUSED page
+  // (disconnected + `fb_status: 'paused'`) IS still linked: pausing
+  // is a live state, not a removal, and its config is live.
+  const disconnectedNotPausedIds = React.useMemo(
+    () =>
+      new Set(
+        pages
+          .filter(
+            (p) => p.status === 'disconnected' && p.metadata?.fb_status !== 'paused',
+          )
+          .map((p) => p.id),
+      ),
+    [pages],
+  );
   const configuredDestinationIds = React.useMemo(
-    () => new Set(configured.map((c) => c.destination_id)),
-    [configured],
+    () =>
+      new Set(
+        configured
+          .map((c) => c.destination_id)
+          .filter((id) => !disconnectedNotPausedIds.has(id)),
+      ),
+    [configured, disconnectedNotPausedIds],
   );
   const linkedPagesCount = (accountId: string) =>
     pages.filter((p) => p.account_id === accountId && configuredDestinationIds.has(p.id)).length;

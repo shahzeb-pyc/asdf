@@ -2,9 +2,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   aduDestinationKeysForCap,
+  ensureAduDestination,
   registerAduConfigUsage,
   releaseAduConfigUsage,
+  stripAduDestinationOnRemove,
+  wipeAduConfigData,
   type AduContext,
+  type AduDiscoveredGraphPage,
 } from './adu';
 import {
   assertFeatureAddWithinCap,
@@ -46,13 +50,18 @@ class FakeQuery {
   private mode: 'single' | 'maybeSingle' | 'many' = 'many';
   private head = false;
   private selectCalled = false;
+  private upsertOpts: { onConflict?: string } | undefined = undefined;
 
   constructor(
     private readonly table: Row[],
-    private readonly op: 'select' | 'insert' | 'update' | 'delete',
+    private readonly op: 'select' | 'insert' | 'update' | 'delete' | 'upsert',
     private readonly payload: Row | Row[] | null,
     private readonly idSeq: () => string,
-    private readonly tableName: string
+    private readonly tableName: string,
+    private readonly hooks?: {
+      ops?: Array<{ table: string; op: string }>;
+      failOn?: ((table: string, op: string) => boolean) | null;
+    }
   ) {}
 
   select(_cols?: string, opts?: { count?: string; head?: boolean }): this {
@@ -70,6 +79,11 @@ class FakeQuery {
   }
 
   delete(): this {
+    return this;
+  }
+
+  upsert(opts?: { onConflict?: string }): this {
+    this.upsertOpts = opts;
     return this;
   }
 
@@ -127,6 +141,40 @@ class FakeQuery {
   }
 
   private run(): { data: unknown; error: { code: string } | null; count?: number } {
+    // Spec 307: the ops log proves the wipe's delete order, and
+    // failOn injects a database error at one step so a test can
+    // prove a half-wipe fails loud instead of reading as done.
+    this.hooks?.ops?.push({ table: this.tableName, op: this.op });
+    if (this.hooks?.failOn?.(this.tableName, this.op)) {
+      return { data: null, error: { code: '42501' } };
+    }
+    if (this.op === 'upsert') {
+      const rows = Array.isArray(this.payload) ? this.payload : [this.payload as Row];
+      const conflictCols = (this.upsertOpts?.onConflict ?? '')
+        .split(',')
+        .map((c) => c.trim())
+        .filter(Boolean);
+      const upserted: Row[] = [];
+      for (const row of rows) {
+        const existing =
+          conflictCols.length > 0
+            ? this.table.find((candidate) =>
+                conflictCols.every((col) => candidate[col] === row[col]),
+              )
+            : undefined;
+        if (existing) {
+          Object.assign(existing, row);
+          upserted.push({ ...existing });
+        } else {
+          const fresh: Row = { id: this.idSeq(), ...row };
+          this.table.push(fresh);
+          upserted.push({ ...fresh });
+        }
+      }
+      if (this.mode === 'single') return { data: upserted[0] ?? null, error: null };
+      if (this.mode === 'maybeSingle') return { data: upserted[0] ?? null, error: null };
+      return { data: upserted, error: null };
+    }
     if (this.op === 'insert') {
       const rows = Array.isArray(this.payload) ? this.payload : [this.payload as Row];
       for (const row of rows) {
@@ -272,15 +320,25 @@ function makeClient() {
   };
   let seq = 0;
   const idSeq = () => `fake-${++seq}`;
+  // Spec 307: shared hooks for the wipe tests — `ops` records every
+  // query in order (proves the wipe's delete order), `failOn` makes
+  // one step fail (proves a half-wipe fails loud).
+  const ops: Array<{ table: string; op: string }> = [];
+  const hooks: {
+    ops: Array<{ table: string; op: string }>;
+    failOn: ((table: string, op: string) => boolean) | null;
+  } = { ops, failOn: null };
   const client = {
     from(table: string) {
       const rows = tables[table] ?? (tables[table] = []);
       return {
         select: (cols?: string, opts?: { count?: string; head?: boolean }) =>
-          new FakeQuery(rows, 'select', null, idSeq, table).select(cols, opts),
-        insert: (payload: Row | Row[]) => new FakeQuery(rows, 'insert', payload, idSeq, table),
-        update: (payload: Row) => new FakeQuery(rows, 'update', payload, idSeq, table),
-        delete: () => new FakeQuery(rows, 'delete', null, idSeq, table),
+          new FakeQuery(rows, 'select', null, idSeq, table, hooks).select(cols, opts),
+        insert: (payload: Row | Row[]) => new FakeQuery(rows, 'insert', payload, idSeq, table, hooks),
+        update: (payload: Row) => new FakeQuery(rows, 'update', payload, idSeq, table, hooks),
+        delete: () => new FakeQuery(rows, 'delete', null, idSeq, table, hooks),
+        upsert: (payload: Row | Row[], opts?: { onConflict?: string }) =>
+          new FakeQuery(rows, 'upsert', payload, idSeq, table, hooks).upsert(opts),
       };
     },
     rpc(fn: string, args: { p_user_id: string; p_now: string }) {
@@ -293,7 +351,7 @@ function makeClient() {
       });
     },
   };
-  return { client: client as unknown as SupabaseClient, tables };
+  return { client: client as unknown as SupabaseClient, tables, ops, hooks };
 }
 
 const DAY = 86_400_000;
@@ -516,5 +574,287 @@ describe('Threads ADU cap registration (plan-check B1)', () => {
     expect(reg.ok).toBe(true);
     expect(tables['subscription_usage']).toHaveLength(0);
     expect(tables['adu_configs']).toHaveLength(1);
+  });
+});
+
+/**
+ * ADU re-add starts fresh (spec 307). Runs the REAL wipe/strip
+ * helpers and the REAL ensureAduDestination against the same
+ * in-memory Supabase stand-in as the B1 tests above, so they prove
+ * the behaviour at the adu.ts boundary:
+ *
+ * - the wipe deletes published job history, queued reels, then the
+ *   config — in that order — and nothing else, returning the wiped
+ *   config's analytics so a re-add can seed the new row;
+ * - a step that errors fails loud and stops, never reading as done;
+ * - the removal strip disconnects the destination and drops its
+ *   token + working data, never its followers or analytics;
+ * - re-adding a disconnected page keeps the OLD follower baseline
+ *   and refreshes the current count, so followers gained stays
+ *   visible instead of zeroing (decision e).
+ */
+describe('ADU re-add starts fresh (spec 307)', () => {
+  function seedConfigWithAnalytics(
+    tables: Record<string, Row[]>,
+    configId: string,
+    destinationId: string,
+  ) {
+    tables['adu_configs'].push({
+      id: configId,
+      workspace_id: 'ws-1',
+      destination_id: destinationId,
+      status: 'active',
+      analytics_1d: { views: 10 },
+      analytics_7d: { views: 70 },
+      analytics_28d: { views: 280 },
+      analytics_locations: [{ country: 'PK', views: 5 }],
+      analytics_updated_at: '2026-12-01T00:00:00.000Z',
+    });
+  }
+
+  function seedWipeTables(tables: Record<string, Row[]>) {
+    seedConfigWithAnalytics(tables, 'config-1', 'dest-1');
+    seedConfigWithAnalytics(tables, 'config-2', 'dest-2');
+    tables['adu_posting_jobs'] = [
+      { id: 'job-1', config_id: 'config-1', reel_id: 'reel-1' },
+      { id: 'job-2', config_id: 'config-1', reel_id: 'reel-2' },
+      { id: 'job-3', config_id: 'config-2', reel_id: 'reel-3' },
+    ];
+    tables['adu_reels'] = [
+      { id: 'reel-1', config_id: 'config-1' },
+      { id: 'reel-2', config_id: 'config-1' },
+      { id: 'reel-3', config_id: 'config-2' },
+    ];
+  }
+
+  it('wipe deletes jobs, then reels, then the config — and nothing else', async () => {
+    const { client, tables, ops } = makeClient();
+    seedWipeTables(tables);
+
+    const wiped = await wipeAduConfigData(client, 'ws-1', 'config-1');
+    expect(wiped).toEqual({
+      ok: true,
+      preserved: {
+        analytics1d: { views: 10 },
+        analytics7d: { views: 70 },
+        analytics28d: { views: 280 },
+        analyticsLocations: [{ country: 'PK', views: 5 }],
+        analyticsUpdatedAt: '2026-12-01T00:00:00.000Z',
+      },
+    });
+    expect(tables['adu_configs'].map((row) => row['id'])).toEqual(['config-2']);
+    expect(tables['adu_posting_jobs'].map((row) => row['id'])).toEqual(['job-3']);
+    expect(tables['adu_reels'].map((row) => row['id'])).toEqual(['reel-3']);
+    // Delete order is the dependency order: jobs, then reels, then config.
+    const deletes = ops.filter((op) => op.op === 'delete').map((op) => op.table);
+    expect(deletes).toEqual(['adu_posting_jobs', 'adu_reels', 'adu_configs']);
+  });
+
+  it('wiping a config that is already gone is a success with nothing preserved', async () => {
+    const { client, tables } = makeClient();
+    seedConfigWithAnalytics(tables, 'config-2', 'dest-2');
+
+    const wiped = await wipeAduConfigData(client, 'ws-1', 'config-1');
+    expect(wiped).toEqual({ ok: true, preserved: null });
+    expect(tables['adu_configs']).toHaveLength(1);
+  });
+
+  it('a failing jobs delete fails loud and stops before the reels', async () => {
+    const { client, tables, hooks } = makeClient();
+    seedWipeTables(tables);
+    hooks.failOn = (table, op) => table === 'adu_posting_jobs' && op === 'delete';
+
+    const wiped = await wipeAduConfigData(client, 'ws-1', 'config-1');
+    expect(wiped).toEqual({ ok: false });
+    // Nothing was wiped: the config, its reels and its jobs all
+    // survive, so the removal can be retried instead of reading as
+    // half-done.
+    expect(tables['adu_configs']).toHaveLength(2);
+    expect(tables['adu_reels']).toHaveLength(3);
+    expect(tables['adu_posting_jobs']).toHaveLength(3);
+  });
+
+  it('a failing reels delete fails loud and keeps the config', async () => {
+    const { client, tables, hooks } = makeClient();
+    seedWipeTables(tables);
+    hooks.failOn = (table, op) => table === 'adu_reels' && op === 'delete';
+
+    const wiped = await wipeAduConfigData(client, 'ws-1', 'config-1');
+    expect(wiped).toEqual({ ok: false });
+    // The jobs are already gone (they delete first), but the config
+    // and its reels survive — a retry wipes the rest, so the page is
+    // never left half-removed without an error.
+    expect(tables['adu_posting_jobs'].map((row) => row['id'])).toEqual(['job-3']);
+    expect(tables['adu_reels']).toHaveLength(3);
+    expect(tables['adu_configs']).toHaveLength(2);
+  });
+
+  it('a failing config delete fails loud and keeps the config', async () => {
+    const { client, tables, hooks } = makeClient();
+    seedWipeTables(tables);
+    hooks.failOn = (table, op) => table === 'adu_configs' && op === 'delete';
+
+    const wiped = await wipeAduConfigData(client, 'ws-1', 'config-1');
+    expect(wiped).toEqual({ ok: false });
+    expect(tables['adu_posting_jobs'].map((row) => row['id'])).toEqual(['job-3']);
+    expect(tables['adu_reels'].map((row) => row['id'])).toEqual(['reel-3']);
+    expect(tables['adu_configs']).toHaveLength(2);
+  });
+
+  it('strip disconnects the destination and drops working data, never followers or analytics', async () => {
+    const { client, tables } = makeClient();
+    tables['destinations'].push({
+      id: 'dest-1',
+      workspace_id: 'ws-1',
+      platform: 'facebook',
+      section: 'adu',
+      status: 'active',
+      encrypted_destination_token: 'enc-token',
+      timezone: 'Asia/Karachi',
+      metadata: {
+        category: 'Digital creator',
+        fb_status: 'invalid_token',
+        rate_limited_at: '2026-12-01T00:00:00.000Z',
+        tasks: ['task-1'],
+        starting_followers: 100,
+        current_followers: 150,
+        followers_updated_at: '2026-12-05T00:00:00.000Z',
+        analytics_updated_at: '2026-12-05T00:00:00.000Z',
+      },
+    });
+
+    const stripped = await stripAduDestinationOnRemove(client, 'ws-1', 'dest-1');
+    expect(stripped).toEqual({ ok: true });
+    const row = tables['destinations'][0] as Row;
+    expect(row['status']).toBe('disconnected');
+    expect(row['encrypted_destination_token']).toBeNull();
+    expect(row['timezone']).toBe('UTC');
+    expect(row['metadata']).toEqual({
+      category: 'Digital creator',
+      starting_followers: 100,
+      current_followers: 150,
+      followers_updated_at: '2026-12-05T00:00:00.000Z',
+      analytics_updated_at: '2026-12-05T00:00:00.000Z',
+    });
+  });
+
+  it('stripping a destination that is already gone is a success', async () => {
+    const { client, tables } = makeClient();
+    const stripped = await stripAduDestinationOnRemove(client, 'ws-1', 'dest-1');
+    expect(stripped).toEqual({ ok: true });
+    expect(tables['destinations']).toHaveLength(0);
+  });
+
+  it('a failing strip fails loud', async () => {
+    const { client, tables, hooks } = makeClient();
+    tables['destinations'].push({
+      id: 'dest-1',
+      workspace_id: 'ws-1',
+      platform: 'facebook',
+      section: 'adu',
+      status: 'active',
+      metadata: { starting_followers: 100, current_followers: 150 },
+    });
+    hooks.failOn = (table, op) => table === 'destinations' && op === 'update';
+
+    const stripped = await stripAduDestinationOnRemove(client, 'ws-1', 'dest-1');
+    expect(stripped).toEqual({ ok: false });
+    expect((tables['destinations'][0] as Row)['status']).toBe('active');
+  });
+
+  function discoveredPage(followers: number): AduDiscoveredGraphPage {
+    return {
+      fbPageId: 'fb-page-109',
+      pageName: 'Disconnected ADU Page',
+      category: 'Digital creator',
+      tasks: [],
+      followers,
+      profilePictureUrl: null,
+      accessToken: 'page-token',
+    };
+  }
+
+  function seedDestination(
+    tables: Record<string, Row[]>,
+    overrides: Row,
+  ) {
+    tables['destinations'].push({
+      id: 'dest-1',
+      workspace_id: 'ws-1',
+      account_id: 'acc-1',
+      platform: 'facebook',
+      section: 'adu',
+      external_destination_id: 'fb-page-109',
+      name: 'Disconnected ADU Page',
+      ...overrides,
+    });
+  }
+
+  it('re-adding a disconnected page keeps the old baseline and refreshes the current count', async () => {
+    const { client, tables } = makeClient();
+    seedDestination(tables, {
+      status: 'disconnected',
+      metadata: { starting_followers: 100, current_followers: 150 },
+    });
+
+    const result = await ensureAduDestination(client, 'ws-1', 'acc-1', discoveredPage(180));
+    expect(result).toEqual({ ok: true, destinationId: 'dest-1' });
+    const row = tables['destinations'][0] as Row;
+    expect(row['status']).toBe('active');
+    expect(row['metadata']).toMatchObject({
+      starting_followers: 100,
+      current_followers: 180,
+    });
+    // Followers gained stays visible: 180 − 100, not zeroed.
+    expect((row['metadata'] as Row)['current_followers']).toBe(180);
+  });
+
+  it('re-adding a paused page keeps the baseline and stays disconnected', async () => {
+    const { client, tables } = makeClient();
+    seedDestination(tables, {
+      status: 'disconnected',
+      metadata: { starting_followers: 100, current_followers: 150, fb_status: 'paused' },
+    });
+
+    const result = await ensureAduDestination(client, 'ws-1', 'acc-1', discoveredPage(180));
+    expect(result).toEqual({ ok: true, destinationId: 'dest-1' });
+    const row = tables['destinations'][0] as Row;
+    expect(row['status']).toBe('disconnected');
+    expect(row['metadata']).toMatchObject({
+      starting_followers: 100,
+      current_followers: 180,
+      fb_status: 'paused',
+    });
+  });
+
+  it('re-adding an active page keeps the baseline (unchanged behaviour)', async () => {
+    const { client, tables } = makeClient();
+    seedDestination(tables, {
+      status: 'active',
+      metadata: { starting_followers: 100, current_followers: 150 },
+    });
+
+    const result = await ensureAduDestination(client, 'ws-1', 'acc-1', discoveredPage(180));
+    expect(result).toEqual({ ok: true, destinationId: 'dest-1' });
+    const row = tables['destinations'][0] as Row;
+    expect(row['status']).toBe('active');
+    expect(row['metadata']).toMatchObject({
+      starting_followers: 100,
+      current_followers: 180,
+    });
+  });
+
+  it('a first add seeds the baseline from the discovered count', async () => {
+    const { client, tables } = makeClient();
+
+    const result = await ensureAduDestination(client, 'ws-1', 'acc-1', discoveredPage(180));
+    expect(result.ok).toBe(true);
+    expect(tables['destinations']).toHaveLength(1);
+    const row = tables['destinations'][0] as Row;
+    expect(row['status']).toBe('active');
+    expect(row['metadata']).toMatchObject({
+      starting_followers: 180,
+      current_followers: 180,
+    });
   });
 });
