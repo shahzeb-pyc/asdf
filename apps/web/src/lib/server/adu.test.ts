@@ -1,15 +1,21 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   aduDestinationKeysForCap,
   ensureAduDestination,
   registerAduConfigUsage,
   releaseAduConfigUsage,
+  restoreDisconnectedAduDestination,
   stripAduDestinationOnRemove,
   wipeAduConfigData,
   type AduContext,
   type AduDiscoveredGraphPage,
 } from './adu';
+import {
+  decryptToken,
+  encryptToken,
+  getTokenEncryptionKey,
+} from '@fbuploadpro/contracts';
 import {
   assertFeatureAddWithinCap,
   getEntitlement,
@@ -856,5 +862,166 @@ describe('ADU re-add starts fresh (spec 307)', () => {
       starting_followers: 180,
       current_followers: 180,
     });
+  });
+});
+
+/**
+ * Restoring a disconnected ADU destination through live discovery
+ * (spec 308). Runs the REAL restore helper — real discovery (with
+ * the global fetch stubbed to answer for Facebook), real
+ * decryption, real ensureAduDestination — against the in-memory
+ * Supabase stand-in, so the helper is proven end to end at the
+ * adu.ts boundary:
+ *
+ * - a disconnected destination whose page is returned with a
+ *   token ends active with that exact token (decrypted and
+ *   compared), baseline kept, current refreshed;
+ * - a page the account no longer returns, or one returning no
+ *   token, is refused and the destination stays disconnected;
+ * - a dead account token fails loud and the destination is
+ *   untouched.
+ */
+describe('restoreDisconnectedAduDestination (spec 308)', () => {
+  const ACCOUNT_TOKEN = 'user-token';
+  const PAGE_TOKEN = 'fresh-page-token';
+
+  async function seedAccount(tables: Record<string, Row[]>) {
+    const encrypted = await encryptToken(ACCOUNT_TOKEN, getTokenEncryptionKey());
+    tables['social_accounts'] = [
+      {
+        id: 'acc-1',
+        workspace_id: 'ws-1',
+        platform: 'facebook',
+        status: 'active',
+        encrypted_access_token: encrypted,
+      },
+    ];
+  }
+
+  function seedDisconnectedDestination(tables: Record<string, Row[]>) {
+    tables['destinations'].push({
+      id: 'dest-1',
+      workspace_id: 'ws-1',
+      account_id: 'acc-1',
+      platform: 'facebook',
+      section: 'adu',
+      external_destination_id: 'fb-page-109',
+      name: 'Disconnected ADU Page',
+      status: 'disconnected',
+      encrypted_destination_token: null,
+      metadata: { starting_followers: 100, current_followers: 150 },
+    });
+  }
+
+  function graphPage(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 'fb-page-109',
+      name: 'Disconnected ADU Page',
+      category: 'Digital creator',
+      tasks: [],
+      access_token: PAGE_TOKEN,
+      followers_count: 180,
+      picture: { data: { url: null } },
+      ...overrides,
+    };
+  }
+
+  function stubGraph(pages: unknown[], status = 200) {
+    vi.stubGlobal(
+      'fetch',
+      async () => ({
+        ok: status >= 200 && status < 300,
+        status,
+        json: async () => ({ data: pages }),
+      }),
+    );
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('restores a disconnected destination with the live page token', async () => {
+    const { client, tables } = makeClient();
+    await seedAccount(tables);
+    seedDisconnectedDestination(tables);
+    stubGraph([graphPage()]);
+
+    const result = await restoreDisconnectedAduDestination(client, 'ws-1', {
+      id: 'dest-1',
+      account_id: 'acc-1',
+      external_destination_id: 'fb-page-109',
+    });
+    expect(result).toEqual({ ok: true, destinationId: 'dest-1' });
+
+    const row = tables['destinations'][0] as Row;
+    expect(row['status']).toBe('active');
+    // The stored token decrypts to exactly the token Facebook
+    // returned for this page — no stale or placeholder value.
+    const stored = row['encrypted_destination_token'] as string;
+    expect(stored).not.toBe(PAGE_TOKEN);
+    expect(await decryptToken(stored, getTokenEncryptionKey())).toBe(PAGE_TOKEN);
+    expect(row['metadata']).toMatchObject({
+      starting_followers: 100,
+      current_followers: 180,
+    });
+  });
+
+  it('refuses a page the account no longer returns', async () => {
+    const { client, tables } = makeClient();
+    await seedAccount(tables);
+    seedDisconnectedDestination(tables);
+    stubGraph([graphPage({ id: 'fb-page-other', access_token: 'other-token' })]);
+
+    const result = await restoreDisconnectedAduDestination(client, 'ws-1', {
+      id: 'dest-1',
+      account_id: 'acc-1',
+      external_destination_id: 'fb-page-109',
+    });
+    expect(result).toEqual({
+      ok: false,
+      error: 'That Facebook page was not found on this account.',
+    });
+    const row = tables['destinations'][0] as Row;
+    expect(row['status']).toBe('disconnected');
+    expect(row['encrypted_destination_token']).toBeNull();
+  });
+
+  it('refuses a page that returns no token', async () => {
+    const { client, tables } = makeClient();
+    await seedAccount(tables);
+    seedDisconnectedDestination(tables);
+    stubGraph([graphPage({ access_token: null })]);
+
+    const result = await restoreDisconnectedAduDestination(client, 'ws-1', {
+      id: 'dest-1',
+      account_id: 'acc-1',
+      external_destination_id: 'fb-page-109',
+    });
+    expect(result).toEqual({
+      ok: false,
+      error:
+        'This page did not return a page token from Facebook and was not added: fb-page-109.',
+    });
+    const row = tables['destinations'][0] as Row;
+    expect(row['status']).toBe('disconnected');
+    expect(row['encrypted_destination_token']).toBeNull();
+  });
+
+  it('a dead account token fails loud and the destination is untouched', async () => {
+    const { client, tables } = makeClient();
+    await seedAccount(tables);
+    seedDisconnectedDestination(tables);
+    stubGraph([], 401);
+
+    const result = await restoreDisconnectedAduDestination(client, 'ws-1', {
+      id: 'dest-1',
+      account_id: 'acc-1',
+      external_destination_id: 'fb-page-109',
+    });
+    expect(result).toEqual({ ok: false, error: 'Failed to query Facebook Graph API.' });
+    const row = tables['destinations'][0] as Row;
+    expect(row['status']).toBe('disconnected');
+    expect(row['encrypted_destination_token']).toBeNull();
   });
 });
