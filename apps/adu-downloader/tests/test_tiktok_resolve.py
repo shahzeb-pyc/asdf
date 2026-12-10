@@ -18,7 +18,9 @@ from tiktok_resolve import (
     TIKWM_API_URL,
     DownloadFailure,
     ResolveSuccess,
+    RotatingResolveOpener,
     build_resolve_opener,
+    build_rotating_resolve_opener,
     failure_record,
     resolve_countik_stream,
     resolve_tiktok_stream,
@@ -238,3 +240,69 @@ def test_failure_record_shape_matches_worker(pacer):
 def test_build_resolve_opener_requires_a_proxy():
     with pytest.raises(RuntimeError, match="RESOLVE_PROXY_URL"):
         build_resolve_opener("")
+
+
+class _RecordingOpener:
+    """Fake opener that records calls (and answers with canned JSON)."""
+
+    def __init__(self, name):
+        self.name = name
+        self.calls = []
+
+    def open(self, request, timeout=None):
+        self.calls.append((request, timeout))
+        return _json_response(
+            {"code": 0, "data": {"play": "https://example.com/v.mp4", "title": "t"}}
+        )
+
+
+def test_rotating_opener_cycles_round_robin():
+    members = [_RecordingOpener("a"), _RecordingOpener("b"), _RecordingOpener("c")]
+    opener = RotatingResolveOpener(members)
+    assert opener.pool_size == 3
+    for i in range(7):
+        opener.open(f"req-{i}")
+    # Strict order: a, b, c, a, b, c, a — the 7th call lands on a again.
+    assert [m.calls for m in members] == [
+        [("req-0", None), ("req-3", None), ("req-6", None)],
+        [("req-1", None), ("req-4", None)],
+        [("req-2", None), ("req-5", None)],
+    ]
+
+
+def test_rotating_opener_spreads_concurrent_calls_evenly():
+    import threading
+
+    members = [_RecordingOpener("a"), _RecordingOpener("b"), _RecordingOpener("c")]
+    opener = RotatingResolveOpener(members)
+
+    def _burst():
+        for _ in range(10):
+            opener.open("req")
+
+    threads = [threading.Thread(target=_burst) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    # 30 calls across 3 members, one full cycle per 3 calls: exactly even.
+    assert [len(m.calls) for m in members] == [10, 10, 10]
+
+
+def test_rotating_opener_requires_a_nonempty_pool():
+    with pytest.raises(RuntimeError, match="INSTAGRAM_PROXIES"):
+        RotatingResolveOpener([])
+    with pytest.raises(RuntimeError, match="INSTAGRAM_PROXIES"):
+        build_rotating_resolve_opener([])
+    with pytest.raises(RuntimeError, match="INSTAGRAM_PROXIES"):
+        build_rotating_resolve_opener(["", "   "])
+
+
+def test_build_rotating_opener_builds_one_opener_per_url():
+    opener = build_rotating_resolve_opener(
+        [
+            "http://user:pass@proxy-a.example:8080",
+            "http://user:pass@proxy-b.example:8080",
+        ]
+    )
+    assert opener.pool_size == 2

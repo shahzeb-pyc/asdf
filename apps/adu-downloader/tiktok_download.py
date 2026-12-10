@@ -1,5 +1,5 @@
-"""TikTok download path for the VPS downloader: resolve via the resolve
-proxy, download direct, never yt-dlp.
+"""TikTok download path for the VPS downloader: resolve via the
+rotating residential proxy pool, download direct, never yt-dlp.
 
 Split (owner rule): the resolve proxy is for getting links and talking
 to Countik ONLY. The video bytes are fetched direct with aria2c, whose
@@ -50,7 +50,7 @@ _PROXY_ENV_VARS = (
 class TikTokDeps:
     """Everything the TikTok path needs, built once by the worker loop."""
 
-    opener: object  # urllib opener built from RESOLVE_PROXY_URL
+    opener: object  # round-robin opener across the residential proxy pool
     pacer: ResolvePacer
 
 

@@ -2,12 +2,12 @@
 
 The downloader service continuously claims pending ADU reels from Supabase, downloads the video in high quality with audio, and uploads it to the Cloudflare R2 buffer.
 
-Ported from the old fbuploadpro service (`backend_v3/services/facebook/auto-download-upload/downloader`). The download method is exactly the old one; only the tables changed (`pages`/`reels` → `adu_configs`/`adu_reels`, uuid ids). TikTok downloads live here now (moved from the Cloudflare Worker `apps/tiktok-downloader` on 2026-11-07 — the Worker failed from its egress on all three steps: tikwm resolve, Countik fallback, and stream fetches; the VPS opens the same links fine). TikTok resolve goes through the owner-supplied rotating resolve proxy (`RESOLVE_PROXY_URL` — resolve + Countik only, never downloads); the video bytes are fetched direct. YouTube downloads go through the Video Download Api first (1080p, merged audio+video, $0.0002/job — spec 157), with a direct yt-dlp fallback and no proxy anywhere on that fallback. No other third-party download API is used in ADU except the tikwm/Countik resolvers for TikTok.
+Ported from the old fbuploadpro service (`backend_v3/services/facebook/auto-download-upload/downloader`). The download method is exactly the old one; only the tables changed (`pages`/`reels` → `adu_configs`/`adu_reels`, uuid ids). TikTok downloads live here now (moved from the Cloudflare Worker `apps/tiktok-downloader` on 2026-11-07 — the Worker failed from its egress on all three steps: tikwm resolve, Countik fallback, and stream fetches; the VPS opens the same links fine). TikTok resolve rotates round-robin across the owner-supplied residential proxy pool (`INSTAGRAM_PROXIES` — resolve + Countik only, never downloads); the video bytes are fetched direct. YouTube downloads go through the Video Download Api first (1080p, merged audio+video, $0.0002/job — spec 157), with a direct yt-dlp fallback and no proxy anywhere on that fallback. No other third-party download API is used in ADU except the tikwm/Countik resolvers for TikTok.
 
 ## How it works (old flow, unchanged)
 
 1. Claim: two RPCs, one per side — `claim_tiktok_buffer_downloads(p_limit)` for TikTok configs and `claim_non_tiktok_buffer_downloads(p_limit)` for everything else — only for configs that are `active` + `synced`, `posts_per_day > 0`, with `posts_per_day × 1` day of buffer not yet filled (downloaded + processing count toward the target), skipping configs with >10 `download_failed` reels in the last 24h. Only the lowest-buffered hungry configs are eligible, one reel per config per claim, random tie-break, `FOR UPDATE SKIP LOCKED`. A claimed reel goes `pending → processing`, `download_retries + 1`, `download_claimed_at = now()`. The Cloudflare Worker used to claim TikTok rows; its cron is disabled, so this service is the only TikTok claimant now (migration 20261103150000).
-2. Download: TikTok — resolve via tikwm through the resolve proxy (Countik through the same proxy as fallback; no yt-dlp — its TikTok extractor is broken), then direct stream fetch via aria2c (no proxy anywhere on the download path; the aria2c subprocess runs with proxy variables stripped), size check (>10,000 bytes, 1 GiB cap), then `verify_video_has_audio` (ffprobe; a successful ffprobe run with no audio stream fails the reel, an ffprobe failure is inconclusive and accepts). One attempt per claim (the claim budget of 3 is the retry mechanism). Other platforms — per-platform yt-dlp (see `media_download.py`):
+2. Download: TikTok — resolve via tikwm through the rotating residential proxy pool (Countik through the same pool as fallback; no yt-dlp — its TikTok extractor is broken), then direct stream fetch via aria2c (no proxy anywhere on the download path; the aria2c subprocess runs with proxy variables stripped), size check (>10,000 bytes, 1 GiB cap), then `verify_video_has_audio` (ffprobe; a successful ffprobe run with no audio stream fails the reel, an ffprobe failure is inconclusive and accepts). One attempt per claim (the claim budget of 3 is the retry mechanism). Other platforms — per-platform yt-dlp (see `media_download.py`):
    - Instagram: `yt-dlp --dump-single-json` metadata (optional datacenter proxy), then direct CDN fetch via aria2; video + audio muxed with ffmpeg when separate.
    - YouTube: Video Download Api first (`format=1080`, `no_merge=0`,
     `add_info=1` for the title; key `YT_VIDEO_DOWNLOAD_API_KEY`,
@@ -51,11 +51,14 @@ R2_SECRET_ACCESS_KEY=your-r2-secret-access-key
 R2_ADU_BUFFER_BUCKET=fbuploadpro-adu-buffer
 R2_PUBLIC_URL=https://<your-r2-public-host>
 
-# TikTok resolve proxy (required for TikTok downloads): the
-# owner-supplied rotating residential proxy. Resolve + Countik only —
-# video bytes are always fetched direct, never through it. Value lives
-# ONLY in this .env (mode 600); never commit or log it.
-RESOLVE_PROXY_URL=
+# TikTok resolve pool (required for TikTok downloads): the
+# owner-supplied residential proxies, comma-separated. Resolve +
+# Countik only, round-robin across all of them — video bytes are
+# always fetched direct, never through the pool. Value lives ONLY in
+# this .env (mode 600); never commit or log it.
+# RESOLVE_PROXY_URL (the old rotating proxy) stays in this .env
+# untouched, as the Instagram fallback only.
+INSTAGRAM_PROXIES=
 ```
 
 > **Note:** The `.env` file must be located directly inside the `downloader/` directory (not the repository root). `R2_PUBLIC_URL` is required here (same value as the web app's `R2_PUBLIC_URL`).
