@@ -281,7 +281,16 @@ describe('Persistence edge cases (legacy client)', () => {
       inFilters: Array<[string, unknown[]]>;
     }
     const calls: Call[] = [];
+    // Spec 319: the Supabase revocation path stamps the invalid_token
+    // marker via the single-statement marker RPC, once per flipped
+    // destination, before the queue cancel.
+    const rpcCalls: Array<{ fn: string; args: Record<string, unknown> }> =
+      [];
     const supabase = {
+      rpc: (fn: string, args: Record<string, unknown>) => {
+        rpcCalls.push({ fn, args });
+        return Promise.resolve({ data: null, error: null });
+      },
       from: (table: string) => {
         const entry: Call = { table, update: {}, filters: [], inFilters: [] };
         calls.push(entry);
@@ -334,6 +343,14 @@ describe('Persistence edge cases (legacy client)', () => {
     expect(nullCall?.update.encrypted_access_token).toBeNull();
     expect(nullCall?.update.encrypted_refresh_token).toBeNull();
     expect(nullCall?.filters).toContainEqual(['id', 'acct-1']);
+    // Spec 319: the one flipped destination ('d-1') is stamped
+    // invalid_token via the marker RPC, before the queue cancel.
+    expect(rpcCalls).toEqual([
+      {
+        fn: 'apply_destination_fb_status_marker',
+        args: { p_destination_id: 'd-1', p_marker: 'invalid_token' },
+      },
+    ]);
   });
 
   it('revives a disconnected row on reconnect (spec 249): the upsert re-activates the same row', async () => {

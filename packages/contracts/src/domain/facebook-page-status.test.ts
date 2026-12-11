@@ -96,6 +96,44 @@ describe('getFacebookPageStatusAlert — spec 155', () => {
     expect(alert?.description).toContain('about 3 days');
   });
 
+  // Spec 319 §4: the three reworded descriptions, exact text (owner
+  // decision 2026-12-11). These fail on the old wordings.
+  it.each([
+    [
+      'fb_rate_limited',
+      'Facebook is limiting how often this page can post. Posting pauses for about 3 days and starts again on its own when the limit lifts.',
+    ],
+    [
+      'check_developer_app',
+      "Facebook has blocked this page in the developer app. Check the app's access settings, then turn posting back on.",
+    ],
+    [
+      '2fa_required_on_BM',
+      'Turn on two-factor authentication in Business Manager, and make sure the connected account has an admin, editor, or moderator role on this page. Then turn posting back on.',
+    ],
+  ] as const)(
+    'spec 319 wording for %s',
+    (status, description) => {
+      expect(getFacebookPageStatusAlert(status)?.description).toBe(description);
+    }
+  );
+
+  it('spec 319 rewordings keep the mirrors "resume posting" phrasing', () => {
+    // The mirrors surface swaps "turn posting back on" for
+    // "resume posting"; the two reworded descriptions that carry the
+    // phrase must still swap, and the rate-limited one carries no
+    // such phrase at all.
+    expect(getFacebookPageStatusAlert('check_developer_app', 'mirrors')?.description).toContain(
+      'resume posting'
+    );
+    expect(getFacebookPageStatusAlert('2fa_required_on_BM', 'mirrors')?.description).toContain(
+      'resume posting'
+    );
+    expect(getFacebookPageStatusAlert('fb_rate_limited', 'mirrors')?.description).not.toContain(
+      'resume posting'
+    );
+  });
+
   it('no banner says "toggle" anywhere — Pages/mirrors have no toggle', () => {
     for (const status of [
       'invalid_token',
