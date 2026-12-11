@@ -12,10 +12,10 @@
 #     1 row) to prove isolation:
 #       * total = 10 — disconnected (no paused marker), Instagram,
 #         and ADU rows are excluded; a paused row counts;
-#       * active = 6 — active rows + FRESH rate-limited rows (fresh
-#         by rate_limited_at, and fresh by the updated_at fallback
-#         when the metadata key is absent); a STALE rate-limited
-#         row does NOT count (fresh reads as active, as the list's
+#       * active = 5 — active rows + STALE rate-limited rows (stale
+#         by rate_limited_at, and stale by the updated_at fallback
+#         when the metadata key is absent); a FRESH rate-limited
+#         row does NOT count (stale reads as active, as the list's
 #         'active' tab treats it);
 #       * gained = 530 — per-page greatest(current - starting, 0),
 #         so a page that lost followers contributes 0, never a
@@ -32,7 +32,7 @@
 #   Run C — negative control (the test must catch an inverted
 #     freshness rule): the same fixture under a MUTANT migration
 #     (fresh/stale swapped in the active filter) MUST return
-#     active = 5, not 6 (the two stale rows count, the three fresh
+#     active = 6, not 5 (the three fresh rows count, the two stale
 #     ones do not). If it does not, the harness cannot catch
 #     a freshness regression and the script exits non-zero.
 #
@@ -105,7 +105,7 @@ CREATE TABLE destinations (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
--- W1: the hub workspace. Expected: total 10, active 6, gained 530,
+-- W1: the hub workspace. Expected: total 10, active 5, gained 530,
 -- followers 3040.
 INSERT INTO destinations (id, workspace_id, platform, section, status, name, metadata, updated_at) VALUES
   -- A: active, +200 gained
@@ -116,15 +116,15 @@ INSERT INTO destinations (id, workspace_id, platform, section, status, name, met
   ('a0000000-0000-4000-8000-000000000003', '11111111-1111-4111-8111-111111111111', 'facebook', 'schedule', 'disconnected', 'C Paused', '{"fb_status":"paused","current_followers":300,"starting_followers":100}', now()),
   -- D: error checkpoint -> not Active, gained 0
   ('a0000000-0000-4000-8000-000000000004', '11111111-1111-4111-8111-111111111111', 'facebook', 'schedule', 'error', 'D Checkpoint', '{"fb_status":"checkpoint","current_followers":50,"starting_followers":50}', now()),
-  -- E: rate_limited, fresh by rate_limited_at -> Active, gained 0
+  -- E: rate_limited, fresh by rate_limited_at -> NOT Active, gained 0
   ('a0000000-0000-4000-8000-000000000005', '11111111-1111-4111-8111-111111111111', 'facebook', 'schedule', 'rate_limited', 'E Fresh RL', '{"current_followers":700,"starting_followers":700,"rate_limited_at":"2099-01-01T00:00:00Z"}', now()),
-  -- E2: rate_limited, fresh by rate_limited_at -> Active, gained +10
+  -- E2: rate_limited, fresh by rate_limited_at -> NOT Active, gained +10
   ('a0000000-0000-4000-8000-000000000006', '11111111-1111-4111-8111-111111111111', 'facebook', 'schedule', 'rate_limited', 'E2 Fresh RL', '{"current_followers":10,"starting_followers":0,"rate_limited_at":"2099-01-01T00:00:00Z"}', now()),
-  -- F: rate_limited, stale (10 days) -> NOT Active, gained +100
+  -- F: rate_limited, stale (10 days) -> Active, gained +100
   ('a0000000-0000-4000-8000-000000000007', '11111111-1111-4111-8111-111111111111', 'facebook', 'schedule', 'rate_limited', 'F Stale RL', '{"current_followers":400,"starting_followers":300,"rate_limited_at":"2000-01-01T00:00:00Z"}', now()),
-  -- H2: rate_limited, no rate_limited_at key, updated_at fresh -> Active (updated_at fallback), gained 0
+  -- H2: rate_limited, no rate_limited_at key, updated_at fresh -> NOT Active (updated_at fallback), gained 0
   ('a0000000-0000-4000-8000-000000000008', '11111111-1111-4111-8111-111111111111', 'facebook', 'schedule', 'rate_limited', 'H2 Fresh by updated_at', '{"current_followers":60,"starting_followers":60}', now()),
-  -- H3: rate_limited, no rate_limited_at key, updated_at stale -> NOT Active, gained +20
+  -- H3: rate_limited, no rate_limited_at key, updated_at stale -> Active, gained +20
   ('a0000000-0000-4000-8000-000000000009', '11111111-1111-4111-8111-111111111111', 'facebook', 'schedule', 'rate_limited', 'H3 Stale by updated_at', '{"current_followers":20,"starting_followers":0}', now() - interval '10 days'),
   -- J: active, no follower keys at all -> Active, gained 0, followers 0
   ('a0000000-0000-4000-8000-000000000010', '11111111-1111-4111-8111-111111111111', 'facebook', 'schedule', 'active', 'J No Keys', '{}', now()),
@@ -148,7 +148,7 @@ stats() { # db, workspace -> "total|active|gained|followers"
 note "Run A — real migration"
 seed_fixture spec321
 psql_nb spec321 -f "$MIGRATION" >/dev/null
-assert_eq "W1 stats (total|active|gained|followers)" "$(stats spec321 11111111-1111-4111-8111-111111111111)" "10|6|530|3040"
+assert_eq "W1 stats (total|active|gained|followers)" "$(stats spec321 11111111-1111-4111-8111-111111111111)" "10|5|530|3040"
 assert_eq "W2 stats (isolation)" "$(stats spec321 22222222-2222-4222-8222-222222222222)" "1|1|0|99999"
 assert_eq "unknown workspace stats" "$(stats spec321 33333333-3333-4333-8333-333333333333)" "0|0|0|0"
 assert_eq "service_role can execute" "$(psql_nb spec321 -c "SELECT has_function_privilege('service_role', 'public.schedule_hub_stats(uuid)', 'execute')" | tr -d ' \r\n')" "t"
@@ -168,18 +168,18 @@ esac
 # --- Run B: idempotency -------------------------------------------------------
 note "Run B — second run returns the same numbers"
 psql_nb spec321 -f "$MIGRATION" >/dev/null
-assert_eq "W1 stats after second run" "$(stats spec321 11111111-1111-4111-8111-111111111111)" "10|6|530|3040"
+assert_eq "W1 stats after second run" "$(stats spec321 11111111-1111-4111-8111-111111111111)" "10|5|530|3040"
 
 # --- Run C: negative control --------------------------------------------------
-note "Run C — mutant with fresh/stale swapped must return active = 5, not 6"
+note "Run C — mutant with fresh/stale swapped must return active = 6, not 5"
 seed_fixture spec321mutant
 MUTANT="$BASE/mutant.sql"
-sed 's/(wire_status = .fb_rate_limited. and rate_limit_fresh)/(wire_status = '"'"'fb_rate_limited'"'"' and not rate_limit_fresh)/' "$MIGRATION" > "$MUTANT"
+sed 's/(wire_status = .fb_rate_limited. and not rate_limit_fresh)/(wire_status = '"'"'fb_rate_limited'"'"' and rate_limit_fresh)/' "$MIGRATION" > "$MUTANT"
 chmod o+r "$MUTANT" # psql runs as nobody; the file is created by root
 [ -s "$MUTANT" ] || fail "mutant file is empty"
-grep -q "not rate_limit_fresh" "$MUTANT" || fail "mutant did not swap the freshness rule"
+grep -q "(wire_status = 'fb_rate_limited' and rate_limit_fresh)" "$MUTANT" || fail "mutant did not swap the freshness rule"
 psql_nb spec321mutant -f "$MUTANT" >/dev/null
-assert_eq "mutant W1 stats (stale counted, fresh not)" "$(stats spec321mutant 11111111-1111-4111-8111-111111111111)" "10|5|530|3040"
+assert_eq "mutant W1 stats (fresh counted, stale not)" "$(stats spec321mutant 11111111-1111-4111-8111-111111111111)" "10|6|530|3040"
 
 echo
-echo "PASS: spec 321 schedule_hub_stats verified (10|6|530|3040, isolation, grants, idempotent, freshness proven by mutant)"
+echo "PASS: spec 321 schedule_hub_stats verified (10|5|530|3040, isolation, grants, idempotent, freshness proven by mutant)"

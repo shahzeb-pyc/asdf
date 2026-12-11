@@ -6,7 +6,7 @@
  * inline, the Supabase path calls the `schedule_hub_stats` RPC.
  * A missing RPC (the migration not applied yet) answers zeros with
  * `migrationMissing: true` — the ADU migration-missing path — while
- * any other failure fails loud with a 500. These tests drive the
+ * a non-missing RPC failure fails loud with a 500. These tests drive the
  * exported `handleScheduleHubStats` seam with fake clients.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -107,6 +107,14 @@ describe('handleScheduleHubStats (spec 321)', () => {
     expect(aggregate?.params).toEqual([WORKSPACE_ID]);
     expect(aggregate?.sql).toContain("d.platform = 'facebook'");
     expect(aggregate?.sql).toContain("d.section = 'schedule'");
+    // Spec 321 (SEND BACK fix): the Active stat counts a STALE
+    // rate-limited page as active and excludes a FRESH one — the
+    // same rule as the list's Active tab and the RPC. The pin
+    // fails on the inverted filter (fresh counted as active):
+    // the old SQL had `AND (…fresh predicate…)` with no NOT.
+    expect(aggregate?.sql).toContain("= 'fb_rate_limited' AND NOT (");
+    expect(aggregate?.sql).toContain('rate_limited_at');
+    expect(aggregate?.sql).toContain("interval '3 days'");
   });
 
   it('Supabase path: calls the schedule_hub_stats RPC with the workspace id', async () => {
@@ -159,7 +167,7 @@ describe('handleScheduleHubStats (spec 321)', () => {
     expect(body.migrationMissing).toBe(true);
   });
 
-  it('Supabase path: any other RPC failure fails loud with a 500', async () => {
+  it('Supabase path: a non-missing RPC failure fails loud with a 500', async () => {
     const db = fakeStatsSupabaseDb({
       data: null,
       error: { code: '500', message: 'boom' },

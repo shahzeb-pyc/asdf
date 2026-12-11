@@ -7,9 +7,10 @@
 --   * total_pages — destinations with platform 'facebook' and
 --     section 'schedule', excluding 'disconnected' except paused
 --     (the same visibility rule as the list query).
---   * active_pages — wire status 'active'; a fresh rate-limited page
---     reads as active, exactly as the list's 'active' tab treats it
---     (stale rate-limited flips back after the 3-day cooldown).
+--   * active_pages — wire status 'active'; a rate-limited page
+--     reads as active once its 3-day cooldown has passed (stale),
+--     exactly as the list's 'active' tab treats it — a still-fresh
+--     rate-limited page reads as needs attention, not active.
 --   * followers_gained — sum of greatest(current - starting, 0)
 --     over destinations.metadata, floored at 0 per page, never
 --     negative.
@@ -53,7 +54,7 @@ AS $function$
   )
   select
     count(*)::bigint,
-    count(*) filter (where wire_status = 'active' or (wire_status = 'fb_rate_limited' and rate_limit_fresh))::bigint,
+    count(*) filter (where wire_status = 'active' or (wire_status = 'fb_rate_limited' and not rate_limit_fresh))::bigint,
     coalesce(sum(greatest(current_followers - starting_followers, 0)), 0)::bigint,
     coalesce(sum(current_followers), 0)::bigint
   from scoped;

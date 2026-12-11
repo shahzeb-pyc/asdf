@@ -1669,8 +1669,10 @@ export async function listFacebookPages(
  * Definitions mirror the list query exactly: Total is the visible
  * Schedule destinations (platform 'facebook', section 'schedule',
  * disconnected excluded except paused); Active is the wire status
- * 'active', with a fresh rate-limited page reading as active, the
- * same rule the list's 'active' tab uses; Gained is the per-page
+ * 'active', with a rate-limited page reading as active once its
+ * 3-day cooldown has passed (stale) — a still-fresh rate-limited
+ * page reads as needs attention, not active — the same rule the
+ * list's 'active' tab uses; Gained is the per-page
  * greatest(current − starting, 0) summed, never negative; Followers
  * is the sum of current_followers.
  *
@@ -1754,7 +1756,7 @@ export async function getScheduleHubStats(
       Record<string, unknown>
     >(
       `SELECT COUNT(*)::int AS total_pages,
-        COUNT(*) FILTER (WHERE ((${DESTINATION_STATUS_TO_WIRE_SQL}) = 'active' OR ((${DESTINATION_STATUS_TO_WIRE_SQL}) = 'fb_rate_limited' AND (${PAGE_FRESH_RATE_LIMITED_SQL}))))::int AS active_pages,
+        COUNT(*) FILTER (WHERE ((${DESTINATION_STATUS_TO_WIRE_SQL}) = 'active' OR ((${DESTINATION_STATUS_TO_WIRE_SQL}) = 'fb_rate_limited' AND NOT (${PAGE_FRESH_RATE_LIMITED_SQL}))))::int AS active_pages,
         COALESCE(SUM(GREATEST(COALESCE((d.metadata->>'current_followers')::int, 0) - COALESCE((d.metadata->>'starting_followers')::int, 0), 0)), 0)::bigint AS followers_gained,
         COALESCE(SUM(COALESCE((d.metadata->>'current_followers')::int, 0)), 0)::bigint AS total_followers
       FROM destinations d
