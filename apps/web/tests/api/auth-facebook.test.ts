@@ -836,6 +836,156 @@ describe('Facebook OAuth callback account-save failures (BL1 fix)', () => {
   });
 });
 
+describe('Facebook reconnect after disconnect reads as a fresh connect (spec 316)', () => {
+  const userId = '11111111-1111-4111-a111-111111111111';
+  let validSessionCookie: string;
+  let validEncryptedFbAppSecret: string;
+
+  beforeEach(async () => {
+    process.env.SESSION_SECRET = TEST_SECRET;
+    process.env.TOKEN_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY;
+    process.env.NEXT_PUBLIC_APP_URL = 'http://localhost:3000';
+    delete process.env.NEXT_PUBLIC_ROOT_DOMAIN;
+
+    validEncryptedFbAppSecret = await encryptToken(
+      'mock_fb_app_secret_value',
+      TEST_ENCRYPTION_KEY
+    );
+
+    const token = await signSessionToken(
+      {
+        userId,
+        email: 'alexander@gmail.com',
+        name: 'Alex Acme',
+        subdomain: 'acme',
+        role: 'user',
+        status: 'active',
+      },
+      TEST_SECRET
+    );
+    validSessionCookie = `fbup_session=${token}`;
+  });
+
+  function mockGraphSuccess() {
+    global.fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            access_token: 'short_lived_token_abc',
+            token_type: 'bearer',
+            expires_in: 7200,
+          }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            access_token: 'long_lived_token_xyz_60_days',
+            token_type: 'bearer',
+            expires_in: 5184000,
+          }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ id: 'fb_user_10928374', name: 'Alex Professional' }),
+          { status: 200 }
+        )
+      );
+  }
+
+  async function validState() {
+    return signOAuthState(
+      {
+        tenantSubdomain: 'acme',
+        userId,
+        nonce: 'spec316_nonce_1234567890',
+        iat: Math.floor(Date.now() / 1000),
+        exp: Math.floor(Date.now() / 1000) + 600,
+      },
+      TEST_SECRET
+    );
+  }
+
+  // Legacy SQL client, mirroring the valid-callback test above: the
+  // SELECT answers the pre-existing row, the INSERT captures the
+  // fresh encrypted token and the SQL that reactivates the row.
+  function makeLegacyMock(existingRows: Array<{ id: string; status?: string }>) {
+    let savedEncryptedToken = '';
+    let upsertSql = '';
+    const query = vi.fn().mockImplementation((sql: string, params: unknown[]) => {
+      if (typeof sql === 'string' && sql.includes('FROM workspaces')) {
+        return Promise.resolve([{ id: 'ws_123' }]);
+      }
+      if (typeof sql === 'string' && sql.includes('FROM platform_credentials')) {
+        return Promise.resolve([
+          {
+            client_id: 'fb_app_id_123',
+            encrypted_client_secret: validEncryptedFbAppSecret,
+          },
+        ]);
+      }
+      if (typeof sql === 'string' && sql.includes('INSERT INTO social_accounts')) {
+        savedEncryptedToken = params[3] as string;
+        upsertSql = sql;
+        return Promise.resolve([{ id: 'acc_123' }]);
+      }
+      if (typeof sql === 'string' && sql.includes('FROM social_accounts')) {
+        return Promise.resolve(existingRows);
+      }
+      return Promise.resolve([]);
+    });
+    return {
+      client: { query } as unknown as DatabaseClient,
+      query,
+      get savedEncryptedToken() {
+        return savedEncryptedToken;
+      },
+      get upsertSql() {
+        return upsertSql;
+      },
+    };
+  }
+
+  async function runCallback(existingRows: Array<{ id: string; status?: string }>) {
+    mockGraphSuccess();
+    const mock = makeLegacyMock(existingRows);
+    const state = await validState();
+    const req = new NextRequest(
+      `http://localhost:3000/api/auth/facebook/callback?code=mock_code_123&state=${state}`,
+      { headers: { cookie: validSessionCookie } }
+    );
+    const res = await handleFacebookCallback(req, mock.client);
+    expect(res.status).toBe(307);
+    return { location: res.headers.get('location')!, mock };
+  }
+
+  it('a deliberately disconnected row reconnects as a fresh "connected", with a fresh token', async () => {
+    const { location, mock } = await runCallback([
+      { id: 'acc_old', status: 'disconnected' },
+    ]);
+    expect(location).toContain('/tenant/acme/accounts?connected=1');
+    expect(location).not.toContain('connected=already');
+    // The row ends active with the fresh long-lived token.
+    expect(mock.upsertSql).toContain("status = 'active'");
+    const decrypted = await decryptToken(mock.savedEncryptedToken, TEST_ENCRYPTION_KEY);
+    expect(decrypted).toBe('long_lived_token_xyz_60_days');
+  });
+
+  it('a still-active row keeps the session-refresh wording', async () => {
+    const { location } = await runCallback([{ id: 'acc_old', status: 'active' }]);
+    expect(location).toContain('connected=already');
+  });
+
+  it('a lapsed row keeps the session-refresh wording', async () => {
+    const { location } = await runCallback([{ id: 'acc_old', status: 'expired' }]);
+    expect(location).toContain('connected=already');
+  });
+});
+
 describe('Facebook OAuth window composition and error routing (BG12, BG13, BG14)', () => {
   const userId = '11111111-1111-4111-a111-111111111111';
 

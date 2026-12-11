@@ -131,6 +131,21 @@ export function evaluateAccountConnectionPoll(
       // outcome is a refreshed session — the same copy the
       // callback uses for an already-connected account, not a
       // fresh "connected".
+      // Spec 316: except when the target was deliberately
+      // disconnected — reconnecting it is a fresh connect, and
+      // the modal toast must read "{Name} connected". Only the
+      // 'disconnected' baseline flips; a lapsed target keeps
+      // the refresh wording.
+      const prevStatus =
+        initialStates.get(targetAcc.id)?.status ?? reconnectingAccount.status;
+      if (prevStatus === 'disconnected') {
+        return {
+          matched: true,
+          kind: 'connected',
+          accountId: targetAcc.id,
+          accountName: targetAcc.displayName || 'Account',
+        };
+      }
       return {
         matched: true,
         kind: 'already_connected',
@@ -169,6 +184,17 @@ export function evaluateAccountConnectionPoll(
     isAccountUpdatedInSnapshot(acc, initialIds, initialStates)
   );
   if (refreshedAcc) {
+    // Spec 316: a deliberately disconnected account coming back
+    // reads as a fresh connect, not a session refresh — same rule
+    // as the reconnect-target branch above.
+    if (initialStates.get(refreshedAcc.id)?.status === 'disconnected') {
+      return {
+        matched: true,
+        kind: 'connected',
+        accountId: refreshedAcc.id,
+        accountName: refreshedAcc.displayName || 'Account',
+      };
+    }
     return {
       matched: true,
       kind: 'already_connected',

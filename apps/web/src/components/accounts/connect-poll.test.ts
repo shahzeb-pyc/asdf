@@ -110,6 +110,134 @@ describe('evaluateAccountConnectionPoll reconnect branch (BG19)', () => {
   });
 });
 
+describe('evaluateAccountConnectionPoll reconnect after disconnect (spec 316)', () => {
+  const DISCONNECTED_TARGET = {
+    id: 'target-1',
+    displayName: 'Target Page',
+    status: 'disconnected',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+
+  function disconnectedBaseline(): {
+    ids: Set<string>;
+    states: Map<string, AccountStateRecord>;
+  } {
+    return {
+      ids: new Set(['target-1', 'other-1']),
+      states: new Map<string, AccountStateRecord>([
+        ['target-1', { status: 'disconnected', updatedAt: '2026-01-01T00:00:00.000Z' }],
+        ['other-1', { status: 'active', updatedAt: '2026-01-01T00:00:00.000Z' }],
+      ]),
+    };
+  }
+
+  it('reads a disconnected reconnect target as a fresh connect, not a session refresh', () => {
+    const { ids, states } = disconnectedBaseline();
+    const accounts = [
+      snap({ id: 'target-1', status: 'active', updatedAt: '2026-02-01T00:00:00.000Z' }),
+      snap({ id: 'other-1', status: 'active', updatedAt: '2026-01-01T00:00:00.000Z' }),
+    ];
+    expect(evaluateAccountConnectionPoll(accounts, ids, states, DISCONNECTED_TARGET)).toEqual({
+      matched: true,
+      kind: 'connected',
+      accountId: 'target-1',
+      accountName: 'Account',
+    });
+  });
+
+  it('reads a disconnected target as a fresh connect on a bare updatedAt bump too', () => {
+    const { ids, states } = disconnectedBaseline();
+    const accounts = [
+      snap({ id: 'target-1', status: 'disconnected', updatedAt: '2026-02-01T00:00:00.000Z' }),
+      snap({ id: 'other-1', status: 'active', updatedAt: '2026-01-01T00:00:00.000Z' }),
+    ];
+    expect(evaluateAccountConnectionPoll(accounts, ids, states, DISCONNECTED_TARGET)).toEqual({
+      matched: true,
+      kind: 'connected',
+      accountId: 'target-1',
+      accountName: 'Account',
+    });
+  });
+
+  it('keeps an active reconnect target on the session-refresh wording', () => {
+    const { ids, states } = baseline();
+    const flipped = new Map(states);
+    flipped.set('target-1', { status: 'active', updatedAt: '2026-01-01T00:00:00.000Z' });
+    const accounts = [
+      snap({ id: 'target-1', status: 'active', updatedAt: '2026-02-01T00:00:00.000Z' }),
+      snap({ id: 'other-1', status: 'active', updatedAt: '2026-01-01T00:00:00.000Z' }),
+    ];
+    expect(
+      evaluateAccountConnectionPoll(accounts, ids, flipped, {
+        ...TARGET,
+        status: 'active',
+      })
+    ).toEqual({
+      matched: true,
+      kind: 'already_connected',
+      accountId: 'target-1',
+      accountName: 'Account',
+    });
+  });
+
+  it('reads a disconnected account coming back without a reconnect target as a fresh connect', () => {
+    const { ids, states } = disconnectedBaseline();
+    const accounts = [
+      snap({ id: 'target-1', status: 'active', updatedAt: '2026-02-01T00:00:00.000Z' }),
+      snap({ id: 'other-1', status: 'active', updatedAt: '2026-01-01T00:00:00.000Z' }),
+    ];
+    expect(evaluateAccountConnectionPoll(accounts, ids, states, null)).toEqual({
+      matched: true,
+      kind: 'connected',
+      accountId: 'target-1',
+      accountName: 'Account',
+    });
+  });
+
+  it('keeps an active refreshed account on the session-refresh wording', () => {
+    const { ids, states } = baseline();
+    const accounts = [
+      snap({ id: 'target-1', status: 'expired', updatedAt: '2026-01-01T00:00:00.000Z' }),
+      snap({ id: 'other-1', status: 'active', updatedAt: '2026-02-01T00:00:00.000Z' }),
+    ];
+    expect(evaluateAccountConnectionPoll(accounts, ids, states, null)).toEqual({
+      matched: true,
+      kind: 'already_connected',
+      accountId: 'other-1',
+      accountName: 'Account',
+    });
+  });
+
+  it('keeps an expired→active flip on the session-refresh wording', () => {
+    const { ids, states } = baseline();
+    const accounts = [
+      snap({ id: 'target-1', status: 'active', updatedAt: '2026-02-01T00:00:00.000Z' }),
+      snap({ id: 'other-1', status: 'active', updatedAt: '2026-01-01T00:00:00.000Z' }),
+    ];
+    expect(evaluateAccountConnectionPoll(accounts, ids, states, null)).toEqual({
+      matched: true,
+      kind: 'already_connected',
+      accountId: 'target-1',
+      accountName: 'Account',
+    });
+  });
+
+  it('still reads a brand-new id as a fresh connect', () => {
+    const { ids, states } = disconnectedBaseline();
+    const accounts = [
+      snap({ id: 'target-1', status: 'disconnected', updatedAt: '2026-01-01T00:00:00.000Z' }),
+      snap({ id: 'other-1', status: 'active', updatedAt: '2026-01-01T00:00:00.000Z' }),
+      snap({ id: 'brand-new', displayName: 'Someone Else' }),
+    ];
+    expect(evaluateAccountConnectionPoll(accounts, ids, states, null)).toEqual({
+      matched: true,
+      kind: 'connected',
+      accountId: 'brand-new',
+      accountName: 'Someone Else',
+    });
+  });
+});
+
 describe('fetchAllAccountsForPoll (BG15)', () => {
   it('walks every reported page and stops at the last one', async () => {
     const fetchPage = vi.fn(async (page: number) => ({

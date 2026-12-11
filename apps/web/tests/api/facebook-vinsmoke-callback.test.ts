@@ -13,6 +13,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { NextRequest } from 'next/server';
 import {
+  decryptToken,
   encryptToken,
   signOAuthState,
   signSessionToken,
@@ -125,8 +126,11 @@ describe('Facebook Vinsmoke central callback (spec 313)', () => {
     return fetchMock;
   }
 
-  function makeSupabaseMock() {
+  function makeSupabaseMock(options: {
+    existingAccount?: { id: string; status: string; metadata?: Record<string, unknown> } | null;
+  } = {}) {
     let upsertCalls = 0;
+    let upsertPayload: Record<string, unknown> | null = null;
     const fromCalls: string[] = [];
     let currentTable = '';
     const client = {
@@ -136,14 +140,18 @@ describe('Facebook Vinsmoke central callback (spec 313)', () => {
         const builder: Record<string, (...args: unknown[]) => unknown> = {};
         builder.select = () => builder;
         builder.eq = () => builder;
-        builder.upsert = () => {
+        builder.upsert = (payload: unknown) => {
           upsertCalls += 1;
+          upsertPayload = payload as Record<string, unknown>;
           return builder;
         };
         builder.update = () => builder;
         builder.maybeSingle = async () => {
           if (currentTable === 'workspaces') {
             return { data: { id: 'ws_123' }, error: null };
+          }
+          if (currentTable === 'social_accounts') {
+            return { data: options.existingAccount ?? null, error: null };
           }
           return { data: null, error: null };
         };
@@ -156,6 +164,9 @@ describe('Facebook Vinsmoke central callback (spec 313)', () => {
       fromCalls,
       get upsertCalls() {
         return upsertCalls;
+      },
+      get upsertPayload() {
+        return upsertPayload;
       },
     };
   }
@@ -431,5 +442,73 @@ describe('Facebook Vinsmoke central callback (spec 313)', () => {
       'https://acme.sajidaliai.online/accounts?connected=1&accountName=Alex+Professional'
     );
     expect(mock.upsertCalls).toBe(1);
+  });
+
+  describe('reconnect after disconnect reads as a fresh connect (spec 316)', () => {
+    const DISCONNECTED_ROW = { id: 'acc_disconnected', status: 'disconnected', metadata: {} };
+    const ACTIVE_ROW = { id: 'acc_active', status: 'active', metadata: {} };
+    const EXPIRED_ROW = { id: 'acc_expired', status: 'expired', metadata: {} };
+
+    async function runBridge(
+      existingAccount: { id: string; status: string; metadata: Record<string, unknown> } | null,
+      isMagic = false
+    ) {
+      mockGraphSuccess();
+      const mock = makeSupabaseMock({ existingAccount });
+      const state = await bridgeState(isMagic ? { isMagic: true } : {});
+      const req = new NextRequest(
+        `http://localhost:3000/api/auth/facebook/vinsmoke-callback?code=bridge_code_123&state=${encodeURIComponent(state)}`,
+        isMagic ? {} : { headers: { cookie: validSessionCookie } }
+      );
+      const res = await handleVinsmokeCallback(req, mock.client);
+      expect(res.status).toBe(307);
+      return { location: new URL(res.headers.get('location')!), mock };
+    }
+
+    it('direct: a deliberately disconnected row reconnects as a fresh "connected"', async () => {
+      const { location, mock } = await runBridge(DISCONNECTED_ROW);
+      expect(location.pathname).toBe('/tenant/acme/accounts');
+      expect(location.searchParams.get('connected')).toBe('1');
+      expect(location.searchParams.get('accountName')).toBe('Alex Professional');
+      expect(mock.upsertCalls).toBe(1);
+      // The row ends active with the fresh long-lived token, not the
+      // stripped disconnected state.
+      expect(mock.upsertPayload?.status).toBe('active');
+      const decrypted = await decryptToken(
+        String(mock.upsertPayload?.encrypted_access_token),
+        TEST_ENCRYPTION_KEY
+      );
+      expect(decrypted).toBe('long_lived_token_xyz_60_days');
+    });
+
+    it('direct: a still-active row keeps the session-refresh wording', async () => {
+      const { location } = await runBridge(ACTIVE_ROW);
+      expect(location.searchParams.get('connected')).toBe('already');
+      expect(location.searchParams.get('accountName')).toBe('Alex Professional');
+    });
+
+    it('direct: a lapsed row keeps the session-refresh wording', async () => {
+      const { location } = await runBridge(EXPIRED_ROW);
+      expect(location.searchParams.get('connected')).toBe('already');
+    });
+
+    it('magic: a deliberately disconnected row lands on the fresh success page', async () => {
+      const { location, mock } = await runBridge(DISCONNECTED_ROW, true);
+      expect(location.pathname).toBe('/connect/facebook/success');
+      expect(location.searchParams.get('already_connected')).toBeNull();
+      expect(location.searchParams.get('accountName')).toBe('Alex Professional');
+      expect(mock.upsertCalls).toBe(1);
+    });
+
+    it('magic: a still-active row keeps the already-connected success page', async () => {
+      const { location } = await runBridge(ACTIVE_ROW, true);
+      expect(location.searchParams.get('already_connected')).toBe('1');
+      expect(location.searchParams.get('accountName')).toBe('Alex Professional');
+    });
+
+    it('magic: a lapsed row keeps the already-connected success page', async () => {
+      const { location } = await runBridge(EXPIRED_ROW, true);
+      expect(location.searchParams.get('already_connected')).toBe('1');
+    });
   });
 });
