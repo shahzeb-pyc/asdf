@@ -34,7 +34,7 @@ import {
  * forwarder routes by marker to the matching app host), verifies
  * the signature, exchanges the code with the global app secret
  * from env, and runs the shared post-token completion (profile,
- * scope gate on the global seven, encrypt + upsert, page-token
+ * scope gate on the global eight, encrypt + upsert, page-token
  * refresh, post-connect redirect).
  *
  * This route accepts ONLY bridge states. A state without the prefix

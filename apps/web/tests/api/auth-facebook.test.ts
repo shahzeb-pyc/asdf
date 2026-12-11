@@ -100,7 +100,7 @@ describe('Facebook OAuth Initiation & Callback Handlers (User Story 1 - T058)', 
     expect(url.searchParams.get('state')).toBeDefined();
   });
 
-  it('redirects to Facebook with the global app, Vinsmoke redirect_uri, prefixed state and seven scopes when no BYOC row exists (spec 313)', async () => {
+  it('redirects to Facebook with the global app, Vinsmoke redirect_uri, prefixed state and eight scopes when no BYOC row exists (spec 313)', async () => {
     const mockDb = {
       query: vi.fn().mockImplementation((sql: string) => {
         if (typeof sql === 'string' && sql.includes('FROM workspaces')) {
@@ -132,7 +132,7 @@ describe('Facebook OAuth Initiation & Callback Handlers (User Story 1 - T058)', 
     );
     expect(url.searchParams.get('state')).toMatch(/^fbuploadpro:/);
     expect(url.searchParams.get('scope')).toBe(
-      'pages_show_list,pages_read_engagement,pages_manage_posts,pages_manage_engagement,business_management,read_insights,pages_read_user_content'
+      'pages_show_list,pages_read_engagement,pages_manage_posts,pages_manage_engagement,business_management,read_insights,public_profile,pages_read_user_content'
     );
     // The signed state inside the prefix must still verify, and its
     // redirect URI must be the Vinsmoke callback.
@@ -173,14 +173,14 @@ describe('Facebook OAuth Initiation & Callback Handlers (User Story 1 - T058)', 
     const url = new URL(location!);
     expect(url.origin).toBe('https://www.facebook.com');
     expect(url.pathname).toBe('/v26.0/dialog/oauth');
-    // Global app from env, Vinsmoke callback, white-label marker, 7 scopes.
+    // Global app from env, Vinsmoke callback, white-label marker, 8 scopes.
     expect(url.searchParams.get('client_id')).toBe('fb_app_id_123');
     expect(url.searchParams.get('redirect_uri')).toBe(
       'https://app.vinsmokemedia.online/integrations/social/facebook'
     );
     expect(url.searchParams.get('state')).toMatch(/^sajidaliai:/);
     expect(url.searchParams.get('scope')).toBe(
-      'pages_show_list,pages_read_engagement,pages_manage_posts,pages_manage_engagement,business_management,read_insights,pages_read_user_content'
+      'pages_show_list,pages_read_engagement,pages_manage_posts,pages_manage_engagement,business_management,read_insights,public_profile,pages_read_user_content'
     );
     const innerState = url.searchParams.get('state')!.slice('sajidaliai:'.length);
     const payload = await verifyOAuthState(innerState, TEST_SECRET);

@@ -145,7 +145,7 @@ export async function handleInitiateFacebookOAuth(
     // 4. Construct Facebook OAuth Dialog URL (Graph API v26.0).
     // The scope string comes from the canonical required list so the
     // dialog and the callback check can never drift apart — global
-    // seven for the bridge, BYOC seven for a workspace's own app.
+    // eight for the bridge, BYOC seven for a workspace's own app.
     const scopes = (
       isGlobal ? REQUIRED_FACEBOOK_SCOPES : REQUIRED_FACEBOOK_SCOPES_BYOC
     ).join(',');
