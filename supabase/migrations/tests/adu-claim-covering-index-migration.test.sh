@@ -461,9 +461,28 @@ SQL
 }
 
 # Sums every "Heap Fetches: N" in an EXPLAIN (ANALYZE, BUFFERS) plan
-# file. $1 = plan file. Prints the total (0 if none).
+# file. $1 = plan file. Prints the total (0 if none). NOTE: only
+# Index Only Scan nodes report "Heap Fetches" (visibility-check heap
+# accesses). A plain Index Scan fetches the heap for every row it
+# returns but reports NO "Heap Fetches" counter — so this helper
+# measures index-only visibility fetches ONLY, and must NOT be used
+# to count a plain Index Scan's heap rows (see scan_rows_loops).
 sum_heap_fetches() { # $1=plan file
   grep -o "Heap Fetches: [0-9]*" "$1" | awk '{s+=$3} END {print s+0}'
+}
+
+# Extracts the average rows per loop and the loop count from the first
+# plan line matching a grep pattern. $1 = plan file, $2 = grep pattern.
+# Prints "rows loops" (empty if the line cannot be parsed). Used to
+# measure how many rows a probe scan examines per config: for the
+# control's plain Index Scan, rows x loops is the number of heap
+# tuples the probe touches (the ~1.27M the diagnosis measured live).
+scan_rows_loops() { # $1=plan file $2=pattern
+  local line rows loops
+  line="$(grep "$2" "$1" | head -1)"
+  rows="$(echo "$line" | sed -n 's/.*actual time=[0-9.]*\.\.[0-9.]* rows=\([0-9.]*\) loops=.*/\1/p')"
+  loops="$(echo "$line" | sed -n 's/.*loops=\([0-9]*\).*/\1/p')"
+  echo "$rows $loops"
 }
 
 
@@ -792,10 +811,11 @@ else
   exit 1
 fi
 
-# --- CONTROL PLAN: heap fetches of the 312 claim on this fixture --------
-# The control's probe must churn heap rows (the ~1.27M heap fetches
-# the diagnosis measured live). Capture the plan now so the new
-# plan's heap fetches can be compared against it as a ratio.
+# --- CONTROL PLAN: probe rows examined on this fixture -----------------
+# The control's probe must churn heap rows (the ~1.27M heap rows the
+# diagnosis measured live: ~453 rows examined per config x ~2,806
+# hungry configs). Capture the plan now so the new plan's heap
+# fetches can be compared against it as a ratio.
 PSQL_C <<'SQL' > /tmp/adu-claim-315-plan-control.txt
 EXPLAIN (ANALYZE, BUFFERS)
 WITH active_pages AS (
@@ -853,13 +873,26 @@ one_per_page AS (
 )
 SELECT * FROM one_per_page LIMIT 30;
 SQL
-CONTROL_HEAP_FETCHES="$(sum_heap_fetches /tmp/adu-claim-315-plan-control.txt)"
-echo "control plan heap fetches: ${CONTROL_HEAP_FETCHES} (diagnosis live: ~1,270,000 per call)"
-if [ "$CONTROL_HEAP_FETCHES" -lt 100000 ]; then
-  echo "CONTROL PLAN FAILED: only ${CONTROL_HEAP_FETCHES} heap fetches in the control plan, expected hundreds of thousands — the fixture does not reproduce the probe's heap-fetch cost"
+read -r CONTROL_PROBE_ROWS CONTROL_PROBE_LOOPS <<EOF
+$(scan_rows_loops /tmp/adu-claim-315-plan-control.txt "Index Scan Backward using idx_adu_reels_config_status_created_at")
+EOF
+if [ -z "$CONTROL_PROBE_ROWS" ] || [ -z "$CONTROL_PROBE_LOOPS" ]; then
+  echo "CONTROL PLAN FAILED: no Index Scan Backward on idx_adu_reels_config_status_created_at in the control plan"
   exit 1
 fi
-echo "control plan passed: probe churns ${CONTROL_HEAP_FETCHES} heap fetches"
+CONTROL_PROBE_TOTAL="$(awk "BEGIN { printf \"%.0f\", $CONTROL_PROBE_ROWS * $CONTROL_PROBE_LOOPS }")"
+echo "control plan probe: ${CONTROL_PROBE_ROWS} rows per loop x ${CONTROL_PROBE_LOOPS} loops = ${CONTROL_PROBE_TOTAL} heap rows examined (diagnosis live: ~1,270,000 per call)"
+if awk "BEGIN { exit !($CONTROL_PROBE_ROWS > 100) }"; then
+  echo "control plan passed: probe examines ${CONTROL_PROBE_ROWS} rows per config (> 100)"
+else
+  echo "CONTROL PLAN FAILED: probe examines only ${CONTROL_PROBE_ROWS} rows per config, expected hundreds — the fixture does not reproduce the probe's heap-row cost"
+  exit 1
+fi
+if [ "$CONTROL_PROBE_TOTAL" -lt 1000000 ]; then
+  echo "CONTROL PLAN FAILED: probe examines only ${CONTROL_PROBE_TOTAL} heap rows in total, expected > 1,000,000 — the fixture does not reproduce the probe's heap-row cost"
+  exit 1
+fi
+echo "control plan passed: probe churns ${CONTROL_PROBE_TOTAL} heap rows"
 
 # --- CONTROL: time the 312 definitions on this fixture (must be slow) ---
 # The 312 LATERAL form must measure multi-second here, mirroring live
@@ -994,12 +1027,16 @@ if ! grep -q "Aggregate" /tmp/adu-claim-315-plan.txt; then
   echo "PLAN FAILED: no Aggregate node in the claim plan (grouped failed_24h / buffer_counts must stay)"
   exit 1
 fi
+# The new plan's total "Heap Fetches" (index-only visibility checks)
+# must be under 1% of the control probe's heap rows examined
+# (CONTROL_PROBE_TOTAL) — the covering index replaces the probe's
+# ~1.27M heap-tuple accesses with index-only visibility checks.
 NEW_HEAP_FETCHES="$(sum_heap_fetches /tmp/adu-claim-315-plan.txt)"
-echo "new plan heap fetches: ${NEW_HEAP_FETCHES} (control: ${CONTROL_HEAP_FETCHES})"
-if awk "BEGIN { exit !(($NEW_HEAP_FETCHES * 100) < $CONTROL_HEAP_FETCHES) }"; then
-  echo "plan heap-fetch ratio passed: ${NEW_HEAP_FETCHES} < 1% of control ${CONTROL_HEAP_FETCHES}"
+echo "new plan heap fetches: ${NEW_HEAP_FETCHES} (control probe heap rows: ${CONTROL_PROBE_TOTAL})"
+if awk "BEGIN { exit !(($NEW_HEAP_FETCHES * 100) < $CONTROL_PROBE_TOTAL) }"; then
+  echo "plan heap-fetch ratio passed: ${NEW_HEAP_FETCHES} < 1% of control probe heap rows ${CONTROL_PROBE_TOTAL}"
 else
-  echo "PLAN FAILED: new plan heap fetches ${NEW_HEAP_FETCHES} are not under 1% of control ${CONTROL_HEAP_FETCHES} — the covering index did not remove the probe's heap fetches"
+  echo "PLAN FAILED: new plan heap fetches ${NEW_HEAP_FETCHES} are not under 1% of control probe heap rows ${CONTROL_PROBE_TOTAL} — the covering index did not remove the probe's heap fetches"
   exit 1
 fi
 # Rows examined per probe: the Index Only Scan node's average rows per
@@ -1022,7 +1059,7 @@ fi
 
 echo "=== LIVE-FIDELITY REPORT (spec 315 criterion 3) ==="
 echo "fixture: ${SHAPE_PCT}% of pending rows at max created_at (live 99.4%), ${BLOAT_PCT}% dead tuples (live 18.4%), shared_buffers=256MB (live 256MB), scale 3,320 TikTok + 330 non-TikTok configs, ~1.88M pending (live 1,875,295)"
-echo "control (312, no index): ${CONTROL_MS} ms, ${CONTROL_HEAP_FETCHES} heap fetches (live: 11,800-12,800 ms, ~1,270,000 heap fetches)"
+echo "control (312, no index): ${CONTROL_MS} ms, probe examines ${CONTROL_PROBE_TOTAL} heap rows (live: 11,800-12,800 ms, ~1,270,000 heap rows)"
 echo "new (312 + covering index): worst-of-3 ${NEW_WORST} ms, ${NEW_HEAP_FETCHES} heap fetches (live budget: 8,000 ms)"
 echo "LIMITATION: this VM's OS page cache holds the ~1 GB working set after seeding, so the fixture's disk reads are far fewer than live's (Supabase's shared tenancy evicts the claim's heap pages between calls; this VM does not). The mechanism proof is the heap-fetch ratio (new < 1% of control), which is cache-independent. Live verification after merge (spec 315 criterion 8) is the real gate."
 
