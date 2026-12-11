@@ -181,7 +181,9 @@ describe('paginated subtitles report full-set counts', () => {
 
     const tab = screen.getByTestId('inapp-schedule-filter-needs-attention');
     expect(tab.textContent).toContain('(3)');
-  });
+    // 15s: the shell render alone takes ~6s in jsdom on this VM,
+    // so the default 5s timeout expires inside render().
+  }, 15000);
 
   it('error state shows the load error and no subtitle (spec 280, spec 321)', async () => {
     const queryClient = seedClient();

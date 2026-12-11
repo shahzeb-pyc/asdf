@@ -65,7 +65,7 @@ function makePage(overrides: Partial<FacebookPageItem>): FacebookPageItem {
     // must be schema-valid views — a UUID id plus the required
     // `timezone` and `followersCount`. The seed used to bypass the
     // parse, which is why the old non-UUID ids never failed.
-    id: '55555555-5555-4555-8555-555555555555',
+    id: '99999999-9999-4999-8999-999999999999',
     facebookAccountId: activeAccount.id,
     accountDisplayName: 'Sarah Connor',
     fbPageId: 'fb_page_1',
@@ -222,7 +222,7 @@ describe('PageCard behaviour', () => {
     const page = makePage({});
     render(<PageCard page={page} subdomain="acme" onSelectPage={onSelectPage} />);
 
-    const card = screen.getByTestId('page-card-55555555-5555-4555-8555-555555555555');
+    const card = screen.getByTestId('page-card-99999999-9999-4999-8999-999999999999');
     fireEvent.click(card);
     expect(onSelectPage).toHaveBeenCalledTimes(1);
 
@@ -345,11 +345,11 @@ describe('InAppScheduleShell behaviour', () => {
   });
 
   const fivePages = [
-    makePage({ id: '44444444-4444-4444-8444-444444444441', pageName: 'Alpha Page', status: 'active', createdAt: '2026-10-01T10:00:00.000Z' }),
-    makePage({ id: '44444444-4444-4444-8444-444444444442', pageName: 'Beta Page', status: 'paused', fbPageId: 'fb_page_2', createdAt: '2026-10-02T10:00:00.000Z' }),
-    makePage({ id: '44444444-4444-4444-8444-444444444443', pageName: 'Gamma Page', status: 'invalid_token', fbPageId: 'fb_page_3', createdAt: '2026-10-03T10:00:00.000Z' }),
-    makePage({ id: '44444444-4444-4444-8444-444444444444', pageName: 'Delta Page', status: 'active', fbPageId: 'fb_page_4', createdAt: '2026-10-04T10:00:00.000Z' }),
-    makePage({ id: '44444444-4444-4444-8444-444444444445', pageName: 'Epsilon Page', status: 'active', fbPageId: 'fb_page_5', createdAt: '2026-10-05T10:00:00.000Z' }),
+    makePage({ id: '88888888-8888-4888-8888-888888888881', pageName: 'Alpha Page', status: 'active', createdAt: '2026-10-01T10:00:00.000Z' }),
+    makePage({ id: '88888888-8888-4888-8888-888888888882', pageName: 'Beta Page', status: 'paused', fbPageId: 'fb_page_2', createdAt: '2026-10-02T10:00:00.000Z' }),
+    makePage({ id: '88888888-8888-4888-8888-888888888883', pageName: 'Gamma Page', status: 'invalid_token', fbPageId: 'fb_page_3', createdAt: '2026-10-03T10:00:00.000Z' }),
+    makePage({ id: '88888888-8888-4888-8888-888888888884', pageName: 'Delta Page', status: 'active', fbPageId: 'fb_page_4', createdAt: '2026-10-04T10:00:00.000Z' }),
+    makePage({ id: '88888888-8888-4888-8888-888888888885', pageName: 'Epsilon Page', status: 'active', fbPageId: 'fb_page_5', createdAt: '2026-10-05T10:00:00.000Z' }),
   ];
 
   it('renders no expired-connection banner on the Pages list, even when an account is expired (expired accounts belong in Accounts)', () => {
@@ -380,16 +380,24 @@ describe('InAppScheduleShell behaviour', () => {
     });
     // Filtering is server-side now: the new page key refetches from
     // the fake server, so the empty state arrives asynchronously.
-    await waitFor(() =>
-      expect(screen.getByTestId('inapp-schedule-filter-empty')).toBeTruthy()
+    // 5s waitFor (not the 1s default): the debounce is 250ms and a
+    // shell re-render takes ~1s in jsdom on this VM.
+    await waitFor(
+      () =>
+        expect(screen.getByTestId('inapp-schedule-filter-empty')).toBeTruthy(),
+      { timeout: 5000 }
     );
     expect(screen.getByText(/Active filters:/)).toBeTruthy();
 
     fireEvent.click(screen.getByTestId('inapp-schedule-clear-filters-btn'));
-    await waitFor(() =>
-      expect(screen.getByTestId('inapp-schedule-grid')).toBeTruthy()
+    await waitFor(
+      () => expect(screen.getByTestId('inapp-schedule-grid')).toBeTruthy(),
+      { timeout: 5000 }
     );
-  });
+    // 15s, like the import tests in this file: the shell render
+    // alone takes ~6s in jsdom on this VM, so the default 5s
+    // timeout expires before the test's own assertions run.
+  }, 15000);
 
   it('hub stats row renders the workspace totals and no subtitle (spec 321)', async () => {
     render(
@@ -596,7 +604,9 @@ describe('Add Page confirmation redesign (toast + gold highlight, no banner)', (
     expect(
       screen.getByTestId(`page-card-${existingView.id}`).getAttribute('data-highlighted')
     ).toBeNull();
-  });
+    // 15s, like the 'one import' test above: the shell render
+    // alone takes ~6s in jsdom on this VM.
+  }, 15000);
 });
 
 describe('AddPageModal flow behaviour', () => {

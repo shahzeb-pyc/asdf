@@ -477,5 +477,7 @@ describe('Pages shell secondary failures + import visibility', () => {
         `/tenant/acme/inapp-schedule?account=${sarahAccount.id}`
       );
     });
-  });
+    // 15s: the shell render alone takes ~6s in jsdom on this VM,
+    // so the default 5s timeout expires before the flow completes.
+  }, 15000);
 });
