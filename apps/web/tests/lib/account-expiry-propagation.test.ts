@@ -235,17 +235,27 @@ describe('isAccountExpiredForEnqueue (revoked, P0-2)', () => {
 
 describe('propagateRevokedAccount (legacy SQL path)', () => {
   it('flips only active destinations to error and cancels only their queued items', async () => {
-    type DestRow = { id: string; account_id: string; status: string };
+    type DestRow = {
+      id: string;
+      account_id: string;
+      status: string;
+      metadata: Record<string, unknown> | null;
+    };
     type ItemRow = { id: string; destination_id: string; status: string };
     const dests: DestRow[] = [
-      { id: 'd-active', account_id: ACCOUNT_ID, status: 'active' },
-      { id: 'd-paused', account_id: ACCOUNT_ID, status: 'disconnected' },
-      { id: 'd-error', account_id: ACCOUNT_ID, status: 'error' },
-      { id: 'd-rate-limited', account_id: ACCOUNT_ID, status: 'rate_limited' },
-      { id: 'd-other-account', account_id: 'cccccccc-cccc-4ccc-cccc-cccccccccccc', status: 'active' },
+      // Pre-existing metadata keys must survive the marker stamp
+      // (the SQL merges fb_status into metadata, it does not replace
+      // the object) — and a null metadata still gets the marker.
+      { id: 'd-active', account_id: ACCOUNT_ID, status: 'active', metadata: { keep_me: 'yes' } },
+      { id: 'd-null-meta', account_id: ACCOUNT_ID, status: 'active', metadata: null },
+      { id: 'd-paused', account_id: ACCOUNT_ID, status: 'disconnected', metadata: { fb_status: 'paused' } },
+      { id: 'd-error', account_id: ACCOUNT_ID, status: 'error', metadata: { fb_status: 'checkpoint' } },
+      { id: 'd-rate-limited', account_id: ACCOUNT_ID, status: 'rate_limited', metadata: null },
+      { id: 'd-other-account', account_id: 'cccccccc-cccc-4ccc-cccc-cccccccccccc', status: 'active', metadata: null },
     ];
     const items: ItemRow[] = [
       { id: 'q-on-flipped', destination_id: 'd-active', status: 'queued' },
+      { id: 'q-on-flipped-2', destination_id: 'd-null-meta', status: 'queued' },
       { id: 'q-published', destination_id: 'd-active', status: 'published' },
       { id: 'q-on-paused', destination_id: 'd-paused', status: 'queued' },
       { id: 'q-on-other', destination_id: 'd-other-account', status: 'queued' },
@@ -260,6 +270,9 @@ describe('propagateRevokedAccount (legacy SQL path)', () => {
           for (const row of dests) {
             if (row.account_id === params[0] && row.status === 'active') {
               row.status = 'error';
+              // Simulate the metadata merge in the same statement:
+              // fb_status is added, every other key is kept.
+              row.metadata = { ...(row.metadata ?? {}), fb_status: 'invalid_token' };
               flipped.push({ id: row.id });
             }
           }
@@ -280,13 +293,28 @@ describe('propagateRevokedAccount (legacy SQL path)', () => {
       },
     };
     const result = await propagateRevokedAccount(legacy as never, ACCOUNT_ID);
-    expect(result).toEqual({ destinationsFlipped: 1, itemsCancelled: 1 });
+    expect(result).toEqual({ destinationsFlipped: 2, itemsCancelled: 2 });
     expect(dests.find((r) => r.id === 'd-active')?.status).toBe('error');
+    expect(dests.find((r) => r.id === 'd-null-meta')?.status).toBe('error');
+    // Spec 319 §1: every flipped destination carries the reason.
+    // This fails on the old code (no marker stamped).
+    expect(dests.find((r) => r.id === 'd-active')?.metadata).toEqual({
+      keep_me: 'yes',
+      fb_status: 'invalid_token',
+    });
+    expect(dests.find((r) => r.id === 'd-null-meta')?.metadata).toEqual({
+      fb_status: 'invalid_token',
+    });
+    // Untouched destinations keep their marker (or lack of one).
+    expect(dests.find((r) => r.id === 'd-paused')?.metadata).toEqual({ fb_status: 'paused' });
+    expect(dests.find((r) => r.id === 'd-error')?.metadata).toEqual({ fb_status: 'checkpoint' });
+    expect(dests.find((r) => r.id === 'd-rate-limited')?.metadata).toBeNull();
     expect(dests.find((r) => r.id === 'd-paused')?.status).toBe('disconnected');
     expect(dests.find((r) => r.id === 'd-error')?.status).toBe('error');
     expect(dests.find((r) => r.id === 'd-rate-limited')?.status).toBe('rate_limited');
     expect(dests.find((r) => r.id === 'd-other-account')?.status).toBe('active');
     expect(items.find((r) => r.id === 'q-on-flipped')?.status).toBe('cancelled');
+    expect(items.find((r) => r.id === 'q-on-flipped-2')?.status).toBe('cancelled');
     expect(items.find((r) => r.id === 'q-published')?.status).toBe('published');
     expect(items.find((r) => r.id === 'q-on-paused')?.status).toBe('queued');
     expect(items.find((r) => r.id === 'q-on-other')?.status).toBe('queued');
@@ -295,6 +323,11 @@ describe('propagateRevokedAccount (legacy SQL path)', () => {
     // Pin the active-only predicate in the SQL text itself, not just
     // in the mock's simulated behaviour.
     expect(seen.join('\n')).toContain("status = 'active'");
+    // Pin the marker stamp in the same statement as the flip — the
+    // spec-294 trigger's expression, not a second write.
+    expect(seen.join('\n')).toContain('fb_status');
+    expect(seen.join('\n')).toContain("'invalid_token'");
+    expect(seen.join('\n')).toContain("COALESCE(metadata, '{}'::jsonb)");
     // Re-running is a no-op: nothing is active anymore.
     expect(await propagateRevokedAccount(legacy as never, ACCOUNT_ID)).toEqual({
       destinationsFlipped: 0,
@@ -306,6 +339,7 @@ describe('propagateRevokedAccount (legacy SQL path)', () => {
 describe('propagateRevokedAccount (Supabase path)', () => {
   function supabaseMock(destRows: Array<{ id: string }>, itemRows: Array<{ id: string }>) {
     const calls: Array<{ table: string; filters: Array<[string, unknown]>; inFilters: Array<[string, unknown[]]> }> = [];
+    const rpcCalls: Array<{ fn: string; args: Record<string, unknown> }> = [];
     const supabase = {
       from: (table: string) => {
         const entry = { table, filters: [] as Array<[string, unknown]>, inFilters: [] as Array<[string, unknown[]]> };
@@ -327,12 +361,16 @@ describe('propagateRevokedAccount (Supabase path)', () => {
           });
         return builder;
       },
+      rpc: (fn: string, args: Record<string, unknown>) => {
+        rpcCalls.push({ fn, args });
+        return Promise.resolve({ data: null, error: null });
+      },
     };
-    return { supabase, calls };
+    return { supabase, calls, rpcCalls };
   }
 
   it('updates only active destinations and cancels only their queued items', async () => {
-    const { supabase, calls } = supabaseMock(
+    const { supabase, calls, rpcCalls } = supabaseMock(
       [{ id: 'd-active' }],
       [{ id: 'q-1' }, { id: 'q-2' }]
     );
@@ -344,6 +382,33 @@ describe('propagateRevokedAccount (Supabase path)', () => {
     expect(calls[1]?.table).toBe('queue_items');
     expect(calls[1]?.filters).toContainEqual(['status', 'queued']);
     expect(calls[1]?.inFilters).toContainEqual([ 'destination_id', ['d-active'] ]);
+    // Spec 319 §1: every flipped destination is stamped invalid_token
+    // via the single-statement marker RPC, before the queue cancel.
+    // This fails on the old code (no RPC call at all).
+    expect(rpcCalls).toEqual([
+      {
+        fn: 'apply_destination_fb_status_marker',
+        args: { p_destination_id: 'd-active', p_marker: 'invalid_token' },
+      },
+    ]);
+  });
+
+  it('stamps one marker per flipped destination', async () => {
+    const { supabase, rpcCalls } = supabaseMock(
+      [{ id: 'd-one' }, { id: 'd-two' }],
+      []
+    );
+    await propagateRevokedAccount(supabase as never, ACCOUNT_ID);
+    expect(rpcCalls).toEqual([
+      {
+        fn: 'apply_destination_fb_status_marker',
+        args: { p_destination_id: 'd-one', p_marker: 'invalid_token' },
+      },
+      {
+        fn: 'apply_destination_fb_status_marker',
+        args: { p_destination_id: 'd-two', p_marker: 'invalid_token' },
+      },
+    ]);
   });
 
   it('throws on a database error instead of silently succeeding', async () => {
@@ -362,11 +427,30 @@ describe('propagateRevokedAccount (Supabase path)', () => {
     ).rejects.toThrow('boom');
   });
 
+  it('throws when the marker RPC fails instead of leaving a marker-less error row', async () => {
+    const supabase = {
+      from: () => {
+        const builder: Record<string, unknown> = {};
+        builder.update = () => builder;
+        builder.eq = () => builder;
+        builder.select = () =>
+          Promise.resolve({ data: [{ id: 'd-active' }], error: null });
+        return builder;
+      },
+      rpc: () =>
+        Promise.resolve({ data: null, error: new Error('rpc boom') }),
+    };
+    await expect(
+      propagateRevokedAccount(supabase as never, ACCOUNT_ID)
+    ).rejects.toThrow('rpc boom');
+  });
+
   it('touches no queue items when no destination flips', async () => {
-    const { supabase, calls } = supabaseMock([], []);
+    const { supabase, calls, rpcCalls } = supabaseMock([], []);
     const result = await propagateRevokedAccount(supabase as never, ACCOUNT_ID);
     expect(result).toEqual({ destinationsFlipped: 0, itemsCancelled: 0 });
     expect(calls).toHaveLength(1);
     expect(calls[0]?.table).toBe('destinations');
+    expect(rpcCalls).toEqual([]);
   });
 });

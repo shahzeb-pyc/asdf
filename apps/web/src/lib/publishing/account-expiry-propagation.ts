@@ -83,9 +83,13 @@ export interface RevocationPropagationResult {
  * marked 'revoked' (the user removed the app on Facebook's side),
  * every destination belonging to that account that is currently
  * 'active' becomes 'error' — the same broken-token status expiry
- * uses — and the queued items sitting on exactly those flipped
- * destinations become 'cancelled', so nothing they held can go out
- * later or loop forever as "queued".
+ * uses — and each flipped destination is stamped with the
+ * `invalid_token` marker (spec 319: the token is dead because the
+ * app was removed, and the marker vocabulary has no `revoked`
+ * value). A flipped destination therefore never sits in 'error'
+ * without a reason. The queued items sitting on exactly those
+ * flipped destinations become 'cancelled', so nothing they held
+ * can go out later or loop forever as "queued".
  *
  * Queued items on destinations that were NOT flipped are untouched:
  * paused pages (stored as 'disconnected' + marker) keep their queue
@@ -93,6 +97,13 @@ export interface RevocationPropagationResult {
  * whatever their own state implies. Idempotent by construction: only
  * 'active' destinations flip, and only queued items on flipped
  * destinations cancel, so re-running propagation changes nothing.
+ *
+ * The marker rides in the SAME statement as the flip on the SQL
+ * path (the spec-294 trigger's expression), and via the
+ * `apply_destination_fb_status_marker` RPC — the single-statement
+ * marker write, no read-modify-write — on the Supabase path. The
+ * marker is stamped BEFORE the queue items are cancelled, so a
+ * cancel failure can never leave a marker-less error row behind.
  *
  * Throws on a database error, like propagateExpiredAccountDestinations
  * — callers running this as a best-effort side effect of a platform
@@ -107,7 +118,9 @@ export async function propagateRevokedAccount(
     const db = client as DatabaseClient;
     const destRows = (await db.query(
       `UPDATE destinations
-       SET status = 'error', updated_at = now()
+       SET status = 'error',
+           metadata = COALESCE(metadata, '{}'::jsonb) || '{"fb_status": "invalid_token"}'::jsonb,
+           updated_at = now()
        WHERE account_id = $1 AND status = 'active'
        RETURNING id`,
       [accountId]
@@ -147,6 +160,20 @@ export async function propagateRevokedAccount(
     : [];
   if (destinationIds.length === 0) {
     return { destinationsFlipped: 0, itemsCancelled: 0 };
+  }
+  // Stamp the reason before cancelling the queue: a flipped
+  // destination must never sit in 'error' without a marker, even if
+  // the cancel below fails. The RPC is the single-statement marker
+  // write (spec 155) — no read-modify-write of metadata — and it is
+  // granted to the service role, which is the client this path runs
+  // with in production (getRouteSupabase falls back to the admin
+  // client).
+  for (const destinationId of destinationIds) {
+    const { error: markerError } = await supabase.rpc(
+      'apply_destination_fb_status_marker',
+      { p_destination_id: destinationId, p_marker: 'invalid_token' }
+    );
+    if (markerError) throw new Error(markerError.message);
   }
   const { data: itemData, error: itemError } = await supabase
     .from('queue_items')

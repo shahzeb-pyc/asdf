@@ -1258,7 +1258,7 @@ describe('Dedicated Facebook Page Workspace (Spec 036)', () => {
       expect(hasAttribute('data-testid', 'rate-limited-banner')).toBe(true);
       expect(hasText('Facebook Rate Limited')).toBe(true);
       expect(
-        hasText('Meta is limiting how often this page can post. Automation pauses for about 3 days and will resume automatically when the cooldown ends.')
+        hasText('Facebook is limiting how often this page can post. Posting pauses for about 3 days and starts again on its own when the limit lifts.')
       ).toBe(true);
       // It auto-resumes: no action button, and no other attention banner.
       expect(hasAttribute('data-testid', 'reconnect-account-btn')).toBe(false);

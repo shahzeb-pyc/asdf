@@ -15,6 +15,11 @@ import { FB_RATE_LIMITED_COOLDOWN_MS } from './facebook-health.js';
  * mirrors have no toggle, so that phrase reads "turn posting back
  * on" here. Everything else is verbatim.
  *
+ * Three descriptions were reworded in spec 319 (owner decision
+ * 2026-12-11): `fb_rate_limited`, `check_developer_app` and
+ * `2fa_required_on_BM` no longer track the ADU wording — the new
+ * text is pinned by tests below.
+ *
  * Two deliberate label choices (owner defaults):
  * - `active` stays "Active", NOT ADU's "Active posting" (default 3).
  * - `page_checkpoint` stays "Identity Checkpoint" (default 1) — the
@@ -201,7 +206,7 @@ function getFacebookPageStatusAlertForPages(
       return {
         title: 'Facebook Rate Limited',
         description:
-          'Meta is limiting how often this page can post. Automation pauses for about 3 days and will resume automatically when the cooldown ends.',
+          'Facebook is limiting how often this page can post. Posting pauses for about 3 days and starts again on its own when the limit lifts.',
         variant: 'critical',
         action: null,
       };
@@ -233,7 +238,7 @@ function getFacebookPageStatusAlertForPages(
       return {
         title: 'Developer App Access Blocked',
         description:
-          'Access is blocked for this page. Fix the problem in your developer app, then turn posting back on. Posting stays paused until then.',
+          "Facebook has blocked this page in the developer app. Check the app's access settings, then turn posting back on.",
         variant: 'critical',
         action: null,
       };
@@ -249,7 +254,7 @@ function getFacebookPageStatusAlertForPages(
       return {
         title: 'Business 2FA Required',
         description:
-          'The connected Facebook account must have an admin, editor, or moderator role on this page, and Business Manager two-factor authentication must be complete. Once that is done, turn posting back on.',
+          'Turn on two-factor authentication in Business Manager, and make sure the connected account has an admin, editor, or moderator role on this page. Then turn posting back on.',
         variant: 'critical',
         action: null,
       };
