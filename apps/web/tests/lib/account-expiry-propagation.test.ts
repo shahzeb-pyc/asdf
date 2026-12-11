@@ -326,7 +326,7 @@ describe('propagateRevokedAccount (legacy SQL path)', () => {
     // Pin the marker stamp in the same statement as the flip — the
     // spec-294 trigger's expression, not a second write.
     expect(seen.join('\n')).toContain('fb_status');
-    expect(seen.join('\n')).toContain("'invalid_token'");
+    expect(seen.join('\n')).toContain('"invalid_token"');
     expect(seen.join('\n')).toContain("COALESCE(metadata, '{}'::jsonb)");
     // Re-running is a no-op: nothing is active anymore.
     expect(await propagateRevokedAccount(legacy as never, ACCOUNT_ID)).toEqual({
