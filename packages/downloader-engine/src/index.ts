@@ -1,14 +1,11 @@
 /**
- * Downloader engine — the canonical location for the runtime-agnostic
- * media-resolution logic, imported by the web orchestrator
- * (apps/web/src/lib/media-downloader/) and the Cloudflare download
- * consumer (apps/download-worker/) alike. One copy only: the previous
- * web/Worker duplication was removed in the same change that created
- * this package (spec 149 backend revision §10), so a behaviour fix
- * here reaches both runtimes.
+ * Downloader engine — the shared fetch-timeout helpers, imported by the
+ * web (@/lib/http/fetch-with-timeout re-exports them for the Facebook
+ * OAuth callback, connect platforms and app-verify). The
+ * download-resolution modules (resolvers, extractors, mime, errors)
+ * were deleted with spec 314, when the Media Library Download feature
+ * — their only consumer, alongside the deleted Cloudflare download
+ * consumer — was removed entirely. This package keeps its name so
+ * the web's import specifier is unchanged.
  */
-export * from './errors.js';
 export * from './http.js';
-export * from './mime.js';
-export * from './resolvers.js';
-export * from './extractors.js';

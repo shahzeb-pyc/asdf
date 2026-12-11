@@ -140,6 +140,16 @@ RLS_RPC_PG_URL='...rls117...' pnpm exec tsx tests/rls-rpc/check.ts
   below is the pre-Phase-7 record; the current hardened dump lists
   only the four unified functions and no `workspace_byoc_credentials`
   policy.
+- **Spec 314 re-run (2026-12-11): the Media Library Download feature
+  is removed, so section (f) changed shape — hardened mode now
+  asserts the `media_download_jobs` table, its policies, the
+  `claim_download_jobs` RPC and the `download_worker_heartbeats`
+  table are all absent (4 assertions, was 6), so hardened mode is
+  **38 assertions, 0 failures**; vulnerable mode still seeds the
+  table (guarded seed in `fixtures.sql`) and asserts the old
+  policies, unchanged at **44 assertions, 0 failures**. The ACL
+  dumps below are the pre-314 historical record and still show the
+  table's policies; the current hardened dump no longer lists it.
 - The migration is idempotent: re-applying
   `20261023120000_rls_rpc_hardening.sql` to the hardened DB exits 0
   (re-verified for the fold-in amendment).

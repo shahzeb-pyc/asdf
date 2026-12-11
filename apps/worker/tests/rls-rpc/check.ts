@@ -29,8 +29,11 @@
  *           invisible to SELECT.
  *       (e) regression: the unified claim/settle/recover overloads are
  *           still denied to authenticated and allowed to service_role.
- *       (f) media_download_jobs: all four policies carry
- *           roles = {authenticated}.
+ *       (f) media_download_jobs: hardened mode asserts the table, its
+ *           policies, the claim RPC and the heartbeat table are all
+ *           absent (spec 314 removal); vulnerable mode still asserts
+ *           the four policies exist (roles {public} pre-hardening)
+ *           and RLS shows each user exactly their own jobs.
  *   vulnerable — run against a database built with
  *     RLS_RPC_MIGRATIONS_UNTIL=20261022140000_claim_rpc_grouped_usage.sql
  *     (pre-hardening, pre-drop). Asserts the ORIGINAL holes are OPEN —
@@ -42,10 +45,9 @@
  *
  * Both modes print an ACL/policy dump (pg_proc.proacl for the
  * claim/settle/recover/counts/fail/slot-claim/retention signatures in
- * scope + pg_policies for users, platform_credentials,
- * media_download_jobs — plus the legacy BYOC table in vulnerable
- * mode). Pass RLS_RPC_DUMP_FILE=<path> to also write the dump to a
- * file.
+ * scope + pg_policies for users and platform_credentials — plus the
+ * legacy BYOC table in vulnerable mode). Pass RLS_RPC_DUMP_FILE=<path>
+ * to also write the dump to a file.
  *
  * Usage:
  *   RLS_RPC_PG_URL=postgres://postgres@/rls117?host=<socket dir>&port=<port> \
@@ -220,7 +222,7 @@ async function sectionDropAbsence(pool: Pool): Promise<void> {
     fns.rows.some((r) => r.proname === name && pred(r.args));
 
   check(!has('get_page_queue_status_counts', () => true), 'get_page_queue_status_counts(UUID, UUID) absent');
-  check(!has('fail_stuck_download_jobs', () => true), 'fail_stuck_download_jobs(INT) absent (media_download_jobs table kept)');
+  check(!has('fail_stuck_download_jobs', () => true), 'fail_stuck_download_jobs(INT) absent (spec 314: media_download_jobs table dropped with the feature)');
   check(!has('claim_queue_slot_insert', () => true), 'claim_queue_slot_insert(9-arg) absent');
   check(
     !has('claim_due_queue_items', (a) => a.includes('p_max_per_page')),
@@ -504,6 +506,52 @@ function normalizeRoles(roles: string[] | string): string[] {
 }
 
 async function sectionDownloadJobs(pool: Pool): Promise<void> {
+  // Spec 314: the Media Library Download feature is removed, so the
+  // hardened database (all migrations applied, incl. the 314 drop)
+  // has no media_download_jobs table, no claim RPC, and no heartbeat
+  // table. The vulnerable database is built pre-drop
+  // (RLS_RPC_MIGRATIONS_UNTIL=20261022140000), so the table still
+  // exists there and the original policy assertions still run —
+  // they are the before-state evidence for the (f) check.
+  if (hardened) {
+    console.log('\n(f) media_download_jobs removed (spec 314)');
+    const tables = await pool.query<{ relname: string }>(
+      `SELECT relname FROM pg_class
+        WHERE relnamespace = 'public'::regnamespace AND relkind = 'r'
+          AND relname = ANY($1::text[])`,
+      [['media_download_jobs', 'download_worker_heartbeats']]
+    );
+    check(
+      tables.rows.length === 0,
+      'media_download_jobs + download_worker_heartbeats absent from pg_class',
+      `still present: ${tables.rows.map((r) => r.relname).join(', ')}`
+    );
+    const pols = await pool.query(
+      `SELECT policyname FROM pg_policies
+        WHERE schemaname = 'public' AND tablename = 'media_download_jobs'`
+    );
+    check(pols.rows.length === 0, 'no pg_policies rows for media_download_jobs');
+    const fns = await pool.query<{ proname: string }>(
+      `SELECT proname FROM pg_proc
+        WHERE pronamespace = 'public'::regnamespace
+          AND proname = 'claim_download_jobs'`
+    );
+    check(fns.rows.length === 0, 'claim_download_jobs RPC absent');
+    const gone = await attempt(
+      pool,
+      'service_role',
+      null,
+      'SELECT * FROM public.claim_download_jobs($1::text, $2::uuid, $3::int)',
+      ['cf-download-consumer', USER_A, 3]
+    );
+    check(
+      !gone.ok && gone.code === '42883',
+      'dropped claim RPC uncallable even for service_role (42883)',
+      gone.ok ? 'call succeeded' : `${gone.code} ${gone.message}`
+    );
+    return;
+  }
+
   console.log('\n(f) media_download_jobs policies TO authenticated');
   const raw = await pool.query<{ policyname: string; roles: string[] | string }>(
     `SELECT policyname, roles FROM pg_policies
@@ -548,12 +596,12 @@ async function dump(pool: Pool): Promise<string> {
     `SELECT tablename, policyname, roles, cmd, qual, with_check
        FROM pg_policies
       WHERE schemaname = 'public'
-        AND tablename IN ('users', 'workspace_byoc_credentials', 'platform_credentials', 'media_download_jobs')
+        AND tablename IN ('users', 'workspace_byoc_credentials', 'platform_credentials')
       ORDER BY tablename, policyname`
   );
   const lines: string[] = ['--- pg_proc.proacl (in-scope functions) ---'];
   for (const r of fns.rows) lines.push(`${r.proname}(${r.args})  ${r.acl}`);
-  lines.push('--- pg_policies (users / workspace_byoc_credentials / platform_credentials / media_download_jobs) ---');
+  lines.push('--- pg_policies (users / workspace_byoc_credentials / platform_credentials) ---');
   for (const r of pols.rows) {
     lines.push(
       `${r.tablename} :: ${r.policyname} :: roles=${JSON.stringify(r.roles)} :: cmd=${r.cmd} :: using=${r.qual ?? ''} :: with_check=${r.with_check ?? ''}`

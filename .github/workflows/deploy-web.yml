@@ -133,7 +133,7 @@ jobs:
       # The wrangler-action aborts the whole deploy when a listed secret
       # has no value, and the optional secrets below do not exist until
       # they are created (POST_FOR_ME_API_KEY is not in GitHub secrets at
-      # all yet; the downloader secrets are not either). Build the secret
+      # all yet). Build the secret
       # list dynamically: optional names are uploaded only once set, so
       # web deploys stay green in the meantime and each feature lights up
       # automatically when its secret lands.
@@ -143,9 +143,6 @@ jobs:
         env:
           POST_FOR_ME_API_KEY: ${{ secrets.POST_FOR_ME_API_KEY }}
           TIKWMAPI_KEYS: ${{ secrets.TIKWMAPI_KEYS }}
-          DOWNLOADER_EXTRACTOR_API_URL: ${{ secrets.DOWNLOADER_EXTRACTOR_API_URL }}
-          DOWNLOAD_ENQUEUE_SECRET: ${{ secrets.DOWNLOAD_ENQUEUE_SECRET }}
-          DOWNLOAD_CONSUMER_URL: ${{ secrets.DOWNLOAD_CONSUMER_URL }}
           FACEBOOK_APP_ID: ${{ secrets.FACEBOOK_APP_ID }}
           FACEBOOK_APP_SECRET: ${{ secrets.FACEBOOK_APP_SECRET }}
         run: |
@@ -190,21 +187,6 @@ jobs:
               echo "TIKWMAPI_KEYS"
             else
               echo "TikWM API key is not set yet; deploying without it (TikTok mirror feed checks stay dormant)." >&2
-            fi
-            if [ -n "$DOWNLOADER_EXTRACTOR_API_URL" ]; then
-              echo "DOWNLOADER_EXTRACTOR_API_URL"
-            else
-              echo "Downloader extractor API URL is not set yet; deploying without it." >&2
-            fi
-            if [ -n "$DOWNLOAD_ENQUEUE_SECRET" ]; then
-              echo "DOWNLOAD_ENQUEUE_SECRET"
-            else
-              echo "Download enqueue secret is not set yet; deploying without it." >&2
-            fi
-            if [ -n "$DOWNLOAD_CONSUMER_URL" ]; then
-              echo "DOWNLOAD_CONSUMER_URL"
-            else
-              echo "Download consumer URL is not set yet; deploying without it." >&2
             fi
             # Global Facebook app (spec 313): optional — the bridge
             # exchange fails cleanly (credentials_required) when the
@@ -271,9 +253,6 @@ jobs:
           MAINTENANCE_MODE: ${{ secrets.MAINTENANCE_MODE }}
           POST_FOR_ME_API_KEY: ${{ secrets.POST_FOR_ME_API_KEY }}
           TIKWMAPI_KEYS: ${{ secrets.TIKWMAPI_KEYS }}
-          DOWNLOADER_EXTRACTOR_API_URL: ${{ secrets.DOWNLOADER_EXTRACTOR_API_URL }}
-          DOWNLOAD_ENQUEUE_SECRET: ${{ secrets.DOWNLOAD_ENQUEUE_SECRET }}
-          DOWNLOAD_CONSUMER_URL: ${{ secrets.DOWNLOAD_CONSUMER_URL }}
           B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
           B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
           B2_BUCKET_NAME: ${{ secrets.B2_BUCKET_NAME }}

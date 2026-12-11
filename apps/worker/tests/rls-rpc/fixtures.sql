@@ -11,8 +11,10 @@
 --   A manipulated platform_credentials row sitting in B's workspace
 --     (seeded as superuser, bypassing RLS — the row an attacker would
 --     plant; the workspace-owner policy must make it invisible to A).
---   media_download_jobs rows for A and B (user_id FKs auth.users, so
---     auth.users is seeded with the same ids).
+--   media_download_jobs rows for A and B — seeded ONLY when the
+--     table exists (spec 314 dropped it; the hardened database has
+--     no such table, the vulnerable pre-drop database still does,
+--     so the seed is guarded by to_regclass inside rls117_reset()).
 --
 -- Phase 7 (2026-10-24): the pre-unification fixture graph (FB
 -- account/page, BYOC rows, legacy queue items) moved to
@@ -27,8 +29,7 @@ RETURNS VOID
 LANGUAGE plpgsql
 AS $$
 BEGIN
-  TRUNCATE public.media_download_jobs,
-           public.platform_credentials,
+  TRUNCATE public.platform_credentials,
            public.publish_logs, public.queue_items, public.destinations,
            public.social_accounts,
            public.workspaces, public.users CASCADE;
@@ -59,9 +60,16 @@ BEGIN
     ('e2222222-2222-2222-2222-222222222222', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
      'facebook', 'app-planted', 'dummy-encrypted-secret-planted');
 
-  INSERT INTO public.media_download_jobs (user_id, source_url) VALUES
-    ('11111111-1111-1111-1111-111111111111', 'https://example.com/a.mp4'),
-    ('22222222-2222-2222-2222-222222222222', 'https://example.com/b.mp4');
+  -- Media download jobs (spec 314): the table exists only in the
+  -- vulnerable database (built pre-drop). Guard the seed so the
+  -- reset still runs on the hardened database, where the table is
+  -- gone — and TRUNCATE here, since the reset no longer touches it.
+  IF to_regclass('public.media_download_jobs') IS NOT NULL THEN
+    TRUNCATE public.media_download_jobs;
+    INSERT INTO public.media_download_jobs (user_id, source_url) VALUES
+      ('11111111-1111-1111-1111-111111111111', 'https://example.com/a.mp4'),
+      ('22222222-2222-2222-2222-222222222222', 'https://example.com/b.mp4');
+  END IF;
 
   -- Minimal unified-schema graph (workspace A) so the unified settle
   -- overload can be exercised end-to-end as service_role.

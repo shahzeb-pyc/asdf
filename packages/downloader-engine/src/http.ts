@@ -1,7 +1,6 @@
 /**
  * Fetch timeout helpers — the canonical location, imported by the web
- * orchestrator and the Cloudflare download consumer alike (the web
- * '@/lib/http/fetch-with-timeout' module re-exports these). No Node
+ * '@/lib/http/fetch-with-timeout' module (which re-exports these). No Node
  * APIs: plain fetch + AbortSignal, so it bundles in a Worker without
  * nodejs_compat. `fetchWithTimeout` bounds a whole small exchange,
  * `fetchWithTimeoutToHeaders` bounds only the time to response headers

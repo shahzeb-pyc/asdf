@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { DownloadIcon, FolderPlusIcon, UploadIcon } from 'lucide-react';
+import { FolderPlusIcon, UploadIcon } from 'lucide-react';
 
 import { Button } from '@/components/shared/ui/button';
 
@@ -23,7 +23,6 @@ export interface MediaLibraryHeaderProps {
   onFileInputChange: (files: File[]) => void;
   onNewFolderClick: () => void;
   onUploadClick: () => void;
-  onDownloadClick: () => void;
   /**
    * Read-only library (storage over the plan limit): uploads and new
    * folders are disabled here; browsing, preview, and delete stay
@@ -40,7 +39,6 @@ export function MediaLibraryHeader({
   onFileInputChange,
   onNewFolderClick,
   onUploadClick,
-  onDownloadClick,
   uploadDisabled = false,
   newFolderDisabled = false,
 }: Readonly<MediaLibraryHeaderProps>) {
@@ -100,18 +98,7 @@ export function MediaLibraryHeader({
 
           {/* Single Primary Button: Upload Files (UI Rule 1).
               44px at every width — the surface's primary touch target
-              (spec 142 gate). Download stays secondary: one primary
-              per surface, so it is the outline button beside Upload. */}
-          <Button
-            type="button"
-            variant="outline"
-            data-testid="download-files-btn"
-            onClick={onDownloadClick}
-            className="h-11"
-          >
-            <DownloadIcon aria-hidden />
-            <span>Download</span>
-          </Button>
+              (spec 142 gate). */}
           <Button
             type="button"
             data-testid="upload-files-btn"

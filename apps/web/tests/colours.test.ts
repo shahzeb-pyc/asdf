@@ -64,13 +64,6 @@ const inlinePrimarySources = {
     path.resolve(process.cwd(), 'src/components/shared/ui/toast.tsx'),
     'utf8'
   ),
-  downloadTray: readFileSync(
-    path.resolve(
-      process.cwd(),
-      'src/components/shell/download-tray.tsx'
-    ),
-    'utf8'
-  ),
   accountsShell: readFileSync(
     path.resolve(
       process.cwd(),
@@ -260,15 +253,12 @@ describe('colours (spec 181 — official Snapchat palette)', () => {
 
   it('gives inline primary buttons the same border (spec 181 fix round)', () => {
     // The shared Button is not the only primary surface: the Add Page
-    // confirm CTA, every toast actionButton, and the download-tray pill
-    // are inline bg-primary on light backgrounds at ~1.05:1, so the
-    // border rule is uniform — dropping it here would silently return
-    // those buttons to invisible edges.
+    // confirm CTA and every toast actionButton are inline bg-primary
+    // on light backgrounds at ~1.05:1, so the border rule is uniform
+    // — dropping it here would silently return those buttons to
+    // invisible edges.
     expect(inlinePrimarySources.destinationPicker).toContain(
       'border border-link bg-primary px-6'
-    );
-    expect(inlinePrimarySources.downloadTray).toContain(
-      'border border-link bg-primary px-4 py-2'
     );
     const actionButton =
       'border border-link bg-primary text-on-primary rounded-sm px-3 h-9 font-medium';
