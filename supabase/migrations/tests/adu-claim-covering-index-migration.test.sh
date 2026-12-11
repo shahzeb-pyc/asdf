@@ -138,6 +138,34 @@ stop_cluster() { # $1=workdir
   rm -rf "$workdir"
 }
 
+# Makes cluster C genuinely cold (shared_buffers + OS page cache)
+# before the control timing. Live is cold every call (Supabase's
+# shared tenancy evicts the claim's heap pages between calls), but
+# this VM's OS page cache holds the ~1 GB working set after seeding
+# and the heap (248 MB) nearly fits shared_buffers (256 MB) — so a
+# control timed without this step measures ~2 s warm, not the live
+# ~12 s (test run 5). The restart clears shared_buffers; vmtouch -e
+# evicts ONLY this cluster's files from the page cache (targeted —
+# other agents' cached files are untouched). Falls back to
+# drop_caches (global, clean pages only) if vmtouch is absent.
+cold_cache_c() { # no args; cluster C, port 55462
+  local workdir=/var/lib/postgresql/16/test-adu-claim-315-c
+  echo "--- making cluster C cold (restart + evict page cache) ---"
+  su postgres -c "$PG_BIN/pg_ctl -D '$workdir/data' -m fast stop" >/dev/null 2>&1 || {
+    echo "cold-cache: clean stop failed, trying immediate stop"
+    su postgres -c "$PG_BIN/pg_ctl -D '$workdir/data' -m immediate stop" >/dev/null 2>&1 || true
+  }
+  if command -v vmtouch >/dev/null 2>&1; then
+    vmtouch -e "$workdir/data" >/dev/null 2>&1 || echo "cold-cache: vmtouch evict failed (continuing)"
+  else
+    echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || echo "cold-cache: drop_caches failed (continuing)"
+  fi
+  su postgres -c "$PG_BIN/pg_ctl -D '$workdir/data' -o \"-k '$workdir/sock' -p 55462 -c listen_addresses='' -c shared_buffers=256MB\" -l '$workdir/log' start" >/dev/null
+  # Readiness: pg_ctl start waits for the server, but confirm a query works.
+  su postgres -c "$PG_BIN/psql -h '$workdir/sock' -p 55462 -d testclaim -v ON_ERROR_STOP=1 -q -A -t -c 'SELECT 1'" >/dev/null
+  echo "cold-cache: cluster C restarted cold"
+}
+
 cleanup() {
   stop_cluster /var/lib/postgresql/16/test-adu-claim-315-a
   stop_cluster /var/lib/postgresql/16/test-adu-claim-315-b
@@ -818,12 +846,19 @@ fi
 # warm, not the live cold 11.8-12.8 s. The first claim call is
 # the cold measurement live mirrors (Supabase's shared tenancy
 # evicts the heap pages between calls).
+# COLD CACHE (test run 5, 2026-12-11): reordering alone was not
+# enough — the control still measured 2.0 s, because seeding had
+# already warmed the OS page cache and the heap nearly fits
+# shared_buffers. So the cluster is restarted cold (cold_cache_c)
+# immediately before the control claim. Without it the fixture
+# measures warm, not live-cold.
 # --- CONTROL: time the 312 definitions on this fixture (must be slow) ---
 # The 312 LATERAL form must measure multi-second here, mirroring live
 # 11.8-12.8 s. If it is fast, the fixture is not live-shaped (whatever
 # the shape/bloat percentages say) and the test FAILS — the fixture
 # must prove it can catch the bug before the new claim's timings mean
 # anything.
+cold_cache_c
 echo "--- control timing (312 definitions, no covering index) ---"
 time_claim PSQL_C claim_tiktok_buffer_downloads 30 control-tiktok-1
 CONTROL_MS="$(cat /tmp/adu-claim-315-timing-control-tiktok-1.txt)"
