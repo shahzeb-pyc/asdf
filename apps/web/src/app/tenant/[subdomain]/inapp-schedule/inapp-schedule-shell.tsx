@@ -51,14 +51,16 @@ import { PlusIcon } from 'lucide-react';
 
 import { api, buildTenantApiPath, buildUrl } from '@/lib/api';
 import { ListFacebookAccountsResponseSchema } from '@/lib/api/schemas/accounts';
-import { ListFacebookPagesResponseSchema } from '@/lib/api/schemas/pages';
+import {
+  ListFacebookPagesResponseSchema,
+  ScheduleHubStatsResponseSchema,
+} from '@/lib/api/schemas/pages';
 import { queryKeys } from '@/lib/data/query-keys';
 import { useDebouncedValue } from '@/lib/use-debounced-value';
 import { Toast, toast } from '@/components/shared/ui/toast';
-import { DEFAULT_PAGE_SIZE } from '@/lib/server/pagination';
+import { SCHEDULE_HUB_PAGE_SIZE } from '@/lib/server/pagination';
 import { Button } from '@/components/shared/ui/button';
 import { EmptyState } from '@/components/shared/ui/empty-state';
-import { ListPagination } from '@/components/shared/ui/list-pagination';
 import { Skeleton } from '@/components/shared/ui/skeleton';
 import {
   PageCard,
@@ -73,12 +75,12 @@ import {
   type PageAccountFilterOption,
 } from '@/components/pages/inapp-schedule-toolbar';
 import {
-  computeSituationalSubtitle,
   sortPagesAttentionFirst,
+  type PageSort,
   type PageStatusFilter,
 } from '@/components/pages/inapp-schedule-helpers';
 import { AddPageModal } from '@/components/pages/add-page-modal';
-import { FeatureCapText, useFeatureCap } from '@/components/billing/feature-cap';
+import { FeatureCapPill, useFeatureCap } from '@/components/billing/feature-cap';
 import type { FacebookAccountItem } from '@/components/accounts/account-card';
 import { buildDirectConnectUrl } from '@/components/accounts/connect-account-modal';
 
@@ -139,27 +141,33 @@ export function InAppScheduleShell({ subdomain }: Readonly<InAppScheduleShellPro
   // silently empty the list.
   const [statusDetail, setStatusDetail] = React.useState('');
   const [accountFilter, setAccountFilter] = React.useState('all');
+  // Spec 321: hub sort — the ADU sort dropdown, with Schedule's
+  // attention-first order as the default. The server applies the
+  // sort; the client only ever re-sorts attention-first (below).
+  const [sort, setSort] = React.useState<PageSort>('attention');
 
   const pagesQuery = useQuery({
     queryKey: tenant.pages.listPage({
       page,
-      limit: DEFAULT_PAGE_SIZE,
+      limit: SCHEDULE_HUB_PAGE_SIZE,
       search: debouncedSearchQuery.trim(),
       status: statusFilter,
       account: accountFilter,
       ...(statusDetail ? { statusDetail } : {}),
+      sort,
     }),
     queryFn: ({ signal }) =>
       api.get(
         buildUrl(buildTenantApiPath(subdomain, '/pages'), {
           page,
-          limit: DEFAULT_PAGE_SIZE,
+          limit: SCHEDULE_HUB_PAGE_SIZE,
           ...(debouncedSearchQuery.trim()
             ? { search: debouncedSearchQuery.trim() }
             : {}),
           ...(statusFilter !== 'all' ? { status: statusFilter } : {}),
           ...(statusDetail ? { statusDetail } : {}),
           ...(accountFilter !== 'all' ? { account: accountFilter } : {}),
+          sort,
         }),
         {
           schema: ListFacebookPagesResponseSchema,
@@ -171,6 +179,26 @@ export function InAppScheduleShell({ subdomain }: Readonly<InAppScheduleShellPro
     // search, or filter change.
     placeholderData: keepPreviousData,
   });
+  // Spec 321: hub stats — the ADU stats row, same fetch shape
+  // (own query key, 5-minute staleTime, zeros while pending or on
+  // failure, never a blank page). The numbers are workspace-global
+  // (spec 296 rule): the endpoint takes no filter arguments, so
+  // typing or filtering can never change them.
+  const statsQuery = useQuery({
+    queryKey: tenant.pages.stats,
+    queryFn: ({ signal }) =>
+      api.get(buildTenantApiPath(subdomain, '/pages/stats'), {
+        schema: ScheduleHubStatsResponseSchema,
+        signal,
+      }),
+    staleTime: 5 * 60 * 1000,
+  });
+  const hubStats = statsQuery.data?.stats ?? {
+    totalPages: 0,
+    activePages: 0,
+    followersGained: 0,
+    totalFollowers: 0,
+  };
   // R16: the accounts read here feeds the account-filter options,
   // so it pages through the WHOLE accounts list (limit 50, the
   // server max, until the reported total is covered) instead of
@@ -212,15 +240,18 @@ export function InAppScheduleShell({ subdomain }: Readonly<InAppScheduleShellPro
       return { accounts: all, total: all.length };
     },
   });
-  // The API already returns the slice attention-first; the sort here
-  // is a stable no-op on real data and keeps the documented order
-  // for any cache seeded out of order.
+  // The API already returns the slice in the requested order; the
+  // re-sort here is a stable no-op on real data and keeps the
+  // documented order for any cache seeded out of order. It runs
+  // only for the default attention-first sort — an explicit sort
+  // (Most Followers, Newest First, …) must keep the server's
+  // order, not be re-imposed as attention-first.
   const pages = React.useMemo<FacebookPageItem[]>(
-    () =>
-      sortPagesAttentionFirst(
-        (pagesQuery.data?.pages ?? []) as FacebookPageItem[]
-      ),
-    [pagesQuery.data]
+    () => {
+      const fetched = (pagesQuery.data?.pages ?? []) as FacebookPageItem[];
+      return sort === 'attention' ? sortPagesAttentionFirst(fetched) : fetched;
+    },
+    [pagesQuery.data, sort]
   );
   const accounts = React.useMemo<FacebookAccountItem[]>(
     () => (accountsQuery.data?.accounts ?? []) as FacebookAccountItem[],
@@ -332,6 +363,13 @@ export function InAppScheduleShell({ subdomain }: Readonly<InAppScheduleShellPro
     setStatusDetail('');
     handleAccountFilterChange('all');
   }, [handleAccountFilterChange]);
+  // Spec 321: a sort change restarts at page 1, like every other
+  // filter change. The sort is a view preference, not a filter —
+  // Clear filters leaves it alone (the ADU hub does the same).
+  const handleSortChange = React.useCallback((value: PageSort) => {
+    setSort(value);
+    setPage(1);
+  }, []);
 
   // ?account= initialisation (see the file header): applied once,
   // after the initial pages/accounts data is known, so an unknown
@@ -446,25 +484,6 @@ export function InAppScheduleShell({ subdomain }: Readonly<InAppScheduleShellPro
     statusFilter !== 'all' ||
     statusDetail !== '' ||
     accountFilter !== 'all';
-
-  // The subtitle counts from the API total and the full-set
-  // attention total; the pagination line below ("Showing X–Y of Z")
-  // is the authoritative window, not a substitute for the count.
-  const situationalSubtitle = React.useMemo(() => {
-    if (total === 0 && !isFiltered) {
-      // Spec 280: a failed list read must not show the empty-account
-      // subtitle ("Connect your first Facebook Page…") under the
-      // error state — render nothing until the list loads.
-      if (pagesQuery.isError) {
-        return '';
-      }
-      return computeSituationalSubtitle(0, 0, 0, false);
-    }
-    if (isFiltered) {
-      return `${total} matching ${total === 1 ? 'page' : 'pages'}`;
-    }
-    return computeSituationalSubtitle(total, total, attentionTotal, false);
-  }, [total, attentionTotal, isFiltered, pagesQuery.isError]);
 
   const handleSelectPage = (page: FacebookPageItem) => {
     router.push(`/tenant/${subdomain}/inapp-schedule/${page.id}`);
@@ -593,7 +612,7 @@ export function InAppScheduleShell({ subdomain }: Readonly<InAppScheduleShellPro
       <>
         <div
           data-testid="inapp-schedule-grid"
-          className="grid gap-6 sm:grid-cols-2 xl:grid-cols-3"
+          className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 3xl:grid-cols-4 4xl:grid-cols-5"
         >
           {pages.map((page) => (
             <PageCard
@@ -605,82 +624,148 @@ export function InAppScheduleShell({ subdomain }: Readonly<InAppScheduleShellPro
             />
           ))}
         </div>
-        <ListPagination
-          page={page}
-          totalPages={totalPages}
-          total={total}
-          limit={DEFAULT_PAGE_SIZE}
-          onPageChange={setPage}
-        />
+        {/* Spec 321: ADU's minimal inline pagination — Previous /
+            "Page X of Y" / Next only, shown only when there is more
+            than one page. The shared ListPagination ("Showing X–Y
+            of Z" + numbered pages) is not used here. */}
+        {totalPages > 1 && (
+          <div
+            data-testid="inapp-schedule-pagination"
+            className="mt-6 flex items-center justify-center gap-2"
+          >
+            <Button
+              type="button"
+              variant="outline"
+              data-testid="inapp-schedule-prev-page-btn"
+              disabled={page <= 1}
+              onClick={() => setPage(page - 1)}
+            >
+              Previous
+            </Button>
+            <span className="px-2 text-body text-ink-sub">
+              Page {page} of {totalPages}
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              data-testid="inapp-schedule-next-page-btn"
+              disabled={page >= totalPages}
+              onClick={() => setPage(page + 1)}
+            >
+              Next
+            </Button>
+          </div>
+        )}
       </>
     );
   }
 
   return (
-    <div
-      data-testid="facebook-inapp-schedule-page"
-      className="mx-auto box-border w-full max-w-300 px-6 py-6 sm:px-page sm:py-page"
-    >
-      {/* Page Header */}
-      <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1
-            data-testid="inapp-schedule-page-title"
-            className="mb-1 text-xxl font-bold tracking-h1 text-ink"
-          >
-            In-App Schedule
-          </h1>
-          <p data-testid="inapp-schedule-page-subtitle" className="m-0 text-body text-ink-sub">
-            {situationalSubtitle}
-          </p>
-          {facebookCap ? (
-            <FeatureCapText cap={facebookCap} platform="facebook" />
-          ) : null}
-        </div>
-
-        <Button
-          type="button"
-          data-testid="header-add-page-btn"
-          onClick={() => setIsAddModalOpen(true)}
-          disabled={facebookCap?.atCap ?? false}
-        >
-          <PlusIcon aria-hidden />
-          <span>Add Page</span>
-        </Button>
+    <div data-testid="facebook-inapp-schedule-page" className="box-border w-full">
+      {/* Page Header — full-width wrap (spec 298 pattern, ADU hub):
+          the title row is NOT constrained to the body width. No
+          subtitle (Shahzeb 2026-12-12, spec 321 Q2); the plan cap
+          is the ring pill next to Add Page, not a text line. */}
+      <div className="box-border w-full px-6 pt-6 sm:px-page sm:pt-page">
+        <header className="flex flex-col gap-5 pb-8 md:flex-row md:items-end md:justify-between">
+          <div>
+            <h1
+              data-testid="inapp-schedule-page-title"
+              className="text-xxxl font-bold tracking-h1 text-ink"
+            >
+              In-App Schedule
+            </h1>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            {facebookCap ? (
+              <FeatureCapPill cap={facebookCap} platform="facebook" />
+            ) : null}
+            <Button
+              type="button"
+              data-testid="header-add-page-btn"
+              onClick={() => setIsAddModalOpen(true)}
+              disabled={facebookCap?.atCap ?? false}
+            >
+              <PlusIcon aria-hidden />
+              <span>Add Page</span>
+            </Button>
+          </div>
+        </header>
       </div>
 
-      {/* Flow-scoped toaster for Add Page confirmations only: TOP-RIGHT
-          (the shared tenant Toaster is top-right too, see the tenant
-          layout mount).
-          Toasts reach it via toasterId, never via the shared default.
-          NOTE: passing toastOptions here replaces the shared Toast's
-          defaults wholesale (its {...props} spread comes last), so the
-          base slots below are copied verbatim from shared/ui/toast.tsx
-          and only `success` is changed: the import toast is visibly
-          GREEN (green-tinted background + green border, green tick
-          icon via text-brand-emerald). Sonner joins the slots with
-          tailwind-merge, so the success slot wins over the base
-          border-line / bg-panel. Only this flow's success toast goes
-          green — the shared tenant Toaster is untouched. */}
-      <Toast
-        id={PAGES_IMPORT_TOASTER_ID}
-        position="top-right"
-        toastOptions={{
-          classNames: {
-            toast:
-              'group toast group flex items-start gap-2 rounded-md border border-line bg-panel p-4 text-body text-ink shadow-elevated',
-            title: 'font-medium',
-            description: 'text-ink-sub',
-            actionButton: 'border border-link bg-primary text-on-primary rounded-sm px-3 h-9 font-medium',
-            cancelButton: 'bg-subtle text-ink rounded-sm px-3 h-9 font-medium',
-            closeButton: 'text-ink-sub hover:text-ink',
-            success: 'border-brand-emerald bg-brand-emerald/15 text-brand-emerald',
-            error: 'text-signal-critical',
-            warning: 'text-link',
-            info: 'text-ink',
-          },
-        }}
-      />
+      {/* Stats + toolbar + content — the constrained body column,
+          ADU's widths (300 / 3xl 397 / 4xl 495). */}
+      <div className="mx-auto box-border flex w-full max-w-300 flex-col gap-6 px-6 pb-6 sm:px-page 3xl:max-w-397 4xl:max-w-495">
+        {/* Spec 321: hub stats — the ADU Analytics row. The numbers
+            are workspace-global (spec 296 rule): the fetch takes no
+            filter arguments, so typing or filtering can never change
+            them. Zeros while pending or on failure, never a blank
+            page. */}
+        <div
+          data-testid="inapp-schedule-overview"
+          className="grid grid-cols-4 divide-x divide-line border-y border-line"
+        >
+          <div
+            data-testid="inapp-schedule-overview-stat-total-pages"
+            className="px-2 py-4 text-center sm:px-4"
+          >
+            <div className="mb-1 flex items-center justify-center gap-1.5 text-caption text-ink-sub">
+              <span
+                className="inline-block size-1.5 rounded-full bg-brand-emerald"
+                aria-hidden
+              />
+              Total Pages
+            </div>
+            <div className="text-overview-stat font-bold text-ink">
+              {hubStats.totalPages.toLocaleString('en-US')}
+            </div>
+          </div>
+          <div
+            data-testid="inapp-schedule-overview-stat-active-pages"
+            className="px-2 py-4 text-center sm:px-4"
+          >
+            <div className="mb-1 flex items-center justify-center gap-1.5 text-caption text-ink-sub">
+              <span
+                className="inline-block size-1.5 rounded-full bg-brand-emerald"
+                aria-hidden
+              />
+              Active Pages
+            </div>
+            <div className="text-overview-stat font-bold text-ink">
+              {hubStats.activePages.toLocaleString('en-US')}
+            </div>
+          </div>
+          <div
+            data-testid="inapp-schedule-overview-stat-followers-gained"
+            className="px-2 py-4 text-center sm:px-4"
+          >
+            <div className="mb-1 flex items-center justify-center gap-1.5 text-caption text-ink-sub">
+              <span
+                className="inline-block size-1.5 rounded-full bg-brand-emerald"
+                aria-hidden
+              />
+              Followers Gained
+            </div>
+            <div className="text-overview-stat font-bold text-brand-emerald">
+              +{hubStats.followersGained.toLocaleString('en-US')}
+            </div>
+          </div>
+          <div
+            data-testid="inapp-schedule-overview-stat-total-followers"
+            className="px-2 py-4 text-center sm:px-4"
+          >
+            <div className="mb-1 flex items-center justify-center gap-1.5 text-caption text-ink-sub">
+              <span
+                className="inline-block size-1.5 rounded-full bg-link"
+                aria-hidden
+              />
+              Total Followers
+            </div>
+            <div className="text-overview-stat font-bold text-ink">
+              {hubStats.totalFollowers.toLocaleString('en-US')}
+            </div>
+          </div>
+        </div>
 
       {/* Secondary-query failure notice (K9): the grid below keeps
           showing, but account filters / app-config guidance may be
@@ -689,7 +774,7 @@ export function InAppScheduleShell({ subdomain }: Readonly<InAppScheduleShellPro
         <div
           data-testid="inapp-schedule-secondary-error"
           role="alert"
-          className="mb-4 flex flex-wrap items-center justify-between gap-4 rounded-sm border border-link/25 bg-link/10 px-3 py-2.5 text-body leading-body text-ink"
+          className="flex flex-wrap items-center justify-between gap-4 rounded-sm border border-link/25 bg-link/10 px-3 py-2.5 text-body leading-body text-ink"
         >
           <span>
             Account information couldn&apos;t be refreshed, so account
@@ -727,23 +812,60 @@ export function InAppScheduleShell({ subdomain }: Readonly<InAppScheduleShellPro
           attentionCount={attentionTotal}
           statusDetail={statusDetail}
           onStatusDetailChange={handleStatusDetailChange}
+          sort={sort}
+          onSortChange={handleSortChange}
         />
       )}
 
       {/* Main Content */}
       {contentNode}
 
-      {/* Two-Step Add Page Modal */}
-      <AddPageModal
-        subdomain={subdomain}
-        open={isAddModalOpen}
-        onOpenChange={setIsAddModalOpen}
-        accounts={accounts}
-        accountsPending={accountsQuery.isPending}
-        onSuccess={handlePagesImported}
-        onNavigateToAccounts={() => router.push(`/tenant/${subdomain}/accounts`)}
-        onReconnectAccount={handleReconnect}
-      />
+    </div>
+
+    {/* Flow-scoped toaster for Add Page confirmations only: TOP-RIGHT
+        (the shared tenant Toaster is top-right too, see the tenant
+        layout mount).
+        Toasts reach it via toasterId, never via the shared default.
+        NOTE: passing toastOptions here replaces the shared Toast's
+        defaults wholesale (its {...props} spread comes last), so the
+        base slots below are copied verbatim from shared/ui/toast.tsx
+        and only `success` is changed: the import toast is visibly
+        GREEN (green-tinted background + green border, green tick
+        icon via text-brand-emerald). Sonner joins the slots with
+        tailwind-merge, so the success slot wins over the base
+        border-line / bg-panel. Only this flow's success toast goes
+        green — the shared tenant Toaster is untouched. */}
+    <Toast
+      id={PAGES_IMPORT_TOASTER_ID}
+      position="top-right"
+      toastOptions={{
+        classNames: {
+          toast:
+            'group toast group flex items-start gap-2 rounded-md border border-line bg-panel p-4 text-body text-ink shadow-elevated',
+          title: 'font-medium',
+          description: 'text-ink-sub',
+          actionButton: 'border border-link bg-primary text-on-primary rounded-sm px-3 h-9 font-medium',
+          cancelButton: 'bg-subtle text-ink rounded-sm px-3 h-9 font-medium',
+          closeButton: 'text-ink-sub hover:text-ink',
+          success: 'border-brand-emerald bg-brand-emerald/15 text-brand-emerald',
+          error: 'text-signal-critical',
+          warning: 'text-link',
+          info: 'text-ink',
+        },
+      }}
+    />
+
+    {/* Two-Step Add Page Modal */}
+    <AddPageModal
+      subdomain={subdomain}
+      open={isAddModalOpen}
+      onOpenChange={setIsAddModalOpen}
+      accounts={accounts}
+      accountsPending={accountsQuery.isPending}
+      onSuccess={handlePagesImported}
+      onNavigateToAccounts={() => router.push(`/tenant/${subdomain}/accounts`)}
+      onReconnectAccount={handleReconnect}
+    />
     </div>
   );
 }
