@@ -44,7 +44,10 @@ function fixturePage(i: number) {
   const status =
     i === 3 ? 'invalid_token' : i >= 54 ? 'paused' : 'active';
   return {
-    id: `hub-${String(i).padStart(2, '0')}`,
+    // UUID id: the client parses the list through the Zod view
+    // schema (id must be a UUID) — 'hub-01' style ids fail the
+    // parse and the hub renders the load-error state instead.
+    id: `33333333-3333-4333-8333-3333333333${String(i).padStart(2, '0')}`,
     facebookAccountId: CONNECTED_ACCOUNT.id,
     accountDisplayName: CONNECTED_ACCOUNT.displayName,
     fbPageId: `100000000000${100 + i}`,
@@ -192,7 +195,9 @@ test.describe('schedule hub like ADU (spec 321)', () => {
 
     const grid = page.getByTestId('inapp-schedule-grid');
     await expect(grid).toBeVisible({ timeout: 15_000 });
-    const cards = grid.locator('[data-testid^="page-card-"]');
+    // Direct children only: each card also carries a nested
+    // `page-card-arrow`, so the bare prefix selector counts 100.
+    const cards = grid.locator(':scope > [data-testid^="page-card-"]');
     await expect(cards).toHaveCount(PAGE_SIZE);
 
     const pagination = page.getByTestId('inapp-schedule-pagination');
@@ -218,7 +223,7 @@ test.describe('schedule hub like ADU (spec 321)', () => {
 
     const grid = page.getByTestId('inapp-schedule-grid');
     await expect(grid).toBeVisible({ timeout: 15_000 });
-    const cards = grid.locator('[data-testid^="page-card-"]');
+    const cards = grid.locator(':scope > [data-testid^="page-card-"]');
     // Default attention-first: the invalid-token page leads.
     await expect(cards.first()).toContainText('Hub Page 03');
 
