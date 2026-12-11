@@ -383,7 +383,14 @@ BEGIN
   SELECT indexdef INTO v_def FROM pg_indexes
    WHERE schemaname = 'public' AND indexname = 'idx_adu_reels_config_status_created_rank_id';
   IF v_def IS NULL THEN RAISE EXCEPTION 'covering index idx_adu_reels_config_status_created_rank_id missing after migration'; END IF;
-  IF strpos(v_def, '(config_id, status, created_at DESC, discovery_rank ASC NULLS LAST, id ASC)') = 0 THEN RAISE EXCEPTION 'covering index key columns wrong: %', v_def; END IF;
+  -- pg_get_indexdef returns the canonical form: it omits ASC and
+  -- NULLS LAST where they are the defaults (ASC defaults to NULLS
+  -- LAST), so the stored definition reads
+  -- (config_id, status, created_at DESC, discovery_rank, id) even
+  -- though the DDL spells out ASC NULLS LAST. The orderings are
+  -- identical; the plan assertion (Index Only Scan on this index,
+  -- in exact ORDER BY sequence) is the proof the planner agrees.
+  IF strpos(v_def, '(config_id, status, created_at DESC, discovery_rank, id)') = 0 THEN RAISE EXCEPTION 'covering index key columns wrong: %', v_def; END IF;
   IF strpos(v_def, 'INCLUDE (download_retries)') = 0 THEN RAISE EXCEPTION 'covering index missing INCLUDE (download_retries): %', v_def; END IF;
   RAISE NOTICE 'INDEX EXISTS WITH RIGHT DEFINITION: %', v_def;
 END $$;
@@ -731,11 +738,16 @@ cat /tmp/adu-claim-315-scale-counts.txt
 # the dead tuples the fixture must carry. Live carries its bloat
 # because discovery inserts and download updates churn rows between
 # autovacuums (last autovacuum 2026-12-03).
+# NOTE on the predicate: hashtext() can return NEGATIVE values, and
+# PostgreSQL's % keeps the dividend's sign — so (hashtext(...) % 100)
+# < 18 would match all ~50% negative hashes plus 0..17, i.e. ~59% of
+# rows (measured 59.3% on the first run of this test). The double-mod
+# ((h % 100) + 100) % 100 normalizes to 0..99, so < 18 matches ~18%.
 echo "seeding bloat (~18% dead tuples, like live 376,301 / 18.4%)..."
 BLOAT_START=$(date +%s)
 PSQL_C <<'SQL'
 UPDATE public.adu_reels SET view_count = view_count
- WHERE (hashtext(id::text) % 100) < 18;
+ WHERE ((hashtext(id::text) % 100) + 100) % 100 < 18;
 ANALYZE public.adu_reels;
 ANALYZE public.adu_configs;
 SQL
