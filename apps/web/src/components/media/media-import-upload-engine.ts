@@ -931,12 +931,27 @@ const uploadFile = useCallback(
       // plus the P4 metadata probe in parallel: for video, the probe's
       // dimensions/duration survive a thumbnail timeout, so a vertical
       // video still derives as a reel.
-      const [thumbData, videoMeta] = await Promise.all([
+      const [thumbData, firstVideoMeta] = await Promise.all([
         generateThumbnailBlob(item.file, item.mediaType),
         item.mediaType === 'video'
           ? probeVideoMetadata(item.file)
           : Promise.resolve(null),
       ]);
+      // Spec 319 B-2: both came back empty — the row would confirm bare
+      // (duration null, aspect 'unknown') with no second chance. Retry
+      // the probe once; a browser saturated by a burst upload often
+      // succeeds on the second attempt. The thumbnail is not
+      // regenerated: a first-attempt blob still flows into the confirm
+      // below, and the retry only fires when there was none. Skipped
+      // when the user already aborted, and never when only one of the
+      // two failed (the confirm already falls back between them).
+      const videoMeta =
+        item.mediaType === 'video' &&
+        !thumbData.blob &&
+        !firstVideoMeta &&
+        !userSignal.aborted
+          ? await probeVideoMetadata(item.file)
+          : firstVideoMeta;
       const uploadedThumbnailUrl = await uploadThumbnail(presigned, thumbData, userSignal);
       updateItemProgress(item.id, PROGRESS_THUMBNAIL_DONE);
 

@@ -8,6 +8,7 @@ import {
   useImportUpload,
   isNetworkUploadError,
 } from './media-import-upload-engine';
+import { probeVideoMetadata, generateThumbnailBlob } from './media-import-utils';
 import type { ImportQueueItem } from './media-types';
 
 /**
@@ -76,6 +77,29 @@ function makeItem(): ImportQueueItem {
   };
 }
 
+/** 1 MB — under the 8 MiB multipart threshold, so it takes the single-PUT path. */
+const SMALL_FILE_SIZE = 1024 * 1024;
+
+function makeSmallItem(): ImportQueueItem {
+  const file = new File([new ArrayBuffer(SMALL_FILE_SIZE)], 'clip.mp4', {
+    type: 'video/mp4',
+  });
+  return {
+    id: 'item-1',
+    file,
+    name: 'clip.mp4',
+    size: SMALL_FILE_SIZE,
+    mimeType: 'video/mp4',
+    mediaType: 'video',
+    destinationFolderId: null,
+    status: 'queued',
+    progressPercent: 0,
+    isDuplicate: false,
+    validationError: null,
+    retryCount: 0,
+  };
+}
+
 /** Minimal XHR: fails `onerror` N times per URL, then 200s. */
 class FakeXHR {
   static puts: { url: string }[] = [];
@@ -112,6 +136,17 @@ function multipartApiResponse(
   path: string,
   body: Record<string, unknown>
 ): unknown {
+  if (path.endsWith('/media/upload-url')) {
+    return {
+      mediaUploadUrl: 'https://r2.invalid/media-1',
+      mediaKey: 'key-1',
+      mediaId: 'media-1',
+      thumbnailUploadUrl: null,
+      thumbnailKey: null,
+      publicMediaUrl: 'https://example.invalid/media-1',
+      publicThumbnailUrl: null,
+    };
+  }
   if (path.endsWith('/media/multipart/initiate')) {
     return {
       mediaId: 'media-1',
@@ -326,5 +361,110 @@ describe('isNetworkUploadError', () => {
     expect(isNetworkUploadError(new Error('Upload timed out. Check your connection and try again.'))).toBe(
       false
     );
+  });
+});
+
+/**
+ * Spec 319 B-2 — when BOTH the thumbnail and the metadata probe come
+ * back empty for a video, the row would confirm bare (duration null,
+ * aspect 'unknown') with no second chance. The engine retries the
+ * probe exactly once before confirming. The happy path and the
+ * single-failure paths must not pay for an extra probe.
+ */
+describe('probe retry when thumbnail and probe both fail (spec 319 B-2)', () => {
+  const probeMock = vi.mocked(probeVideoMetadata);
+  const thumbMock = vi.mocked(generateThumbnailBlob);
+
+  function confirmBody(): Record<string, unknown> {
+    const confirmCalls = apiMocks.post.mock.calls.filter(([p]) =>
+      (p as string).endsWith('/media/confirm')
+    );
+    expect(confirmCalls).toHaveLength(1);
+    return confirmCalls[0][1] as Record<string, unknown>;
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    apiMocks.post.mockReset();
+    apiMocks.post.mockImplementation(async (path: string, body: Record<string, unknown>) =>
+      multipartApiResponse(path, body)
+    );
+    FakeXHR.puts = [];
+    FakeXHR.failures = new Map();
+    successCount = 0;
+    queueRef.current = [];
+    globalThis.XMLHttpRequest = FakeXHR as unknown as typeof XMLHttpRequest;
+    probeMock.mockReset();
+    probeMock.mockResolvedValue(null);
+    thumbMock.mockReset();
+    thumbMock.mockResolvedValue({ blob: null, width: null, height: null, duration: null });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    globalThis.XMLHttpRequest = RealXHR;
+  });
+
+  it('retries the probe exactly once when both thumbnail and probe are empty', async () => {
+    render(<Harness initialQueue={[makeSmallItem()]} />);
+    await driveUntilSettled();
+
+    const item = queueRef.current[0];
+    expect(item.status).toBe('completed');
+    expect(successCount).toBe(1);
+    expect(probeMock).toHaveBeenCalledTimes(2);
+    // Both attempts empty: the row still confirms bare, not failed —
+    // the safety net (B-1) covers it; the upload itself must not fail.
+    expect(confirmBody().durationSeconds).toBeNull();
+    expect(confirmBody().aspectRatio).toBe('unknown');
+  });
+
+  it('confirms with the retry probe metadata when the retry succeeds', async () => {
+    probeMock
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue({ width: 720, height: 1280, duration: 12.5 });
+    render(<Harness initialQueue={[makeSmallItem()]} />);
+    await driveUntilSettled();
+
+    const item = queueRef.current[0];
+    expect(item.status).toBe('completed');
+    expect(probeMock).toHaveBeenCalledTimes(2);
+    const body = confirmBody();
+    expect(body.durationSeconds).toBe(12.5);
+    expect(body.aspectRatio).toBe('9:16');
+    expect(body.width).toBe(720);
+    expect(body.height).toBe(1280);
+  });
+
+  it('calls the probe exactly once on the happy path', async () => {
+    probeMock.mockResolvedValue({ width: 1920, height: 1080, duration: 30 });
+    render(<Harness initialQueue={[makeSmallItem()]} />);
+    await driveUntilSettled();
+
+    const item = queueRef.current[0];
+    expect(item.status).toBe('completed');
+    expect(probeMock).toHaveBeenCalledTimes(1);
+    const body = confirmBody();
+    expect(body.durationSeconds).toBe(30);
+    expect(body.aspectRatio).toBe('16:9');
+  });
+
+  it('does not retry when only the probe fails but the thumbnail succeeds', async () => {
+    thumbMock.mockResolvedValue({
+      blob: new Blob(['x'], { type: 'image/webp' }),
+      width: 720,
+      height: 1280,
+      duration: 10,
+    });
+    render(<Harness initialQueue={[makeSmallItem()]} />);
+    await driveUntilSettled();
+
+    const item = queueRef.current[0];
+    expect(item.status).toBe('completed');
+    expect(probeMock).toHaveBeenCalledTimes(1);
+    // The confirm falls back to the thumbnail's metadata.
+    const body = confirmBody();
+    expect(body.durationSeconds).toBe(10);
+    expect(body.aspectRatio).toBe('9:16');
   });
 });
