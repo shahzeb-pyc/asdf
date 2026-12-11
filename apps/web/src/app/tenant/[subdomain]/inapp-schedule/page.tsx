@@ -39,6 +39,7 @@ import {
 } from '@/lib/data/server';
 import { listAllFacebookAccounts } from '@/lib/server/accounts';
 import { listFacebookPages } from '@/lib/server/pages';
+import { SCHEDULE_HUB_PAGE_SIZE } from '@/lib/server/pagination';
 import { verifySessionCookie } from '@/lib/server/tenant-session';
 
 import InAppScheduleLoading from './loading';
@@ -67,15 +68,22 @@ export default async function TenantInAppSchedulePage({
     {
       queryKey: tenant.pages.listPage({
         page: initialPage,
-        limit: 30,
+        limit: SCHEDULE_HUB_PAGE_SIZE,
         search: '',
         status: 'all',
         account: 'all',
+        sort: 'attention',
       }),
       queryFn: () =>
         fetchServerFirst({
           serverFn: () =>
-            listFacebookPages({ session, subdomain, page: initialPage, limit: 30 }),
+            listFacebookPages({
+              session,
+              subdomain,
+              page: initialPage,
+              limit: SCHEDULE_HUB_PAGE_SIZE,
+              sort: 'attention',
+            }),
           schema: ListFacebookPagesResponseSchema,
         }),
     },
