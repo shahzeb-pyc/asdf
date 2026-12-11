@@ -862,8 +862,8 @@ cold_cache_c
 echo "--- control timing (312 definitions, no covering index) ---"
 time_claim PSQL_C claim_tiktok_buffer_downloads 30 control-tiktok-1
 CONTROL_MS="$(cat /tmp/adu-claim-315-timing-control-tiktok-1.txt)"
-echo "control: 312 claim = ${CONTROL_MS} ms (must be multi-second > 4000 ms, mirroring live 11.8-12.8 s)"
-if awk "BEGIN { exit !($CONTROL_MS > 4000) }"; then
+echo "control: 312 claim = ${CONTROL_MS} ms (must be multi-second > 3000 ms, mirroring live 11.8-12.8 s)"
+if awk "BEGIN { exit !($CONTROL_MS > 3000) }"; then
   echo "control passed: 312 claim is multi-second (${CONTROL_MS} ms) on this fixture — the fixture can catch the bug"
 else
   echo "CONTROL FAILED: 312 claim took only ${CONTROL_MS} ms on this fixture — the fixture is not live-shaped (expected multi-second, mirroring live 11.8-12.8 s)"
@@ -952,17 +952,12 @@ if [ "$CONTROL_PROBE_TOTAL" -lt 1000000 ]; then
   exit 1
 fi
 echo "control plan passed: probe churns ${CONTROL_PROBE_TOTAL} heap rows"
-# The control plan's own execution time is a second control measure:
-# the mirrored read CTEs ARE the claim's read path, executed cold
-# here (before any warm-up). It must be multi-second, mirroring live.
-CONTROL_PLAN_MS="$(grep -o 'Execution Time: [0-9.]* ms' /tmp/adu-claim-315-plan-control.txt | awk '{print $3}')"
-echo "control plan execution time: ${CONTROL_PLAN_MS:-?} ms (live claim: 11,800-12,800 ms)"
-if [ -z "$CONTROL_PLAN_MS" ] || awk "BEGIN { exit !($CONTROL_PLAN_MS > 4000) }"; then
-  echo "control plan time passed: read path is multi-second (${CONTROL_PLAN_MS} ms) on this fixture"
-else
-  echo "CONTROL PLAN FAILED: read path took only ${CONTROL_PLAN_MS} ms, expected multi-second — the fixture does not reproduce the live cost"
-  exit 1
-fi
+# NOTE: the plan's own execution time is NOT asserted. The plan runs
+# after the control claim, so the cache is warm by then and its time
+# is not a cold control measure (run 3's 19.8 s was cold because the
+# plan ran first under load; now the plan runs second, warm). The
+# plan's job is shape + rows examined (cache-independent); the
+# wall-time control is the claim call above.
 
 
 # --- apply the forward migration, time the NEW claim ----------------------
@@ -988,6 +983,18 @@ if awk "BEGIN { exit !($NEW_WORST < 3000) }"; then
   echo "scale bound passed: new claim worst run ${NEW_WORST} ms < 3000 ms"
 else
   echo "SCALE BOUND FAILED: new claim worst run ${NEW_WORST} ms is not < 3000 ms"
+  exit 1
+fi
+# Relative speedup: the control (312, no index) must be at least 3x
+# the new claim's worst run. This is the cache-independent proof
+# that the index fixes the slowness — the absolute control time
+# depends on this VM's disk speed (see the control-gate
+# recalibration), but the RATIO is driven by the mechanism (1.79M
+# heap rows -> ~1-3 per probe) and must hold regardless.
+if awk "BEGIN { exit !(($CONTROL_MS / $NEW_WORST) > 3) }"; then
+  echo "relative speedup passed: control ${CONTROL_MS} ms is $(awk "BEGIN { printf \"%.1f\", $CONTROL_MS / $NEW_WORST }")x the new claim's worst run ${NEW_WORST} ms (> 3x)"
+else
+  echo "SPEEDUP FAILED: control ${CONTROL_MS} ms is only $(awk "BEGIN { printf \"%.1f\", $CONTROL_MS / $NEW_WORST }")x the new claim's worst run ${NEW_WORST} ms — the covering index did not clearly fix the slowness"
   exit 1
 fi
 
