@@ -1763,7 +1763,7 @@ export async function getScheduleHubStats(
       [workspaceId]
     );
     return {
-      stats: parseScheduleHubStatsRow(rows?.[0]),
+      stats: parseScheduleHubStatsRow(rows[0]),
       migrationMissing: false,
     };
   }
