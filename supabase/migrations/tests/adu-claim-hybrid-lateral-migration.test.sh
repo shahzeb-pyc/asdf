@@ -531,10 +531,10 @@ BEGIN
   IF v_def NOT ILIKE '%limit 1%' THEN RAISE EXCEPTION 'new TikTok claim has no per-probe LIMIT 1'; END IF;
   IF v_def NOT ILIKE '%created_at desc%' THEN RAISE EXCEPTION 'new TikTok claim does not order by created_at DESC'; END IF;
   IF v_def NOT ILIKE '%discovery_rank asc nulls last%' THEN RAISE EXCEPTION 'new TikTok claim does not order by discovery_rank ASC NULLS LAST'; END IF;
-  IF v_def ILIKE '%statement_timeout%' THEN RAISE EXCEPTION 'new TikTok claim still carries a statement_timeout setting (311 band-aid must be removed)'; END IF;
-  IF v_def ILIKE '%max_created%' THEN RAISE EXCEPTION 'new TikTok claim still has the grouped max_created pass'; END IF;
-  IF v_def ILIKE '%min_rank%' THEN RAISE EXCEPTION 'new TikTok claim still has the grouped min_rank pass'; END IF;
-  IF v_def ILIKE '%array_agg%' THEN RAISE EXCEPTION 'new TikTok claim uses ARRAY_AGG (planner-fragile sorted input)'; END IF;
+  IF v_def ILIKE '%statement\_timeout%' THEN RAISE EXCEPTION 'new TikTok claim still carries a statement_timeout setting (311 band-aid must be removed)'; END IF;
+  IF v_def ILIKE '%max\_created%' THEN RAISE EXCEPTION 'new TikTok claim still has the grouped max_created pass'; END IF;
+  IF v_def ILIKE '%min\_rank%' THEN RAISE EXCEPTION 'new TikTok claim still has the grouped min_rank pass'; END IF;
+  IF v_def ILIKE '%array\_agg%' THEN RAISE EXCEPTION 'new TikTok claim uses ARRAY_AGG (planner-fragile sorted input)'; END IF;
   IF v_def ILIKE '%distinct on%' THEN RAISE EXCEPTION 'new TikTok claim uses DISTINCT ON (2M-row sort)'; END IF;
   IF v_def NOT ILIKE '%group by r.config_id%' THEN RAISE EXCEPTION 'new TikTok claim has no grouped aggregate pass (failed_24h / buffer_counts must stay)'; END IF;
   IF v_def ILIKE '%where r.config_id = c.id%' THEN RAISE EXCEPTION 'new TikTok claim still has the correlated failed-count subquery'; END IF;
@@ -542,9 +542,9 @@ BEGIN
   SELECT pg_get_functiondef('public.claim_non_tiktok_buffer_downloads(integer)'::regprocedure) INTO v_def;
   IF v_def NOT ILIKE '%cross join lateral%' THEN RAISE EXCEPTION 'new non-TikTok claim has no LATERAL first-pending lookup'; END IF;
   IF v_def NOT ILIKE '%limit 1%' THEN RAISE EXCEPTION 'new non-TikTok claim has no per-probe LIMIT 1'; END IF;
-  IF v_def ILIKE '%statement_timeout%' THEN RAISE EXCEPTION 'new non-TikTok claim still carries a statement_timeout setting (311 band-aid must be removed)'; END IF;
-  IF v_def ILIKE '%max_created%' THEN RAISE EXCEPTION 'new non-TikTok claim still has the grouped max_created pass'; END IF;
-  IF v_def ILIKE '%min_rank%' THEN RAISE EXCEPTION 'new non-TikTok claim still has the grouped min_rank pass'; END IF;
+  IF v_def ILIKE '%statement\_timeout%' THEN RAISE EXCEPTION 'new non-TikTok claim still carries a statement_timeout setting (311 band-aid must be removed)'; END IF;
+  IF v_def ILIKE '%max\_created%' THEN RAISE EXCEPTION 'new non-TikTok claim still has the grouped max_created pass'; END IF;
+  IF v_def ILIKE '%min\_rank%' THEN RAISE EXCEPTION 'new non-TikTok claim still has the grouped min_rank pass'; END IF;
   IF v_def NOT ILIKE '%group by r.config_id%' THEN RAISE EXCEPTION 'new non-TikTok claim has no grouped aggregate pass (failed_24h / buffer_counts must stay)'; END IF;
   IF v_def ILIKE '%where r.config_id = c.id%' THEN RAISE EXCEPTION 'new non-TikTok claim still has the correlated failed-count subquery'; END IF;
   RAISE NOTICE 'FUNCTION-SHAPE GUARD PASSED';
@@ -566,14 +566,14 @@ DO $$
 DECLARE v_def text;
 BEGIN
   SELECT pg_get_functiondef('public.claim_tiktok_buffer_downloads(integer)'::regprocedure) INTO v_def;
-  IF v_def ILIKE '%statement_timeout%' THEN RAISE EXCEPTION 'after reverse: TikTok claim still carries a statement_timeout setting (pre-310 has none)'; END IF;
-  IF v_def ILIKE '%max(r.created_at)%' THEN RAISE EXCEPTION 'after reverse: TikTok claim still has the grouped max_created pass (pre-310 has none)'; END IF;
+  IF v_def ILIKE '%statement\_timeout%' THEN RAISE EXCEPTION 'after reverse: TikTok claim still carries a statement_timeout setting (pre-310 has none)'; END IF;
+  IF v_def ILIKE '%max(r.created\_at)%' THEN RAISE EXCEPTION 'after reverse: TikTok claim still has the grouped max_created pass (pre-310 has none)'; END IF;
   IF v_def ILIKE '%cross join lateral%' THEN RAISE EXCEPTION 'after reverse: TikTok claim still has the LATERAL lookup'; END IF;
   IF v_def NOT ILIKE '%where r.config_id = c.id%' THEN RAISE EXCEPTION 'after reverse: TikTok claim has no correlated failed-count subquery (not the pre-310 definition)'; END IF;
   IF v_def NOT ILIKE '%where r.config_id = ap.id%' THEN RAISE EXCEPTION 'after reverse: TikTok claim has no correlated buffer-count subquery (not the pre-310 definition)'; END IF;
   SELECT pg_get_functiondef('public.claim_non_tiktok_buffer_downloads(integer)'::regprocedure) INTO v_def;
-  IF v_def ILIKE '%statement_timeout%' THEN RAISE EXCEPTION 'after reverse: non-TikTok claim still carries a statement_timeout setting (pre-310 has none)'; END IF;
-  IF v_def ILIKE '%max(r.created_at)%' THEN RAISE EXCEPTION 'after reverse: non-TikTok claim still has the grouped max_created pass (pre-310 has none)'; END IF;
+  IF v_def ILIKE '%statement\_timeout%' THEN RAISE EXCEPTION 'after reverse: non-TikTok claim still carries a statement_timeout setting (pre-310 has none)'; END IF;
+  IF v_def ILIKE '%max(r.created\_at)%' THEN RAISE EXCEPTION 'after reverse: non-TikTok claim still has the grouped max_created pass (pre-310 has none)'; END IF;
   IF v_def ILIKE '%cross join lateral%' THEN RAISE EXCEPTION 'after reverse: non-TikTok claim still has the LATERAL lookup'; END IF;
   IF v_def NOT ILIKE '%where r.config_id = c.id%' THEN RAISE EXCEPTION 'after reverse: non-TikTok claim has no correlated failed-count subquery (not the pre-310 definition)'; END IF;
   IF v_def NOT ILIKE '%where r.config_id = ap.id%' THEN RAISE EXCEPTION 'after reverse: non-TikTok claim has no correlated buffer-count subquery (not the pre-310 definition)'; END IF;
