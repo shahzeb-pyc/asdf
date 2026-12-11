@@ -53,7 +53,7 @@ AS $function$
   )
   select
     count(*)::bigint,
-    count(*) filter (where wire_status = 'active' or (wire_status = 'fb_rate_limited' and not rate_limit_fresh))::bigint,
+    count(*) filter (where wire_status = 'active' or (wire_status = 'fb_rate_limited' and rate_limit_fresh))::bigint,
     coalesce(sum(greatest(current_followers - starting_followers, 0)), 0)::bigint,
     coalesce(sum(current_followers), 0)::bigint
   from scoped;

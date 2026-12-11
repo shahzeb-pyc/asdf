@@ -1754,7 +1754,7 @@ export async function getScheduleHubStats(
       Record<string, unknown>
     >(
       `SELECT COUNT(*)::int AS total_pages,
-        COUNT(*) FILTER (WHERE ((${DESTINATION_STATUS_TO_WIRE_SQL}) = 'active' OR ((${DESTINATION_STATUS_TO_WIRE_SQL}) = 'fb_rate_limited' AND NOT (${PAGE_FRESH_RATE_LIMITED_SQL}))))::int AS active_pages,
+        COUNT(*) FILTER (WHERE ((${DESTINATION_STATUS_TO_WIRE_SQL}) = 'active' OR ((${DESTINATION_STATUS_TO_WIRE_SQL}) = 'fb_rate_limited' AND (${PAGE_FRESH_RATE_LIMITED_SQL}))))::int AS active_pages,
         COALESCE(SUM(GREATEST(COALESCE((d.metadata->>'current_followers')::int, 0) - COALESCE((d.metadata->>'starting_followers')::int, 0), 0)), 0)::bigint AS followers_gained,
         COALESCE(SUM(COALESCE((d.metadata->>'current_followers')::int, 0)), 0)::bigint AS total_followers
       FROM destinations d
