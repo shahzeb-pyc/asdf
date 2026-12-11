@@ -8,9 +8,6 @@
  * colour + icon + text). Copy is preserved verbatim (spec §6.3);
  * testids are preserved for the parity suites.
  */
-import * as React from 'react';
-import Link from 'next/link';
-
 import { Banner } from '@/components/shared/ui/banner';
 import { Button } from '@/components/shared/ui/button';
 
@@ -66,64 +63,6 @@ export function FeedbackBanner({
       onDismiss={onDismiss}
       action={onReconnectExpected || onConnectAgain ? actions : undefined}
       className="mb-6 border border-line"
-    />
-  );
-}
-
-interface ByocRetryBannerProps {
-  message: string;
-  onRetry: () => void;
-}
-
-export function ByocRetryBanner({ message, onRetry }: Readonly<ByocRetryBannerProps>) {
-  return (
-    <Banner
-      data-testid="byoc-retry-banner"
-      variant="warning"
-      title={message}
-      className="mb-6 border border-line"
-      action={
-        <Button
-          type="button"
-          variant="link"
-          data-testid="byoc-retry-btn"
-          onClick={onRetry}
-          className="font-semibold"
-        >
-          Retry Check
-        </Button>
-      }
-    />
-  );
-}
-
-interface ByocRequiredBannerProps {
-  subdomain: string;
-}
-
-export function ByocRequiredBanner({ subdomain }: Readonly<ByocRequiredBannerProps>) {
-  // Visible feedback the moment the link is clicked (M8) — Next.js client
-  // navigation renders immediately and the new page replaces this one, so
-  // the "Opening settings…" state is what the user sees during the hop.
-  const [isNavigating, setIsNavigating] = React.useState(false);
-  return (
-    <Banner
-      data-testid="byoc-required-banner"
-      variant="warning"
-      title="Facebook App credentials are required before connecting accounts. Configure your Facebook App ID and Secret in Workspace Settings."
-      className="mb-6 border border-line"
-      action={
-        <Button asChild variant="outline" aria-disabled={isNavigating}>
-          <Link
-            href={`/tenant/${subdomain}/settings?tab=byoc`}
-            data-testid="byoc-configure-link"
-            onClick={() => setIsNavigating(true)}
-            className={isNavigating ? 'pointer-events-none opacity-60' : undefined}
-          >
-            {isNavigating ? 'Opening settings…' : 'Configure in Settings'}
-          </Link>
-        </Button>
-      }
     />
   );
 }

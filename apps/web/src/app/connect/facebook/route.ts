@@ -9,7 +9,14 @@ import {
 } from '@fbuploadpro/contracts';
 import { getSupabaseAdminClient } from '@/lib/auth/clients';
 import { getRequestBrandRoot } from '@/lib/brand';
-import { REQUIRED_FACEBOOK_SCOPES } from '@/lib/facebook-permissions';
+import {
+  REQUIRED_FACEBOOK_SCOPES,
+  REQUIRED_FACEBOOK_SCOPES_BYOC,
+} from '@/lib/facebook-permissions';
+import {
+  VINSMOKE_FACEBOOK_CALLBACK_URL,
+  getBridgeStatePrefix,
+} from '@/lib/server/facebook-oauth-callback';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { resolveWorkspaceFacebookCredentials } from '@/lib/server/byoc-resolver';
 
@@ -39,7 +46,9 @@ export async function handleConnectFacebook(
     return NextResponse.redirect(errorUrl);
   }
 
-  // 2. Resolve App ID: check workspace BYOC credentials strictly without env fallback
+  // 2. Resolve the Facebook app: the workspace's own BYOC app when
+  // configured, otherwise the global Vinsmoke app (spec 313) — the
+  // same resolver the direct initiator uses.
   const client = dbClient || getSupabaseAdminClient();
   const byocResult = await resolveWorkspaceFacebookCredentials(
     client,
@@ -54,12 +63,18 @@ export async function handleConnectFacebook(
   }
 
   const effectiveAppId = byocResult.fbAppId;
-  const redirectUri = buildSubdomainOAuthRedirectUri(
-    payload.tenantSubdomain,
-    request.url,
-    rootDomain,
-    appUrlFallback
-  );
+  // Spec 313: global flows authorise against Vinsmoke's callback
+  // and carry the `fbuploadpro:` state prefix; BYOC flows keep the
+  // per-subdomain redirect and the bare state. Scopes follow the app.
+  const isGlobal = byocResult.source === 'global';
+  const redirectUri = isGlobal
+    ? VINSMOKE_FACEBOOK_CALLBACK_URL
+    : buildSubdomainOAuthRedirectUri(
+        payload.tenantSubdomain,
+        request.url,
+        rootDomain,
+        appUrlFallback
+      );
 
   // 3. Generate signed OAuth state flagged with isMagic: true.
   // Audit BG12 — window composition rule: the magic window
@@ -70,7 +85,7 @@ export async function handleConnectFacebook(
   // their own 10-minute state (see /api/auth/facebook).
   const now = Math.floor(Date.now() / 1000);
   const nonce = crypto.randomUUID().replaceAll('-', '');
-  const state = await signOAuthState(
+  const signedState = await signOAuthState(
     {
       tenantSubdomain: payload.tenantSubdomain,
       userId: payload.userId,
@@ -88,11 +103,17 @@ export async function handleConnectFacebook(
     },
     sessionSecret
   );
+  const state = isGlobal
+    ? `${getBridgeStatePrefix(request)}${signedState}`
+    : signedState;
 
   // 4. Construct Facebook OAuth Dialog URL (Graph API v26.0).
   // The scope string comes from the canonical required list so the
-  // dialog and the callback check can never drift apart.
-  const scopes = REQUIRED_FACEBOOK_SCOPES.join(',');
+  // dialog and the callback check can never drift apart — global
+  // eight for the bridge, BYOC seven for a workspace's own app.
+  const scopes = (
+    isGlobal ? REQUIRED_FACEBOOK_SCOPES : REQUIRED_FACEBOOK_SCOPES_BYOC
+  ).join(',');
   const oauthUrl = new URL('https://www.facebook.com/v26.0/dialog/oauth');
   oauthUrl.searchParams.set('client_id', effectiveAppId);
   oauthUrl.searchParams.set('redirect_uri', redirectUri);

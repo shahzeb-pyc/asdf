@@ -2,12 +2,23 @@
  * Accounts list — pure helpers (spec 131 PR-131-1, spec §8.4 decomposition).
  *
  * Extracted verbatim from the former 1,208-line accounts route: the
- * sorting/filtering/subtitle computations, the BYOC gating predicate,
- * and the OAuth-return notice resolver. Names and behaviour are
- * preserved exactly — the parity suites (tests/ui/accounts.test.tsx)
- * import them from here, and the Accounts shell consumes the same
- * functions, so list ordering, subtitle copy, gating semantics, and
- * notice copy can never drift between the route and its tests.
+ * sorting/filtering/subtitle computations, the BYOC gating predicate
+ * (still used by the Instagram/Threads Accounts shells, whose
+ * connects remain BYOC-gated), and the OAuth-return notice resolver.
+ * Names and behaviour are preserved exactly — the parity suites
+ * (tests/ui/accounts.test.tsx) import them from here, and the
+ * Accounts shell consumes the same functions, so list ordering,
+ * subtitle copy, gating semantics, and notice copy can never drift
+ * between the route and its tests.
+ *
+ * Spec 313: Facebook connect is no longer gated on BYOC — the
+ * workspace falls back to the global Vinsmoke Media Meta app, so
+ * the Facebook Accounts shell never reads the BYOC check and the
+ * old `resolveConnectClick` routing (connect / prompt / retry) is
+ * deleted. The server remains the enforcement point: when neither
+ * a BYOC row nor the global app exists, the initiator/callback fail
+ * loud with `credentials_required`, which `resolveOAuthRedirectNotice`
+ * still resolves below.
  */
 import {
   getAccountHealth,
@@ -158,6 +169,11 @@ export function isAccountExpiredForList(
  * Connect is gated only when the Facebook App ID and Secret are known to be
  * missing — not while the check is running, and not when the check failed
  * (the retry banner covers that case instead).
+ *
+ * Spec 313: no longer used by the Facebook Accounts shell (Facebook
+ * connect falls back to the global app instead of gating on BYOC),
+ * but kept for the Instagram/Threads Accounts shells, whose
+ * connects remain BYOC-gated.
  */
 export function isConnectGatedByMissingCredentials(status: {
   isLoading: boolean;
@@ -165,28 +181,6 @@ export function isConnectGatedByMissingCredentials(status: {
   error: string | null;
 }): boolean {
   return !status.isLoading && !status.isConfigured && !status.error;
-}
-
-/**
- * Audit BG9 — what a Connect/Reconnect click does for each BYOC
- * check state. The old handlers treated every !isConfigured as
- * "credentials missing" and opened the credentials prompt — so on
- * a FAILED check (error present, configuration unknown) the user
- * landed on a dead-end prompt implying their App ID/Secret were
- * missing, with no path to Connect until a retry succeeded, and
- * the retry banner sat unreachable behind the modal. The fix:
- * a failed check routes to 'retry' (re-run the check, then route
- * on the fresh result — Connect when configured, the prompt only
- * when a successful check confirms credentials are missing).
- * Loading is handled by the caller (early return), not here.
- */
-export function resolveConnectClick(status: {
-  isConfigured: boolean;
-  error: string | null;
-}): 'connect' | 'prompt' | 'retry' {
-  if (status.error && !status.isConfigured) return 'retry';
-  if (status.isConfigured) return 'connect';
-  return 'prompt';
 }
 
 export function resolveOAuthRedirectNotice(searchParams: {
@@ -286,11 +280,17 @@ export function resolveOAuthRedirectNotice(searchParams: {
       };
     }
     if (error === 'credentials_required') {
+      // Spec 313: the server fails loud with this code only when
+      // NEITHER a BYOC row NOR the global app exists — a platform
+      // misconfiguration, not a missing workspace step. The copy
+      // must not present BYOC as required: adding their own app
+      // details is one way the workspace owner can fix it, not a
+      // prerequisite for connecting.
       return {
         notice: {
           type: 'error',
           message:
-            'Facebook App credentials are required before connecting accounts. Please configure your App ID and Secret in Workspace Settings.',
+            'Facebook accounts can\u2019t be connected right now — no Facebook app is available for this workspace. The workspace owner can add their own Facebook App ID and Secret in Workspace Settings → Facebook.',
         },
         keysToRemove: ['error', 'tab'],
       };

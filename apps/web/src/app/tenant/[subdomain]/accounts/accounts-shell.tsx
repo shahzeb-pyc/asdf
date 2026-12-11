@@ -4,27 +4,29 @@
  * Accounts shell — the client island of the Accounts route
  * (spec 131 PR-131-1, spec §8.1/§8.4).
  *
- * Data: initial accounts + BYOC status arrive server-first through
+ * Data: initial accounts arrive server-first through
  * the route's dehydration (see page.tsx) and are read/refetched here
  * with React Query over the typed API client — zero raw fetch, zero
- * fetch-on-mount for initial data. The BYOC status shares the
- * Settings surface's single cache entry (`queryKeys.settings.byoc`,
- * full `ByocSettingsResponseSchema` shape — one shape per key,
- * spec §8.3) and only the `fbAppId`/`hasSecret` fields are read here.
+ * fetch-on-mount for initial data.
  *
  * Mutations (named invalidation): disconnect → DELETE via the typed
  * client, invalidates `queryKeys.accounts.list`; a completed connect
  * (the modal's `onAccountConnected`) invalidates the same key.
  *
  * Behaviour parity (spec §6): expired-first ordering, All / Active /
- * Expired filters, text search, the health-derived subtitle, BYOC
- * point-of-need gating (gate only on known-missing credentials,
- * never on a failed check — the retry banner covers that case), and
+ * Expired filters, text search, the health-derived subtitle, and
  * every OAuth-return notice are computed by the same helpers the
  * parity suites pin (`components/accounts/accounts-helpers`).
+ *
+ * Spec 313: Facebook connect is NOT gated on BYOC here — the
+ * workspace falls back to the global Vinsmoke Media Meta app when
+ * it has no own Facebook app, so the shell never reads the BYOC
+ * check and Connect/Reconnect always open the connect modal. The
+ * server remains the enforcement point: when neither a BYOC row
+ * nor the global app exists, the initiator/callback fail loud and
+ * the OAuth-return notice explains it.
  */
 import * as React from 'react';
-import Link from 'next/link';
 import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -36,7 +38,6 @@ import {
   DisconnectAccountResponseSchema,
   ListFacebookAccountsResponseSchema,
 } from '@/lib/api/schemas/accounts';
-import { ByocSettingsResponseSchema } from '@/lib/api/schemas/settings';
 import { queryKeys } from '@/lib/data/query-keys';
 import { DEFAULT_PAGE_SIZE } from '@/lib/server/pagination';
 import { reportError } from '@/lib/report-error';
@@ -48,17 +49,10 @@ import { Toast, toast, type ToasterProps } from '@/components/shared/ui/toast';
 import { AccountCard, type FacebookAccountItem } from '@/components/accounts/account-card';
 import { AccountsEmptyState } from '@/components/accounts/accounts-empty-state';
 import { AccountsFilterBar } from '@/components/accounts/accounts-filter-bar';
-import {
-  ByocRequiredBanner,
-  ByocRetryBanner,
-  FeedbackBanner,
-} from '@/components/accounts/accounts-banners';
-import { ByocConfigPromptModal } from '@/components/accounts/byoc-config-prompt-modal';
+import { FeedbackBanner } from '@/components/accounts/accounts-banners';
 import {
   computeAccountsSubtitle,
   computeAccountsSubtitleFromCounts,
-  isConnectGatedByMissingCredentials,
-  resolveConnectClick,
   resolveOAuthRedirectNotice,
   sortAccountsExpiredFirst,
   type AccountStatusFilter,
@@ -144,7 +138,6 @@ export function AccountsShell({ subdomain }: Readonly<AccountsShellProps>) {
   const queryClient = useQueryClient();
   const tenant = queryKeys.tenant(subdomain);
   const accountsPath = buildTenantApiPath(subdomain, '/accounts');
-  const byocPath = buildTenantApiPath(subdomain, '/settings/byoc');
 
   // Pagination state lives in the URL (?page=) so refresh and a shared
   // link land on the same page; an unparseable value falls back to 1.
@@ -187,11 +180,6 @@ export function AccountsShell({ subdomain }: Readonly<AccountsShellProps>) {
     // loads instead of flashing the skeleton on every page,
     // search, or filter change.
     placeholderData: keepPreviousData,
-  });
-  const byocQuery = useQuery({
-    queryKey: tenant.settings.byoc,
-    queryFn: ({ signal }) =>
-      api.get(byocPath, { schema: ByocSettingsResponseSchema, signal }),
   });
 
   // The API already returns the slice expired-first; the sort here
@@ -268,37 +256,6 @@ export function AccountsShell({ subdomain }: Readonly<AccountsShellProps>) {
     },
     [flashHighlight]
   );
-
-  // BYOC credentials status & advisory modal. Derived from the shared
-  // BYOC query with the previous implementation's exact semantics:
-  // while the check runs (or is being retried) the state is "loading";
-  // a failed check keeps the last known configuration and surfaces the
-  // retry banner instead of gating.
-  const byocStatus = React.useMemo<{
-    isConfigured: boolean;
-    isLoading: boolean;
-    error: string | null;
-  }>(() => {
-    const isConfigured = byocQuery.data
-      ? Boolean(byocQuery.data.fbAppId && byocQuery.data.hasSecret)
-      : false;
-    if (byocQuery.isError && !byocQuery.isFetching) {
-      return {
-        isConfigured,
-        isLoading: false,
-        error:
-          isApiError(byocQuery.error) && byocQuery.error.kind === 'network'
-            ? "Couldn't verify your Facebook App credentials. Please check your connection."
-            : "Couldn't verify your Facebook App credentials. Please try again.",
-      };
-    }
-    return {
-      isConfigured,
-      isLoading: byocQuery.isPending || (byocQuery.isFetching && byocQuery.isError),
-      error: null,
-    };
-  }, [byocQuery.data, byocQuery.error, byocQuery.isError, byocQuery.isFetching, byocQuery.isPending]);
-  const [isByocPromptOpen, setIsByocPromptOpen] = React.useState(false);
 
   // Modal & filter states
   const [isConnectOpen, setIsConnectOpen] = React.useState(false);
@@ -444,57 +401,27 @@ export function AccountsShell({ subdomain }: Readonly<AccountsShellProps>) {
     }
   }, [searchParams, accounts, flashHighlight, isLoading]);
 
-  // Audit BG9: on a failed BYOC check the click retries the
-  // check and routes on the fresh result — Connect when the
-  // check now confirms credentials, the prompt only when a
-  // successful check confirms they are missing, and the retry
-  // banner stays when the check fails again. The dead-end
-  // prompt (implying missing credentials on a mere check
-  // failure) is never opened from this path.
-  const routeConnectClick = (onConfigured: () => void) => {
-    const route = resolveConnectClick(byocStatus);
-    if (route === 'connect') {
-      onConfigured();
-      return;
-    }
-    if (route === 'prompt') {
-      setIsByocPromptOpen(true);
-      return;
-    }
-    void byocQuery.refetch().then((result) => {
-      if (result.isError) return;
-      const data = result.data;
-      if (data && data.fbAppId && data.hasSecret) {
-        onConfigured();
-      } else {
-        setIsByocPromptOpen(true);
-      }
-    });
-  };
-
+  // Spec 313: Connect/Reconnect open the connect modal directly —
+  // Facebook connect is never gated on BYOC in the client (the
+  // workspace falls back to the global app; the server enforces
+  // the neither-configured case).
   const handleOpenNewConnect = () => {
-    if (byocStatus.isLoading) return;
-    routeConnectClick(() => {
-      setReconnectingAccount(null);
-      setIsConnectMounted(true);
-      setIsConnectOpen(true);
-    });
+    setReconnectingAccount(null);
+    setIsConnectMounted(true);
+    setIsConnectOpen(true);
   };
 
   // Handle Reconnect (opens ConnectAccountModal with reconnectingAccount context)
   const handleReconnect = (account: FacebookAccountItem) => {
-    if (byocStatus.isLoading) return;
-    routeConnectClick(() => {
-      setReconnectingAccount(account);
-      setIsConnectMounted(true);
-      setIsConnectOpen(true);
-    });
+    setReconnectingAccount(account);
+    setIsConnectMounted(true);
+    setIsConnectOpen(true);
   };
 
   // BL2 fix: banner Reconnect action for the expected account after a
   // mismatch. Matched by display name, like the OAuth-return highlight
   // above; if the account is not on the loaded page slice, fall back to
-  // the fresh connect entry point (BYOC gating unchanged).
+  // the fresh connect entry point.
   const handleReconnectExpected = () => {
     const expected = accounts.find(
       (account) => account.displayName === bannerNotice?.expectedAccountName
@@ -531,13 +458,6 @@ export function AccountsShell({ subdomain }: Readonly<AccountsShellProps>) {
   // account on another page degrades to the normal reconnect flow
   // rather than a duplicate.
   const existingAccountIds = React.useMemo(() => accounts.map((a) => a.id), [accounts]);
-
-  // Connect is gated while the App ID and Secret are known to be missing:
-  // the action is disabled and the reason is shown next to it, instead of
-  // letting a user start a connect flow that cannot succeed.
-  const isConnectGated = isConnectGatedByMissingCredentials(byocStatus);
-  const isConnectDisabled = byocStatus.isLoading || isConnectGated;
-  const settingsFacebookHref = `/tenant/${subdomain}/settings?tab=byoc`;
 
   // Page-slice expired count: only a fallback for payloads that
   // predate the healthCounts field. The subtitle and the filter-bar
@@ -591,15 +511,7 @@ export function AccountsShell({ subdomain }: Readonly<AccountsShellProps>) {
       />
     );
   } else if (accounts.length === 0 && !isFiltered) {
-    contentNode = (
-      <AccountsEmptyState
-        onConnect={handleOpenNewConnect}
-        isConnectDisabled={isConnectDisabled}
-        credentialsMissing={isConnectGated}
-        isCheckingCredentials={byocStatus.isLoading}
-        settingsHref={settingsFacebookHref}
-      />
-    );
+    contentNode = <AccountsEmptyState onConnect={handleOpenNewConnect} />;
   } else if (accounts.length === 0 && isFiltered) {
     contentNode = (
       <div
@@ -632,7 +544,6 @@ export function AccountsShell({ subdomain }: Readonly<AccountsShellProps>) {
               account={account}
               highlighted={account.id === highlightedAccountId}
               onReconnect={handleReconnect}
-              disableReconnect={byocStatus.isLoading}
               onDisconnect={(acc) => {
                 setIsDisconnectMounted(true);
                 setDisconnectingAccount(acc);
@@ -684,45 +595,11 @@ export function AccountsShell({ subdomain }: Readonly<AccountsShellProps>) {
             <Button
               type="button"
               data-testid="header-connect-button"
-              disabled={isConnectDisabled}
-              aria-describedby={
-                isConnectGated
-                  ? 'header-connect-gated-reason'
-                  : byocStatus.isLoading
-                    ? 'header-connect-checking-reason'
-                    : undefined
-              }
               onClick={handleOpenNewConnect}
             >
               <PlusIcon aria-hidden />
               <span>Connect Account</span>
             </Button>
-            {/* Audit UX4: same loading explanation as the empty state. */}
-            {!isConnectGated && byocStatus.isLoading && (
-              <span
-                id="header-connect-checking-reason"
-                data-testid="header-connect-checking-reason"
-                className="text-metadata leading-body text-ink-sub"
-              >
-                Checking app setup…
-              </span>
-            )}
-            {isConnectGated && (
-              <span
-                id="header-connect-gated-reason"
-                data-testid="header-connect-gated-reason"
-                className="text-metadata leading-body text-ink-sub"
-              >
-                Add your App ID and Secret first.{' '}
-                <Link
-                  href={settingsFacebookHref}
-                  data-testid="header-connect-settings-link"
-                  className="font-semibold text-link underline"
-                >
-                  Add them in Settings
-                </Link>
-              </span>
-            )}
           </div>
         )}
       </div>
@@ -740,21 +617,6 @@ export function AccountsShell({ subdomain }: Readonly<AccountsShellProps>) {
           }
           expectedAccountName={bannerNotice.expectedAccountName}
         />
-      )}
-
-      {/* BYOC Network / 500 Retry Banner */}
-      {byocStatus.error && (
-        <ByocRetryBanner
-          message={byocStatus.error}
-          onRetry={() => {
-            void byocQuery.refetch();
-          }}
-        />
-      )}
-
-      {/* BYOC Required Warning Banner */}
-      {!byocStatus.isLoading && !byocStatus.isConfigured && !byocStatus.error && (
-        <ByocRequiredBanner subdomain={subdomain} />
       )}
 
       {/* Search & Status Filter Bar */}
@@ -810,13 +672,6 @@ export function AccountsShell({ subdomain }: Readonly<AccountsShellProps>) {
           error={disconnectError}
         />
       )}
-
-      {/* BYOC Configuration Advisory Modal */}
-      <ByocConfigPromptModal
-        subdomain={subdomain}
-        open={isByocPromptOpen}
-        onClose={() => setIsByocPromptOpen(false)}
-      />
     </div>
   );
 }

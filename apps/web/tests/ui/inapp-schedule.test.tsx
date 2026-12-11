@@ -754,36 +754,19 @@ describe('Facebook Pages UI Suite (Spec 032)', () => {
       expect(link.getAttribute('href')).toBe('/tenant/acme/accounts');
     });
 
-    it('shows missing-app guidance with a Settings → Facebook link at the point of need, and hides it once configured (Spec 109)', () => {
-      const missing = renderBehavioural(
-        <AddPageModal
-          subdomain="acme"
-          open={true}
-          onOpenChange={vi.fn()}
-          accounts={[]}
-          facebookAppConfigured={false}
-        />
-      );
-      expect(screen.getByTestId('facebook-app-guidance')).toBeTruthy();
-      expect(
-        screen.getByText(/add your Facebook App ID and App Secret in Workspace Settings, under Facebook/)
-      ).toBeTruthy();
-      expect(screen.getByTestId('go-to-settings-facebook-link')).toBeTruthy();
-      expect(
-        screen.getByTestId('go-to-settings-facebook-link').getAttribute('href')
-      ).toBe('/tenant/acme/settings?tab=byoc');
-      missing.unmount();
-
+    it('never shows missing-app guidance: no BYOC gate in the Add Page modal (Spec 313)', () => {
       renderBehavioural(
         <AddPageModal
           subdomain="acme"
           open={true}
           onOpenChange={vi.fn()}
           accounts={[]}
-          facebookAppConfigured={true}
         />
       );
       expect(screen.queryByTestId('facebook-app-guidance')).toBeNull();
+      expect(screen.queryByTestId('byoc-checking-notice')).toBeNull();
+      expect(screen.queryByTestId('byoc-check-failed-notice')).toBeNull();
+      expect(screen.getByTestId('no-active-accounts-notice')).toBeTruthy();
     });
 
     it('disambiguates duplicate discovered page names with the Page ID suffix (Spec 109)', () => {
@@ -1279,31 +1262,19 @@ describe('Facebook Pages UI Suite (Spec 032)', () => {
   });
 
   describe('InAppScheduleEmptyState Component', () => {
-    it('shows missing-app guidance with a Settings → Facebook link only when the details are known to be missing (Spec 109)', () => {
-      const missing = render(
-        <InAppScheduleEmptyState
-          onAddPage={vi.fn()}
-          subdomain="acme"
-          facebookAppConfigured={false}
-        />
-      );
+    it('never shows missing-app guidance: the empty state has no BYOC gate (Spec 313)', () => {
+      const state = render(<InAppScheduleEmptyState onAddPage={vi.fn()} />);
       expect(
-        missing.hasAttribute('data-testid', 'inapp-schedule-empty-facebook-app-guidance')
-      ).toBe(true);
+        state.hasAttribute('data-testid', 'inapp-schedule-empty-facebook-app-guidance')
+      ).toBe(false);
       expect(
-        missing.hasAttribute('data-testid', 'inapp-schedule-empty-settings-facebook-link')
-      ).toBe(true);
-      expect(missing.html).toContain('href="/tenant/acme/settings?tab=byoc"');
-
-      const configured = render(
-        <InAppScheduleEmptyState
-          onAddPage={vi.fn()}
-          subdomain="acme"
-          facebookAppConfigured={true}
-        />
-      );
+        state.hasAttribute('data-testid', 'inapp-schedule-empty-settings-facebook-link')
+      ).toBe(false);
       expect(
-        configured.hasAttribute('data-testid', 'inapp-schedule-empty-facebook-app-guidance')
+        state.hasAttribute('data-testid', 'inapp-schedule-empty-byoc-checking')
+      ).toBe(false);
+      expect(
+        state.hasAttribute('data-testid', 'inapp-schedule-empty-byoc-check-failed')
       ).toBe(false);
     });
 

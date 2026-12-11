@@ -4,13 +4,10 @@
  * Pages shell — the client island of the Pages route
  * (spec 131 PR-131-2, spec §8.1/§8.4).
  *
- * Data: initial pages + accounts + BYOC status arrive server-first
+ * Data: initial pages + accounts arrive server-first
  * through the route's dehydration (see page.tsx) and are read /
  * refetched here with React Query over the typed API client — zero
- * raw fetch, zero fetch-on-mount for initial data. The BYOC status
- * shares the Settings surface's single cache entry
- * (`queryKeys.settings.byoc`, one shape per key, spec §8.3) and only
- * the `fbAppId`/`hasSecret` fields are read here.
+ * raw fetch, zero fetch-on-mount for initial data.
  *
  * Mutations (named invalidation): a completed Add Page import
  * invalidates `queryKeys.pages.list` and `queryKeys.accounts.list`.
@@ -27,8 +24,9 @@
  * dot, and there is NO expired-connection banner here — expired
  * accounts belong in the Accounts section, not Pages. The
  * Reconnect routing below survives only for the Add Page modal's
- * expired-account rows (Settings → Facebook when the workspace app
- * details are not configured, direct OAuth when they are).
+ * expired-account rows, and since spec 313 it goes straight to
+ * direct OAuth (no BYOC gate — the workspace falls back to the
+ * global app).
  *
  * ?account= contract (Accounts card "pages linked" link): the shell
  * initialises its account filter from the `account` URL param on
@@ -54,7 +52,6 @@ import { PlusIcon } from 'lucide-react';
 import { api, buildTenantApiPath, buildUrl } from '@/lib/api';
 import { ListFacebookAccountsResponseSchema } from '@/lib/api/schemas/accounts';
 import { ListFacebookPagesResponseSchema } from '@/lib/api/schemas/pages';
-import { ByocSettingsResponseSchema } from '@/lib/api/schemas/settings';
 import { queryKeys } from '@/lib/data/query-keys';
 import { useDebouncedValue } from '@/lib/use-debounced-value';
 import { Toast, toast } from '@/components/shared/ui/toast';
@@ -215,15 +212,6 @@ export function InAppScheduleShell({ subdomain }: Readonly<InAppScheduleShellPro
       return { accounts: all, total: all.length };
     },
   });
-  const byocQuery = useQuery({
-    queryKey: tenant.settings.byoc,
-    queryFn: ({ signal }) =>
-      api.get(buildTenantApiPath(subdomain, '/settings/byoc'), {
-        schema: ByocSettingsResponseSchema,
-        signal,
-      }),
-  });
-
   // The API already returns the slice attention-first; the sort here
   // is a stable no-op on real data and keeps the documented order
   // for any cache seeded out of order.
@@ -239,15 +227,6 @@ export function InAppScheduleShell({ subdomain }: Readonly<InAppScheduleShellPro
     [accountsQuery.data]
   );
   const isLoading = pagesQuery.isPending;
-
-  // Undefined until the credentials check has completed, so guidance
-  // surfaces never claim the App ID and Secret are missing before
-  // that is known (spec §6.2.2 — never gate on a failed check either:
-  // an errored check also leaves this undefined here, and Reconnect
-  // falls back to the Settings route, exactly as before).
-  const facebookAppConfigured = byocQuery.data
-    ? Boolean(byocQuery.data.fbAppId && byocQuery.data.hasSecret)
-    : undefined;
 
   const [isAddModalOpen, setIsAddModalOpen] = React.useState(false);
 
@@ -393,16 +372,11 @@ export function InAppScheduleShell({ subdomain }: Readonly<InAppScheduleShellPro
     searchParams,
   ]);
 
+  // Spec 313: Reconnect starts the OAuth reconnect immediately —
+  // no BYOC gate. The workspace falls back to the global app, and
+  // the server fails loud if neither app is configured.
   const handleReconnect = React.useCallback(
     (account: FacebookAccountItem) => {
-      if (byocQuery.isPending) return;
-      if (!facebookAppConfigured) {
-        // No workspace app credentials: send the user to Settings → Facebook,
-        // which explains why the app details are needed before reconnecting.
-        router.push(`/tenant/${subdomain}/settings?tab=byoc&notice=reconnect`);
-        return;
-      }
-      // Credentials present: start the OAuth reconnect immediately.
       window.location.href = buildDirectConnectUrl({
         id: account.id,
         fbAccountId: account.fbAccountId,
@@ -411,7 +385,7 @@ export function InAppScheduleShell({ subdomain }: Readonly<InAppScheduleShellPro
         updatedAt: account.updatedAt,
       });
     },
-    [byocQuery.isPending, facebookAppConfigured, router, subdomain]
+    []
   );
 
   // R16: filter values are account ids; labels are display names,
@@ -550,7 +524,7 @@ export function InAppScheduleShell({ subdomain }: Readonly<InAppScheduleShellPro
     return labels;
   }, [debouncedSearchQuery, statusFilter, statusDetail, accountFilter, accountOptions]);
 
-  // K9: a failed accounts/BYOC read must not leave a stale grid
+  // K9: a failed accounts read must not leave a stale grid
   // (or an empty filter list) unexplained. isRefetchError covers
   // the stale-grid case — a background refetch that fails while
   // old data is still shown — where isError alone stays false.
@@ -558,10 +532,7 @@ export function InAppScheduleShell({ subdomain }: Readonly<InAppScheduleShellPro
   // that the account side of it may be out of date, with a Retry
   // that refetches just the failed queries.
   const secondaryQueryFailed =
-    accountsQuery.isError ||
-    accountsQuery.isRefetchError ||
-    byocQuery.isError ||
-    byocQuery.isRefetchError;
+    accountsQuery.isError || accountsQuery.isRefetchError;
 
   let contentNode: React.ReactNode;
   if (isLoading) {
@@ -592,10 +563,6 @@ export function InAppScheduleShell({ subdomain }: Readonly<InAppScheduleShellPro
         onAddPage={() => setIsAddModalOpen(true)}
         addDisabled={facebookCap?.atCap ?? false}
         cap={facebookCap}
-        subdomain={subdomain}
-        facebookAppConfigured={facebookAppConfigured}
-        byocPending={byocQuery.isPending}
-        byocError={byocQuery.isError}
       />
     );
   } else if (pages.length === 0 && isFiltered) {
@@ -735,7 +702,6 @@ export function InAppScheduleShell({ subdomain }: Readonly<InAppScheduleShellPro
             data-testid="inapp-schedule-secondary-retry-btn"
             onClick={() => {
               void accountsQuery.refetch();
-              void byocQuery.refetch();
             }}
           >
             Retry
@@ -776,12 +742,6 @@ export function InAppScheduleShell({ subdomain }: Readonly<InAppScheduleShellPro
         accountsPending={accountsQuery.isPending}
         onSuccess={handlePagesImported}
         onNavigateToAccounts={() => router.push(`/tenant/${subdomain}/accounts`)}
-        facebookAppConfigured={facebookAppConfigured}
-        byocPending={byocQuery.isPending}
-        byocError={byocQuery.isError}
-        onNavigateToSettingsFacebook={() =>
-          router.push(`/tenant/${subdomain}/settings?tab=byoc`)
-        }
         onReconnectAccount={handleReconnect}
       />
     </div>

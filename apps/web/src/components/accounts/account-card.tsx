@@ -67,8 +67,6 @@ export interface FacebookAccountItem {
 export interface AccountCardProps {
   account: FacebookAccountItem;
   onReconnect?: ((account: FacebookAccountItem) => void) | undefined;
-  /** Audit UX5: Reconnect looks disabled while the app-setup check runs. */
-  disableReconnect?: boolean | undefined;
   onDisconnect?: ((account: FacebookAccountItem) => void) | undefined;
   forceAvatarError?: boolean | undefined;
   /** Briefly true right after this account connects — gold highlight while its toast shows. */
@@ -169,7 +167,6 @@ function AccountAvatar({
 export function AccountCard({
   account,
   onReconnect,
-  disableReconnect = false,
   onDisconnect,
   forceAvatarError = false,
   highlighted = false,
@@ -295,15 +292,9 @@ export function AccountCard({
               data-testid="account-reconnect-button"
               variant={isExpired || isError ? 'default' : 'outline'}
               onClick={() => onReconnect?.(account)}
-              disabled={disableReconnect}
-              title={disableReconnect ? 'Checking app setup…' : undefined}
             >
               <span>
-                {disableReconnect
-                  ? 'Checking…'
-                  : isExpired || isError
-                    ? 'Reconnect account'
-                    : 'Refresh connection'}
+                {isExpired || isError ? 'Reconnect account' : 'Refresh connection'}
               </span>
             </Button>
           )}

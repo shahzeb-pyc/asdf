@@ -359,7 +359,7 @@ describe('Pages shell secondary failures + import visibility', () => {
     return queryClient;
   }
 
-  it('K9: failed accounts/BYOC reads surface a notice + Retry above the grid', async () => {
+  it('K9: failed accounts reads surface a notice + Retry above the grid', async () => {
     fetchMock.mockRejectedValue(new Error('network down'));
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },

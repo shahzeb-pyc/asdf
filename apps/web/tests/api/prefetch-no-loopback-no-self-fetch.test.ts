@@ -260,7 +260,7 @@ describe('spec 286 — converted prefetches never self-fetch', () => {
     vi.unstubAllGlobals();
   });
 
-  it('list page: all three converted entries hydrate with fetch never called', async () => {
+  it('list page: both converted entries hydrate with fetch never called', async () => {
     const element = (await TenantInAppSchedulePage({
       params: Promise.resolve({ subdomain: 'acme' }),
       searchParams: Promise.resolve({}),
@@ -289,14 +289,11 @@ describe('spec 286 — converted prefetches never self-fetch', () => {
     expect(accountsEntry?.state.status).toBe('success');
     expect(accountsEntry?.state.data).toEqual({ accounts: [], total: 0 });
 
-    const byocEntry = findQuery(state, tenant.settings.byoc);
-    expect(byocEntry?.state.status).toBe('success');
-    expect(byocEntry?.state.data).toMatchObject({
-      workspaceId: '44444444-4444-4444-a444-444444444444',
-      subdomain: 'acme',
-      fbAppId: '',
-      hasSecret: false,
-    });
+    // Spec 313: the BYOC status is no longer prefetched on this page
+    // — the shell never reads it (Facebook connect falls back to the
+    // global app instead of gating on BYOC). The Settings surface
+    // keeps its own BYOC fetch (see the settings-page test below).
+    expect(findQuery(state, tenant.settings.byoc)).toBeUndefined();
 
     expect(fetchSpy).not.toHaveBeenCalled();
   });

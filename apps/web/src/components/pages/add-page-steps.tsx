@@ -25,7 +25,6 @@ import { formatPageIdSuffix } from '@/components/pages/page-card';
 
 import {
   buildAccountsHref,
-  buildSettingsFacebookHref,
   filterDiscoveredPages,
   getSelectablePageIds,
   type DiscoveredPageItem,
@@ -117,17 +116,9 @@ export interface SelectAccountStepProps {
    * Accounts surface via the existing Go-to-Accounts action.
    */
   errorAccounts?: FacebookAccountItem[] | undefined;
-  showMissingAppGuidance: boolean;
-  /** Audit UX5: the app-setup check is still running. */
-  showByocChecking?: boolean | undefined;
-  /** Audit UX5: the app-setup check failed (not known missing). */
-  showByocCheckFailed?: boolean | undefined;
-  /** Audit UX5: Reconnect must look disabled while the check runs. */
-  isReconnectDisabled?: boolean | undefined;
   onSelectAccount: (account: FacebookAccountItem) => void;
   onReconnectAccount: (account: FacebookAccountItem) => void;
   onGoToAccounts: () => void;
-  onGoToSettingsFacebook: () => void;
 }
 
 export function SelectAccountStep({
@@ -136,77 +127,18 @@ export function SelectAccountStep({
   activeAccounts,
   expiredAccounts,
   errorAccounts = [],
-  showMissingAppGuidance,
-  showByocChecking = false,
-  showByocCheckFailed = false,
-  isReconnectDisabled = false,
   onSelectAccount,
   onReconnectAccount,
   onGoToAccounts,
-  onGoToSettingsFacebook,
 }: Readonly<SelectAccountStepProps>) {
   const hasAnyAccounts =
     activeAccounts.length > 0 ||
     expiredAccounts.length > 0 ||
     errorAccounts.length > 0;
   const accountsHref = buildAccountsHref(subdomain);
-  const settingsFacebookHref = buildSettingsFacebookHref(subdomain);
 
   return (
     <div>
-      {showMissingAppGuidance && (
-        <div
-          data-testid="facebook-app-guidance"
-          className="mb-4 rounded-sm border border-link/25 bg-link/10 px-3 py-2.5 text-body leading-body text-ink"
-        >
-          <p className="mb-1">
-            Before you can connect an account, add your Facebook App ID and
-            App Secret in Workspace Settings, under Facebook. Then come back
-            here to connect your account.
-          </p>
-          <Link
-            href={settingsFacebookHref}
-            data-testid="go-to-settings-facebook-link"
-            onClick={onGoToSettingsFacebook}
-            className="font-semibold text-link underline"
-          >
-            Add App ID and Secret in Settings
-          </Link>
-        </div>
-      )}
-
-      {/* Audit UX5: while the app-setup check runs or has failed,
-          the modal must say so instead of showing only "No active
-          accounts" with no guidance. A failed check is not a
-          known-missing claim — it points at Accounts, not Settings. */}
-      {showByocChecking && (
-        <div
-          data-testid="byoc-checking-notice"
-          className="mb-4 rounded-sm border border-brand-gold/25 bg-brand-gold/10 px-3 py-2.5 text-body leading-body text-ink"
-        >
-          Checking your Facebook app setup…
-        </div>
-      )}
-      {showByocCheckFailed && (
-        <div
-          data-testid="byoc-check-failed-notice"
-          className="mb-4 rounded-sm border border-brand-gold/25 bg-brand-gold/10 px-3 py-2.5 text-body leading-body text-ink"
-        >
-          <p className="mb-1">
-            Couldn’t check your Facebook app setup. Open Facebook Accounts
-            to check the connection there.
-          </p>
-          <Link
-            href={accountsHref}
-            data-testid="byoc-check-failed-accounts-link"
-            onClick={onGoToAccounts}
-            className="font-semibold text-link underline"
-          >
-            Go to Facebook Accounts
-          </Link>
-        </div>
-      )}
-
       {isLoadingAccounts && (
         <div
           data-testid="loading-accounts-state"
@@ -350,11 +282,9 @@ export function SelectAccountStep({
                 size="sm"
                 data-testid={`reconnect-account-${account.id}`}
                 onClick={() => onReconnectAccount(account)}
-                disabled={isReconnectDisabled}
-                title={isReconnectDisabled ? 'Checking app setup…' : undefined}
                 className="shrink-0 border-signal-critical/35 font-semibold text-signal-critical hover:bg-signal-critical/10 hover:text-signal-critical-on-tint"
               >
-                {isReconnectDisabled ? 'Checking…' : 'Reconnect'}
+                Reconnect
               </Button>
             </div>
           ))}

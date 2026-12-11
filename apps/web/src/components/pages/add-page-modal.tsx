@@ -38,7 +38,6 @@ import {
 } from '@/lib/api/schemas/pages';
 import { ListFacebookAccountsResponseSchema } from '@/lib/api/schemas/accounts';
 import { reportError } from '@/lib/report-error';
-import { buildTenantHref, isTenantSubdomainHost } from '@/lib/tenant-href';
 import { buildDirectConnectUrl } from '@/components/accounts/connect-account-modal';
 import { getAccountHealth } from '@/components/accounts/account-health';
 import type { FacebookAccountItem } from '@/components/accounts/account-card';
@@ -115,17 +114,6 @@ export interface AddPageModalProps {
       }) => void)
     | undefined;
   onNavigateToAccounts?: (() => void) | undefined;
-  /**
-   * Whether the workspace's Facebook App ID and Secret are configured.
-   * `false` = known missing (show guidance at the point of need);
-   * `undefined` = not checked yet (show no guidance claim).
-   */
-  facebookAppConfigured?: boolean | undefined;
-  /** Audit UX5: the app-setup check is still running. */
-  byocPending?: boolean | undefined;
-  /** Audit UX5: the app-setup check failed (not known missing). */
-  byocError?: boolean | undefined;
-  onNavigateToSettingsFacebook?: (() => void) | undefined;
   onReconnectAccount?: ((account: FacebookAccountItem) => void) | undefined;
   initialStep?: AddPageStep | undefined;
   initialSelectedAccount?: FacebookAccountItem | null | undefined;
@@ -326,10 +314,6 @@ export function AddPageModal({
   accountsPending = false,
   onSuccess,
   onNavigateToAccounts,
-  facebookAppConfigured,
-  byocPending = false,
-  byocError = false,
-  onNavigateToSettingsFacebook,
   onReconnectAccount,
   initialStep = 'select-account',
   initialSelectedAccount = null,
@@ -628,47 +612,14 @@ export function AddPageModal({
     onNavigateToAccounts?.();
   };
 
-  const handleGoToSettingsFacebook = () => {
-    handleDialogOpenChange(false);
-    onNavigateToSettingsFacebook?.();
-  };
-
-  // Point-of-need guidance applies only when the user still needs to connect
-  // or reconnect an account and the app details are known to be missing.
-  const showMissingAppGuidance =
-    step === 'select-account' &&
-    facebookAppConfigured === false &&
-    activeAccounts.length === 0;
-  // Audit UX5: the checking/failed states get their own notices so
-  // the modal never shows only "No active accounts" with no reason.
-  const showByocChecking =
-    step === 'select-account' && byocPending && activeAccounts.length === 0;
-  const showByocCheckFailed =
-    step === 'select-account' && !byocPending && byocError && activeAccounts.length === 0;
-
   const handleReconnectAccount = (account: FacebookAccountItem) => {
-    // Audit UX5: while the check runs, Reconnect is visibly
-    // disabled in the step list — this guard is only belt and
-    // braces, never the sole (silent) behaviour.
-    if (byocPending) return;
     if (onReconnectAccount) {
       onReconnectAccount(account);
       return;
     }
-    // Audit N8: the fallback (no parent handler) must apply the
-    // same BYOC gate the Pages shell applies — without app
-    // credentials it routes to Settings instead of sending a
-    // BYOC-less user straight into OAuth, which would fail
-    // server-side. Unknown (undefined) counts as not configured
-    // here, exactly as in the shell handler.
-    if (!facebookAppConfigured) {
-      if (onNavigateToSettingsFacebook) {
-        onNavigateToSettingsFacebook();
-      } else if (typeof window !== 'undefined') {
-        window.location.href = buildTenantHref(subdomain, `/settings?tab=byoc`, isTenantSubdomainHost(window.location.hostname, subdomain));
-      }
-      return;
-    }
+    // Spec 313: the fallback goes straight to OAuth — no BYOC
+    // gate. The workspace falls back to the global app, and the
+    // server fails loud if neither app is configured.
     if (typeof window !== 'undefined') {
       window.location.href = buildDirectConnectUrl({
         id: account.id,
@@ -766,16 +717,11 @@ export function AddPageModal({
               activeAccounts={activeAccounts}
               expiredAccounts={expiredAccounts}
               errorAccounts={errorAccounts}
-              showMissingAppGuidance={showMissingAppGuidance}
-              showByocChecking={showByocChecking}
-              showByocCheckFailed={showByocCheckFailed}
-              isReconnectDisabled={byocPending}
               onSelectAccount={(account) => {
                 void handleSelectAccount(account);
               }}
               onReconnectAccount={handleReconnectAccount}
               onGoToAccounts={handleGoToAccounts}
-              onGoToSettingsFacebook={handleGoToSettingsFacebook}
             />
           )}
 

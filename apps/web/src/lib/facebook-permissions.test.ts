@@ -1,9 +1,10 @@
 /**
  * Facebook scope check — the comparison behind hard scope rejection.
  *
- * An account must grant all seven requested scopes before anything is
- * saved; a declined, absent, or oddly-statused scope is missing, and
- * the rejection names the missing scope in plain language.
+ * A global-app account must grant all eight requested scopes before
+ * anything is saved; a BYOC account must grant its seven. A declined,
+ * absent, or oddly-statused scope is missing, and the rejection
+ * names the missing scope in plain language.
  */
 import { describe, expect, it } from 'vitest';
 import {
@@ -11,6 +12,8 @@ import {
   findMissingScopes,
   parseFacebookPermissions,
   parseMissingScopesParam,
+  REQUIRED_FACEBOOK_SCOPES,
+  REQUIRED_FACEBOOK_SCOPES_BYOC,
 } from '@/lib/facebook-permissions';
 
 const ALL_GRANTED = [
@@ -21,11 +24,45 @@ const ALL_GRANTED = [
   { permission: 'business_management', status: 'granted' },
   { permission: 'read_insights', status: 'granted' },
   { permission: 'public_profile', status: 'granted' },
+  { permission: 'pages_read_user_content', status: 'granted' },
 ];
 
 describe('findMissingScopes', () => {
-  it('reports nothing missing when all seven scopes are granted', () => {
+  it('requires eight scopes on the global set and seven on the BYOC set', () => {
+    expect(REQUIRED_FACEBOOK_SCOPES).toHaveLength(8);
+    expect(REQUIRED_FACEBOOK_SCOPES).toContain('pages_read_user_content');
+    expect(REQUIRED_FACEBOOK_SCOPES_BYOC).toHaveLength(7);
+    expect(REQUIRED_FACEBOOK_SCOPES_BYOC).not.toContain(
+      'pages_read_user_content'
+    );
+  });
+
+  it('reports nothing missing when all eight scopes are granted', () => {
     expect(findMissingScopes(ALL_GRANTED)).toEqual([]);
+  });
+
+  it('reports pages_read_user_content as missing when it is absent', () => {
+    const permissions = ALL_GRANTED.filter(
+      (entry) => entry.permission !== 'pages_read_user_content'
+    );
+    expect(findMissingScopes(permissions)).toEqual([
+      'pages_read_user_content',
+    ]);
+  });
+
+  it('never rejects a BYOC account for pages_read_user_content', () => {
+    // A BYOC app may not hold the eighth scope, so the BYOC gate
+    // must not ask for it: the same permission list passes the
+    // BYOC set while failing the global set.
+    const byocGranted = ALL_GRANTED.filter(
+      (entry) => entry.permission !== 'pages_read_user_content'
+    );
+    expect(
+      findMissingScopes(byocGranted, REQUIRED_FACEBOOK_SCOPES_BYOC)
+    ).toEqual([]);
+    expect(findMissingScopes(byocGranted)).toEqual([
+      'pages_read_user_content',
+    ]);
   });
 
   it('reports a declined scope as missing', () => {
@@ -74,9 +111,16 @@ describe('findMissingScopes', () => {
   it('ignores unrelated permissions and treats a missing list as all missing', () => {
     expect(
       findMissingScopes([{ permission: 'user_likes', status: 'granted' }])
+    ).toHaveLength(8);
+    expect(findMissingScopes(null)).toHaveLength(8);
+    expect(findMissingScopes(undefined)).toHaveLength(8);
+    // …and seven against the BYOC set.
+    expect(
+      findMissingScopes(
+        [{ permission: 'user_likes', status: 'granted' }],
+        REQUIRED_FACEBOOK_SCOPES_BYOC
+      )
     ).toHaveLength(7);
-    expect(findMissingScopes(null)).toHaveLength(7);
-    expect(findMissingScopes(undefined)).toHaveLength(7);
   });
 });
 
@@ -101,6 +145,9 @@ describe('buildScopeRejectionMessage', () => {
     );
     expect(buildScopeRejectionMessage(['public_profile'])).toBe(
       'This Facebook account was not connected. A required permission — viewing your public profile — was declined. Please reconnect and allow all requested permissions to continue.'
+    );
+    expect(buildScopeRejectionMessage(['pages_read_user_content'])).toBe(
+      'This Facebook account was not connected. A required permission — reading Page posts and content — was declined. Please reconnect and allow all requested permissions to continue.'
     );
   });
 });

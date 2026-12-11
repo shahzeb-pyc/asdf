@@ -100,6 +100,95 @@ describe('Facebook OAuth Initiation & Callback Handlers (User Story 1 - T058)', 
     expect(url.searchParams.get('state')).toBeDefined();
   });
 
+  it('redirects to Facebook with the global app, Vinsmoke redirect_uri, prefixed state and eight scopes when no BYOC row exists (spec 313)', async () => {
+    const mockDb = {
+      query: vi.fn().mockImplementation((sql: string) => {
+        if (typeof sql === 'string' && sql.includes('FROM workspaces')) {
+          return Promise.resolve([{ id: 'ws_123' }]);
+        }
+        if (typeof sql === 'string' && sql.includes('FROM platform_credentials')) {
+          return Promise.resolve([]);
+        }
+        return Promise.resolve([]);
+      }),
+    } as unknown as DatabaseClient;
+
+    const req = new NextRequest('http://localhost:3000/api/auth/facebook', {
+      headers: { cookie: validSessionCookie },
+    });
+    const res = await initiateFacebookOAuth(req, mockDb);
+
+    expect(res.status).toBe(307);
+    const location = res.headers.get('location');
+    expect(location).toBeDefined();
+
+    const url = new URL(location!);
+    expect(url.origin).toBe('https://www.facebook.com');
+    expect(url.pathname).toBe('/v26.0/dialog/oauth');
+    // Global app from env (beforeEach sets fb_app_id_123), not a BYOC row.
+    expect(url.searchParams.get('client_id')).toBe('fb_app_id_123');
+    expect(url.searchParams.get('redirect_uri')).toBe(
+      'https://app.vinsmokemedia.online/integrations/social/facebook'
+    );
+    expect(url.searchParams.get('state')).toMatch(/^fbuploadpro:/);
+    expect(url.searchParams.get('scope')).toBe(
+      'pages_show_list,pages_read_engagement,pages_manage_posts,pages_manage_engagement,business_management,read_insights,public_profile,pages_read_user_content'
+    );
+    // The signed state inside the prefix must still verify, and its
+    // redirect URI must be the Vinsmoke callback.
+    const innerState = url.searchParams.get('state')!.slice('fbuploadpro:'.length);
+    const payload = await verifyOAuthState(innerState, TEST_SECRET);
+    expect(payload.redirectUri).toBe(
+      'https://app.vinsmokemedia.online/integrations/social/facebook'
+    );
+    expect(payload.tenantSubdomain).toBe('acme');
+  });
+
+  it('signs the bridge state with the sajidaliai: marker on a white-label host (spec 313)', async () => {
+    const mockDb = {
+      query: vi.fn().mockImplementation((sql: string) => {
+        if (typeof sql === 'string' && sql.includes('FROM workspaces')) {
+          return Promise.resolve([{ id: 'ws_123' }]);
+        }
+        if (typeof sql === 'string' && sql.includes('FROM platform_credentials')) {
+          return Promise.resolve([]);
+        }
+        return Promise.resolve([]);
+      }),
+    } as unknown as DatabaseClient;
+
+    const req = new NextRequest('https://user1.sajidaliai.online/api/auth/facebook', {
+      // The host header is passed explicitly: `new NextRequest(url)`
+      // does not synthesise it from the URL in the test env, and
+      // the marker is derived from it (established pattern — the
+      // spec 208 white-label tests do the same).
+      headers: { cookie: validSessionCookie, host: 'user1.sajidaliai.online' },
+    });
+    const res = await initiateFacebookOAuth(req, mockDb);
+
+    expect(res.status).toBe(307);
+    const location = res.headers.get('location');
+    expect(location).toBeDefined();
+
+    const url = new URL(location!);
+    expect(url.origin).toBe('https://www.facebook.com');
+    expect(url.pathname).toBe('/v26.0/dialog/oauth');
+    // Global app from env, Vinsmoke callback, white-label marker, 8 scopes.
+    expect(url.searchParams.get('client_id')).toBe('fb_app_id_123');
+    expect(url.searchParams.get('redirect_uri')).toBe(
+      'https://app.vinsmokemedia.online/integrations/social/facebook'
+    );
+    expect(url.searchParams.get('state')).toMatch(/^sajidaliai:/);
+    expect(url.searchParams.get('scope')).toBe(
+      'pages_show_list,pages_read_engagement,pages_manage_posts,pages_manage_engagement,business_management,read_insights,public_profile,pages_read_user_content'
+    );
+    const innerState = url.searchParams.get('state')!.slice('sajidaliai:'.length);
+    const payload = await verifyOAuthState(innerState, TEST_SECRET);
+    expect(payload.redirectUri).toBe(
+      'https://app.vinsmokemedia.online/integrations/social/facebook'
+    );
+  });
+
   it('constructs workspace subdomain redirect_uri in Facebook OAuth dialog URL when NEXT_PUBLIC_ROOT_DOMAIN is configured (Spec 047)', async () => {
     process.env.NEXT_PUBLIC_ROOT_DOMAIN = 'vinsmokemedia.online';
     const mockDb = {

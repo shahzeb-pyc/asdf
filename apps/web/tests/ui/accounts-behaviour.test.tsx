@@ -2,7 +2,7 @@
  * @file accounts-behaviour.test.tsx
  * @description Behavioural tests for the spec 131 PR-131-1 rebuilt
  * Accounts components (spec §8.7): filter bar interactions, banner
- * states + actions, empty-state gating, and card actions — rendered
+ * states + actions, empty-state connect, and card actions — rendered
  * live (Testing Library, jsdom project), never static markup.
  */
 
@@ -11,11 +11,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 
 import { AccountsFilterBar } from '@/components/accounts/accounts-filter-bar';
-import {
-  ByocRequiredBanner,
-  ByocRetryBanner,
-  FeedbackBanner,
-} from '@/components/accounts/accounts-banners';
+import { FeedbackBanner } from '@/components/accounts/accounts-banners';
 import { AccountsEmptyState } from '@/components/accounts/accounts-empty-state';
 import {
   AccountCard,
@@ -167,27 +163,6 @@ describe('Accounts banners behaviour', () => {
 
     expect(screen.queryByTestId('oauth-reconnect-expected-btn')).toBeNull();
   });
-
-  it('BYOC retry banner fires its retry action', () => {
-    const onRetry = vi.fn();
-    render(
-      <ByocRetryBanner
-        message="Couldn't verify your Facebook App credentials. Please try again."
-        onRetry={onRetry}
-      />
-    );
-
-    expect(screen.getByTestId('byoc-retry-banner')).toBeTruthy();
-    fireEvent.click(screen.getByTestId('byoc-retry-btn'));
-    expect(onRetry).toHaveBeenCalledTimes(1);
-  });
-
-  it('BYOC required banner links to the workspace settings BYOC tab', () => {
-    render(<ByocRequiredBanner subdomain="acme" />);
-    const link = screen.getByTestId('byoc-configure-link');
-    expect(link.getAttribute('href')).toBe('/tenant/acme/settings?tab=byoc');
-    expect(screen.getByText(/Facebook App credentials are required/)).toBeTruthy();
-  });
 });
 
 describe('AccountsEmptyState behaviour', () => {
@@ -198,22 +173,14 @@ describe('AccountsEmptyState behaviour', () => {
     expect(onConnect).toHaveBeenCalledTimes(1);
   });
 
-  it('connect button is disabled with a reason when credentials are missing', () => {
+  it('connect button is never disabled for missing BYOC details (Spec 313)', () => {
     const onConnect = vi.fn();
-    render(
-      <AccountsEmptyState
-        onConnect={onConnect}
-        isConnectDisabled={true}
-        credentialsMissing={true}
-        settingsHref="/tenant/acme/settings?tab=byoc"
-      />
-    );
+    render(<AccountsEmptyState onConnect={onConnect} />);
     const button = screen.getByTestId('empty-connect-button') as HTMLButtonElement;
-    expect(button.disabled).toBe(true);
-    expect(screen.getByTestId('empty-connect-disabled-reason')).toBeTruthy();
-    expect(screen.getByTestId('empty-connect-settings-link').getAttribute('href')).toBe(
-      '/tenant/acme/settings?tab=byoc'
-    );
+    expect(button.disabled).toBe(false);
+    expect(screen.queryByTestId('empty-connect-disabled-reason')).toBeNull();
+    fireEvent.click(button);
+    expect(onConnect).toHaveBeenCalledTimes(1);
   });
 });
 

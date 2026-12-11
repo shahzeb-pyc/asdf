@@ -110,14 +110,17 @@ export async function handleGenerateMagicLink(
   // our brand, and the helper falls back to it there.)
   const appUrl = getRequestBrandAppUrl(request);
 
-  // 3. Pre-check that Facebook BYOC is configured for this workspace
+  // 3. Pre-check that a Facebook app is available for this workspace —
+  // its own BYOC app when configured, otherwise the global app
+  // (spec 313). The error code stays BYOC_NOT_CONFIGURED (API
+  // contract); the message no longer demands BYOC.
   const client = dbClient || getSupabaseAdminClient();
   const byoc = await resolveWorkspaceFacebookCredentials(client, subdomain, session.userId, undefined, session);
   if (!byoc.ok) {
     return NextResponse.json(
       {
         error: 'BYOC_NOT_CONFIGURED',
-        message: 'Facebook BYOC is not configured for this workspace. Configure your App ID and Secret in Settings.',
+        message: 'No Facebook app is available for this workspace. Add your App ID and Secret in Settings → Facebook, then try again.',
       },
       { status: 422 }
     );

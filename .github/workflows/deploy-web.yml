@@ -146,6 +146,8 @@ jobs:
           DOWNLOADER_EXTRACTOR_API_URL: ${{ secrets.DOWNLOADER_EXTRACTOR_API_URL }}
           DOWNLOAD_ENQUEUE_SECRET: ${{ secrets.DOWNLOAD_ENQUEUE_SECRET }}
           DOWNLOAD_CONSUMER_URL: ${{ secrets.DOWNLOAD_CONSUMER_URL }}
+          FACEBOOK_APP_ID: ${{ secrets.FACEBOOK_APP_ID }}
+          FACEBOOK_APP_SECRET: ${{ secrets.FACEBOOK_APP_SECRET }}
         run: |
           {
             echo "list<<EOF"
@@ -203,6 +205,20 @@ jobs:
               echo "DOWNLOAD_CONSUMER_URL"
             else
               echo "Download consumer URL is not set yet; deploying without it." >&2
+            fi
+            # Global Facebook app (spec 313): optional — the bridge
+            # exchange fails cleanly (credentials_required) when the
+            # secret is missing, but the deploy must never fail for
+            # it; BYOC workspaces connect on their own app either way.
+            if [ -n "$FACEBOOK_APP_ID" ]; then
+              echo "FACEBOOK_APP_ID"
+            else
+              echo "Global Facebook App ID is not set yet; deploying without it (Facebook connect falls back to BYOC only)." >&2
+            fi
+            if [ -n "$FACEBOOK_APP_SECRET" ]; then
+              echo "FACEBOOK_APP_SECRET"
+            else
+              echo "Global Facebook App Secret is not set yet; deploying without it (Facebook connect falls back to BYOC only)." >&2
             fi
             # B2 vars (spec 281): required now — R2 is retired and
             # B2 is the only backend, so the check step above already
@@ -262,6 +278,8 @@ jobs:
           B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
           B2_BUCKET_NAME: ${{ secrets.B2_BUCKET_NAME }}
           B2_REGION: ${{ secrets.B2_REGION }}
+          FACEBOOK_APP_ID: ${{ secrets.FACEBOOK_APP_ID }}
+          FACEBOOK_APP_SECRET: ${{ secrets.FACEBOOK_APP_SECRET }}
 
       # Smoke-check the deployed app: /api/health answers 200 when its
       # database, auth and config checks all pass, 503 otherwise, so
