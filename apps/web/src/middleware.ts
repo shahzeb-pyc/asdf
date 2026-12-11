@@ -434,8 +434,8 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
     // Spec 152 O5 — API responses are JSON, never HTML: no inline
     // script can execute from them, so the CSP response header and
     // the x-nonce request header are pure overhead on the hottest
-    // path (every session check, entitlement fetch, downloader
-    // poll, and RSC-adjacent API call). Skip the nonce generation
+    // path (every session check, entitlement fetch,
+    // and RSC-adjacent API call). Skip the nonce generation
     // and both CSP header writes for /api/* only; the origin check
     // and no-store behaviour below are unchanged, and HTML pages
     // (/privacy, /account-suspended, icons) keep their CSP exactly

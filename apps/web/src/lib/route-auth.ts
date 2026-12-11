@@ -43,8 +43,8 @@ export async function authenticateTenantRoute(
   | { session?: never; errorResponse: NextResponse }
 > {
   // Bearer agent keys are OPT-IN only (media routes). The default
-  // stays cookie-only, so existing callers (billing, downloader,
-  // publishing, etc.) do not gain Bearer access from this change.
+  // stays cookie-only, so existing callers (billing, publishing,
+  // etc.) do not gain Bearer access from this change.
   // A media-only key must never be able to create keys, read
   // activity, or touch non-media routes through this helper.
   if (options.allowAgentKey) {
