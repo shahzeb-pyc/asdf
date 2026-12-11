@@ -156,6 +156,13 @@ export interface PageListFilters {
    * from our own Select.
    */
   statusDetail?: string | undefined;
+  /**
+   * Spec 321: hub sort. 'attention' is the default attention-first
+   * order the hub has always used; the other values are the ADU
+   * sort dropdown's options. Unknown values fail closed to the
+   * default (see normalizePageSort).
+   */
+  sort?: PageSort | undefined;
 }
 
 /**
@@ -179,6 +186,36 @@ const PAGE_STATUS_DETAIL_VALUES: ReadonlySet<string> = new Set([
 
 function normalizeStatusDetail(value: string | null | undefined): string | null {
   return value && PAGE_STATUS_DETAIL_VALUES.has(value) ? value : null;
+}
+
+/**
+ * Spec 321: hub sort — the ADU sort dropdown, with Schedule's
+ * attention-first order as the default. Wire values are short slugs;
+ * unknown values fail closed to the default. The UI labels live in
+ * `inapp-schedule-helpers` (PAGE_SORT_OPTIONS); the server only ever
+ * sees these slugs, so the two cannot drift apart silently — an
+ * unknown slug here means the client sent something the server does
+ * not know, and it sorts attention-first instead of 500ing.
+ */
+export type PageSort =
+  | 'attention'
+  | 'newest'
+  | 'most_followers'
+  | 'most_gained'
+  | 'least_followers';
+
+const PAGE_SORT_VALUES: ReadonlySet<string> = new Set([
+  'attention',
+  'newest',
+  'most_followers',
+  'most_gained',
+  'least_followers',
+]);
+
+function normalizePageSort(value: string | null | undefined): PageSort {
+  return value && PAGE_SORT_VALUES.has(value)
+    ? (value as PageSort)
+    : 'attention';
 }
 
 const UUID_RE =
@@ -231,6 +268,31 @@ const PAGE_FRESH_RATE_LIMITED_SQL = `(${DESTINATION_STATUS_TO_WIRE_SQL}) = 'fb_r
 const PAGE_NEEDS_ATTENTION_SQL = `((${DESTINATION_STATUS_TO_WIRE_SQL}) IN ('invalid_token', 'page_checkpoint', 'page_not_accessible', 'missing_page_access', 'missing_permission', 'check_developer_app', 'account_suspended', '2fa_required_on_BM') OR ${PAGE_FRESH_RATE_LIMITED_SQL})`;
 
 /**
+ * Spec 321: the list ORDER BY for a hub sort. 'attention' is the
+ * order the hub has always used (attention-first rank, then newest
+ * first); the other values are the ADU sort dropdown's options,
+ * computed over destinations.metadata — Most Followers Gained is
+ * greatest(current − starting, 0), so a page that lost followers
+ * sorts with the zero-gain pages, never below them. Every branch
+ * ends in created_at DESC so equal keys order newest-first and the
+ * order is total, never arbitrary.
+ */
+function pageSortOrderBy(sort: PageSort): string {
+  switch (sort) {
+    case 'newest':
+      return 'd.created_at DESC';
+    case 'most_followers':
+      return "COALESCE((d.metadata->>'current_followers')::int, 0) DESC, d.created_at DESC";
+    case 'most_gained':
+      return "GREATEST(COALESCE((d.metadata->>'current_followers')::int, 0) - COALESCE((d.metadata->>'starting_followers')::int, 0), 0) DESC, d.created_at DESC";
+    case 'least_followers':
+      return "COALESCE((d.metadata->>'current_followers')::int, 0) ASC, d.created_at DESC";
+    default:
+      return `${PAGE_RANK_SQL}, d.created_at DESC`;
+  }
+}
+
+/**
  * Spec 155: the SQL condition for an exact wire-status detail
  * filter. 'active' and 'fb_rate_limited' reuse the freshness-aware
  * expressions the tab filters use (a stale rate limit reads as
@@ -273,7 +335,7 @@ function buildPageWhere(
     const p = nextParam();
     params.push(like);
     conditions.push(
-      `(d.name ILIKE ${p} ESCAPE '\\' OR d.metadata->>'category' ILIKE ${p} ESCAPE '\\')`
+      `(d.name ILIKE ${p} ESCAPE '\\' OR d.metadata->>'category' ILIKE ${p} ESCAPE '\\' OR d.external_destination_id ILIKE ${p} ESCAPE '\\')`
     );
   }
   if (filters.status === 'needs_attention') {
@@ -315,6 +377,7 @@ async function fetchSqlPagesPage(
   limit: number
 ): Promise<{ rows: PageListRow[]; total: number; page: number; attentionTotal?: number | undefined }> {
   const { where, params } = buildPageWhere(workspaceId, filters);
+  const sort = normalizePageSort(filters.sort);
   const countRows = await dbClient.query<{ total?: unknown; attention_total?: unknown }>(
     `SELECT COUNT(*)::int AS total,
       COUNT(*) FILTER (WHERE ${PAGE_NEEDS_ATTENTION_SQL})::int AS attention_total
@@ -368,7 +431,7 @@ async function fetchSqlPagesPage(
     FROM destinations d
     LEFT JOIN social_accounts a ON a.id = d.account_id
     WHERE ${where}
-    ORDER BY ${PAGE_RANK_SQL}, d.created_at DESC
+    ORDER BY ${pageSortOrderBy(sort)}
     LIMIT ${limitParam} OFFSET ${offsetParam}`,
     [...dataParams, limit, (clampedPage - 1) * limit]
   );
@@ -581,7 +644,7 @@ function buildSupabasePageQuery(
     // break the or() syntax.
     const pattern = `%${escapeLikePattern(filters.search)}%`;
     query = query.or(
-      `name.ilike.${pattern},metadata->>category.ilike.${pattern}`
+      `name.ilike.${pattern},metadata->>category.ilike.${pattern},external_destination_id.ilike.${pattern}`
     );
   }
   if (filters.account && filters.account !== 'all') {
@@ -661,7 +724,16 @@ async function fetchSupabasePagesPage(
   // the previous single fetch silently truncated at PostgREST's
   // 1,000-row cap, so a metacharacter search over a large
   // workspace searched only the newest 1,000 pages.
-  if (/[,()"]/.test(filters.search)) {
+  //
+  // Spec 321: an explicit sort takes the same path. PostgREST
+  // cannot ORDER BY the attention rank CASE (hence the rank-group
+  // walk below), and it cannot order the metadata follower counts
+  // numerically either (they are text in the JSON projection), so
+  // a chosen sort is applied in memory over the full filtered set
+  // instead of returning a wrong order. The default
+  // attention-first sort keeps the group walk.
+  const sort = normalizePageSort(filters.sort);
+  if (/[,()"]/.test(filters.search) || sort !== 'attention') {
     const CHUNK_SIZE = 1000;
     const pageRows: SupabaseDestinationJoinRow[] = [];
     for (let from = 0; ; from += CHUNK_SIZE) {
@@ -685,7 +757,7 @@ async function fetchSupabasePagesPage(
       if (chunkRows.length < CHUNK_SIZE) break;
     }
     const mapped = mapPageRows(mapSupabaseDestinationRows(pageRows));
-    const filtered = filterAndSortPages(mapped, filters);
+    const filtered = filterAndSortPages(mapped, filters, sort);
     const attentionTotal = filtered.filter((p) =>
       isAttentionPageStatus(p.status)
     ).length;
@@ -981,18 +1053,18 @@ function isAttentionPageStatus(status: string): boolean {
 
 function filterAndSortPages(
   pages: MappedPage[],
-  filters: PageListFilters
+  filters: PageListFilters,
+  sort: PageSort = 'attention'
 ): MappedPage[] {
   const query = filters.search.trim().toLowerCase();
   const isAttention = isAttentionPageStatus;
-  const rank = (status: string) =>
-    isAttention(status) ? 0 : status === 'paused' ? 1 : status === 'active' ? 2 : 3;
   return pages
     .filter((page) => {
       const matchesSearch =
         query.length === 0 ||
         (page.pageName ?? '').toLowerCase().includes(query) ||
-        (page.category ?? '').toLowerCase().includes(query);
+        (page.category ?? '').toLowerCase().includes(query) ||
+        (page.fbPageId ?? '').toLowerCase().includes(query);
       let matchesStatus = true;
       if (filters.status === 'active') matchesStatus = page.status === 'active';
       else if (filters.status === 'needs_attention')
@@ -1013,13 +1085,49 @@ function filterAndSortPages(
         page.facebookAccountId === filters.account;
       return matchesSearch && matchesStatus && matchesAccount;
     })
-    .sort((a, b) => {
+    .sort((a, b) => comparePagesBySort(a, b, sort));
+}
+
+/**
+ * Spec 321: the in-memory form of pageSortOrderBy — the comparator
+ * the Supabase chunked fallback and the SQL path's stable re-sort
+ * share, so the two paths can never disagree about what a sort
+ * means. 'attention' is the hub's default (attention rank, then
+ * newest first); the other values mirror the SQL ORDER BY exactly,
+ * including the gained floor at 0 and the created_at DESC tiebreak.
+ */
+function comparePagesBySort(
+  a: MappedPage,
+  b: MappedPage,
+  sort: PageSort
+): number {
+  const createdDesc =
+    Date.parse(String(b.createdAt)) - Date.parse(String(a.createdAt));
+  switch (sort) {
+    case 'newest':
+      return createdDesc;
+    case 'most_followers':
+      return b.currentFollowers - a.currentFollowers || createdDesc;
+    case 'most_gained': {
+      const gained = (p: MappedPage) =>
+        Math.max(p.currentFollowers - p.startingFollowers, 0);
+      return gained(b) - gained(a) || createdDesc;
+    }
+    case 'least_followers':
+      return a.currentFollowers - b.currentFollowers || createdDesc;
+    default: {
+      const rank = (status: string) =>
+        isAttentionPageStatus(status)
+          ? 0
+          : status === 'paused'
+            ? 1
+            : status === 'active'
+              ? 2
+              : 3;
       const rankDiff = rank(a.status) - rank(b.status);
-      if (rankDiff !== 0) return rankDiff;
-      return (
-        Date.parse(String(b.createdAt)) - Date.parse(String(a.createdAt))
-      );
-    });
+      return rankDiff !== 0 ? rankDiff : createdDesc;
+    }
+  }
 }
 
 function mapPageRows(rows: PageListRow[]) {
@@ -1416,6 +1524,8 @@ export interface ListFacebookPagesInput {
   status?: string | undefined;
   account?: string | undefined;
   statusDetail?: string | undefined;
+  /** Spec 321: hub sort slug (see PageSort). Unknown values fail closed to the default. */
+  sort?: string | undefined;
   /** Test double / SQL client; production passes none (Supabase admin). */
   dbClient?: DatabaseClient | SupabaseClient<Database> | undefined;
 }
@@ -1454,6 +1564,7 @@ export async function listFacebookPages(
     status: input.status ?? 'all',
     account: input.account ?? 'all',
     statusDetail: input.statusDetail ?? undefined,
+    sort: normalizePageSort(input.sort),
   };
 
   let pages: ReturnType<typeof mapPageRows>;
@@ -1476,21 +1587,15 @@ export async function listFacebookPages(
     );
     pages = mapPageRows(result.rows);
     attentionTotal = result.attentionTotal;
-    // Stable re-sort of the page slice into the documented
-    // attention-first order (same guard as the accounts route: the
-    // database ORDER BY already produces this order; a source that
-    // ignores ORDER BY must not change it).
-    pages = [...pages].sort((a, b) => {
-      const rank = (status: string): number => {
-        if (isAttentionPageStatus(status)) return 0;
-        if (status === 'paused') return 1;
-        if (status === 'active') return 2;
-        return 3;
-      };
-      const rankDiff = rank(a.status) - rank(b.status);
-      if (rankDiff !== 0) return rankDiff;
-      return Date.parse(String(b.createdAt)) - Date.parse(String(a.createdAt));
-    });
+    // Stable re-sort of the page slice into the documented order
+    // (same guard as the accounts route: the database ORDER BY
+    // already produces this order; a source that ignores ORDER BY
+    // must not change it). The comparator is the sort-aware one, so
+    // an explicit sort survives the guard instead of being
+    // re-imposed as attention-first.
+    pages = [...pages].sort((a, b) =>
+      comparePagesBySort(a, b, filters.sort ?? 'attention')
+    );
     pages = attachPageCardQueueCounts(
       pages,
       await fetchPageCardQueueCountsSql(
@@ -1552,6 +1657,137 @@ export async function listFacebookPages(
   // strings; the data function returns that same wire shape, so the
   // page receives exactly what the API used to return.
   return JSON.parse(JSON.stringify(payload)) as ListFacebookPagesResponse;
+}
+
+/**
+ * Spec 321: Schedule hub stats (the ADU hub's `adu_hub_stats`
+ * pattern, over `destinations` instead of `adu_configs`).
+ *
+ * The four numbers are GLOBAL (spec 296 rule): the caller always
+ * asks for the unfiltered workspace numbers — no search/status
+ * arguments exist — so typing or filtering can never change them.
+ * Definitions mirror the list query exactly: Total is the visible
+ * Schedule destinations (platform 'facebook', section 'schedule',
+ * disconnected excluded except paused); Active is the wire status
+ * 'active', with a fresh rate-limited page reading as active, the
+ * same rule the list's 'active' tab uses; Gained is the per-page
+ * greatest(current − starting, 0) summed, never negative; Followers
+ * is the sum of current_followers.
+ *
+ * Two paths, like listFacebookPages: the SQL path runs the same
+ * aggregate inline (the test-double path); the Supabase path calls
+ * the `schedule_hub_stats` RPC through the admin client. A missing
+ * RPC (the migration not applied yet) returns zeros with
+ * `migrationMissing: true` — the ADU migration-missing path — so
+ * the hub renders zeros instead of failing; any other failure
+ * fails loud with a 500.
+ */
+export interface ScheduleHubStats {
+  totalPages: number;
+  activePages: number;
+  followersGained: number;
+  totalFollowers: number;
+}
+
+export interface GetScheduleHubStatsInput {
+  /** Verified session (null when there is no/invalid cookie). */
+  session: SessionPayload | null;
+  subdomain: string;
+  /** Test double / SQL client; production passes none (Supabase admin). */
+  dbClient?: DatabaseClient | SupabaseClient<Database> | undefined;
+}
+
+const EMPTY_SCHEDULE_HUB_STATS: ScheduleHubStats = {
+  totalPages: 0,
+  activePages: 0,
+  followersGained: 0,
+  totalFollowers: 0,
+};
+
+function toNonNegativeInt(value: unknown): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : 0;
+}
+
+function parseScheduleHubStatsRow(row: unknown): ScheduleHubStats {
+  const record = (row ?? {}) as Record<string, unknown>;
+  return {
+    totalPages: toNonNegativeInt(record.total_pages),
+    activePages: toNonNegativeInt(record.active_pages),
+    followersGained: toNonNegativeInt(record.followers_gained),
+    totalFollowers: toNonNegativeInt(record.total_followers),
+  };
+}
+
+/** PostgREST "function does not exist" (ADU's aduRpcMissing, same codes). */
+function scheduleHubStatsRpcMissing(
+  error: { code?: string } | null | undefined
+): boolean {
+  return (
+    error?.code === '42P01' ||
+    error?.code === '42883' ||
+    error?.code === 'PGRST202'
+  );
+}
+
+export async function getScheduleHubStats(
+  input: GetScheduleHubStatsInput
+): Promise<{ stats: ScheduleHubStats; migrationMissing: boolean }> {
+  const session = requireSession(input.session);
+  const { subdomain } = input;
+  const access = canAccessTenant(session, subdomain);
+  if (!access.allowed) throw httpError(403, 'Forbidden');
+  const workspaceId = await resolveWorkspaceIdFromSession(
+    session,
+    subdomain,
+    input.dbClient,
+    session.role
+  );
+  if (!workspaceId) throw httpError(404, 'Workspace not found');
+
+  if (
+    input.dbClient &&
+    'query' in input.dbClient &&
+    typeof input.dbClient.query === 'function'
+  ) {
+    const rows = await (input.dbClient as DatabaseClient).query<
+      Record<string, unknown>
+    >(
+      `SELECT COUNT(*)::int AS total_pages,
+        COUNT(*) FILTER (WHERE ((${DESTINATION_STATUS_TO_WIRE_SQL}) = 'active' OR ((${DESTINATION_STATUS_TO_WIRE_SQL}) = 'fb_rate_limited' AND NOT (${PAGE_FRESH_RATE_LIMITED_SQL}))))::int AS active_pages,
+        COALESCE(SUM(GREATEST(COALESCE((d.metadata->>'current_followers')::int, 0) - COALESCE((d.metadata->>'starting_followers')::int, 0), 0)), 0)::bigint AS followers_gained,
+        COALESCE(SUM(COALESCE((d.metadata->>'current_followers')::int, 0)), 0)::bigint AS total_followers
+      FROM destinations d
+      WHERE d.workspace_id = $1 AND d.platform = 'facebook' AND d.section = 'schedule'
+        AND (d.status != 'disconnected' OR d.metadata->>'fb_status' = 'paused')`,
+      [workspaceId]
+    );
+    return {
+      stats: parseScheduleHubStatsRow(rows?.[0]),
+      migrationMissing: false,
+    };
+  }
+
+  const supabase = (
+    input.dbClient && 'from' in input.dbClient
+      ? input.dbClient
+      : getSupabaseAdminClient()
+  ) as SupabaseClient<Database> | null;
+  if (!supabase) throw httpError(500, 'Database service unavailable');
+  const { data, error } = await supabase.rpc('schedule_hub_stats', {
+    p_workspace_id: workspaceId,
+  });
+  if (error) {
+    if (scheduleHubStatsRpcMissing(error)) {
+      return { stats: { ...EMPTY_SCHEDULE_HUB_STATS }, migrationMissing: true };
+    }
+    logServerError('[pages] Schedule hub stats failed', error, {
+      source: 'pages-hub-stats',
+    });
+    throw httpError(500, 'Failed to load page stats.');
+  }
+  const rows = (Array.isArray(data) ? data : []) as unknown[];
+  return { stats: parseScheduleHubStatsRow(rows[0]), migrationMissing: false };
 }
 
 export interface GetFacebookPageDetailInput {

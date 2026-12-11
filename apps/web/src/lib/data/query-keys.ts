@@ -80,7 +80,13 @@ export const queryKeys = {
           // callers keep working, and part of the key so a detail
           // change refetches instead of serving the unfiltered page.
           statusDetail?: string | undefined;
+          // Spec 321: hub sort slug; optional so old callers keep
+          // working, and part of the key so a sort change refetches
+          // instead of serving the attention-first page.
+          sort?: string | undefined;
         }) => [...tenantRoot, 'pages', 'list', params] as const,
+        /** Spec 321: hub stats key — workspace-global, its own cache entry. */
+        stats: [...tenantRoot, 'pages', 'stats'] as const,
         detail: (pageId: string) =>
           [...tenantRoot, 'pages', pageId] as const,
         slots: (pageId: string) =>
