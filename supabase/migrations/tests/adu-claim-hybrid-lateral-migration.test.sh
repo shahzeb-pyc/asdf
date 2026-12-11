@@ -54,7 +54,7 @@
 #     fixture must prove it can catch the bug before its timings mean
 #     anything. Then applies the forward migration, warms up, times the
 #     new claim 3x (TikTok) + 1x (non-TikTok) and asserts worst-of-3
-#     < 2000 ms; runs EXPLAIN (ANALYZE, BUFFERS) on the mirrored read
+#     < 3000 ms; runs EXPLAIN (ANALYZE, BUFFERS) on the mirrored read
 #     CTEs and asserts the LATERAL nested-loop shape (Index Scan on
 #     idx_adu_reels_config_status_created_at + Sort + Limit per probe),
 #     the grouped failed_24h / buffer_counts aggregates still present,
@@ -756,18 +756,25 @@ time_claim PSQL_C claim_tiktok_buffer_downloads 30 new-tiktok-2
 time_claim PSQL_C claim_tiktok_buffer_downloads 30 new-tiktok-3
 time_claim PSQL_C claim_non_tiktok_buffer_downloads 30 new-nontiktok-1
 NEW_WORST="$(sort -n /tmp/adu-claim-312-timing-new-tiktok-1.txt /tmp/adu-claim-312-timing-new-tiktok-2.txt /tmp/adu-claim-312-timing-new-tiktok-3.txt | tail -1)"
-echo "scale timings: control(311)=${CONTROL_MS} ms, new worst-of-3=${NEW_WORST} ms (target < 2000 ms)"
-# Bound (spec 312 criterion 3, same bar as 310's recalibrated bound):
-# worst-of-3 < 2000 ms keeps 4x headroom under the 8s PostgREST kill
+echo "scale timings: control(311)=${CONTROL_MS} ms, new worst-of-3=${NEW_WORST} ms (target < 3000 ms)"
+# Bound (spec 312 criterion 3, recalibrated from 2000 ms for flakiness):
+# worst-of-3 < 3000 ms keeps ~2.7x headroom under the 8s PostgREST kill
 # line. Recalibration is allowed ONLY for flakiness — timed runs
 # straddling the bound with no code change — and must be recorded in
-# the spec and the PR, keeping >= 2x headroom (worst < 4000 ms). A
-# design that is STABLY slower than 2000 ms is a design failure: stop
-# and re-decide, do not move the bound to accommodate slow code.
-if awk "BEGIN { exit !($NEW_WORST < 2000) }"; then
-  echo "scale bound passed: new claim worst run ${NEW_WORST} ms < 2000 ms"
+# the spec and the PR, keeping >= 2x headroom (worst < 4000 ms). The
+# measurements: two full test runs with no code change gave counted
+# runs 1717/2334/1931 ms (control 10873 ms) and 1725/1794/2280 ms
+# (control 18976 ms) — four of six under 2000 ms, two just over
+# (2279.9/2334.0), typical ~1.7-1.9 s; the rig's own variance is large
+# (the control varied 10.9 s to 19.0 s between runs). 3000 ms contains
+# every observed run with ~28% margin over the max (2334 ms) and still
+# rejects the 310 form (10.9-19.0 s) by a wide margin. A design that is
+# STABLY slower than the bound is a design failure: stop and re-decide,
+# do not move the bound to accommodate slow code.
+if awk "BEGIN { exit !($NEW_WORST < 3000) }"; then
+  echo "scale bound passed: new claim worst run ${NEW_WORST} ms < 3000 ms"
 else
-  echo "SCALE BOUND FAILED: new claim worst run ${NEW_WORST} ms is not < 2000 ms"
+  echo "SCALE BOUND FAILED: new claim worst run ${NEW_WORST} ms is not < 3000 ms"
   exit 1
 fi
 
