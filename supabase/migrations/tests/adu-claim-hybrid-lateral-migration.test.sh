@@ -55,7 +55,8 @@
 #     anything. Then applies the forward migration, warms up, times the
 #     new claim 3x (TikTok) + 1x (non-TikTok) and asserts worst-of-3
 #     < 3000 ms; runs EXPLAIN (ANALYZE, BUFFERS) on the mirrored read
-#     CTEs and asserts the LATERAL nested-loop shape (Index Scan on
+#     CTEs and asserts the LATERAL nested-loop shape (Index Scan — or
+#     Index Scan Backward, since the probe orders created_at DESC — on
 #     idx_adu_reels_config_status_created_at + Sort + Limit per probe),
 #     the grouped failed_24h / buffer_counts aggregates still present,
 #     and no SubPlan.
@@ -844,7 +845,9 @@ echo "--- plan (mirrored read CTEs, scale fixture) ---"
 cat /tmp/adu-claim-312-plan.txt
 # What the plan must show: the LATERAL nested-loop lookup (Nested Loop
 # with an Index Scan on idx_adu_reels_config_status_created_at + Sort +
-# Limit per probe), the grouped failed_24h / buffer_counts aggregates
+# Limit per probe — the scan is "Index Scan Backward" because the probe
+# orders created_at DESC, which is the same index seek in reverse), the
+# grouped failed_24h / buffer_counts aggregates
 # still present (Aggregate nodes), and no per-config correlated
 # subquery (no SubPlan node). The 310 failure mode was the grouped
 # min_rank / first_pending passes aggregating ~1.86M rows; the LATERAL
@@ -860,7 +863,7 @@ if ! grep -q "Nested Loop" /tmp/adu-claim-312-plan.txt; then
   echo "PLAN FAILED: no Nested Loop in the hybrid claim plan (LATERAL lookup expected)"
   exit 1
 fi
-if ! grep -q "Index Scan using idx_adu_reels_config_status_created_at" /tmp/adu-claim-312-plan.txt; then
+if ! grep -Eq "Index Scan( Backward)? using idx_adu_reels_config_status_created_at" /tmp/adu-claim-312-plan.txt; then
   echo "PLAN FAILED: no Index Scan on idx_adu_reels_config_status_created_at in the hybrid claim plan (probe must seek that index)"
   exit 1
 fi
