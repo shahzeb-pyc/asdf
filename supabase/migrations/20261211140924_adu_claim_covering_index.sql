@@ -1,0 +1,61 @@
+-- ADU claim covering index (spec 315): one index, no function change.
+--
+-- The problem (diagnosed 2026-12-11): spec 312 (PR #419) rewrote the
+-- claim to a LATERAL first-pending lookup. Its migration test passed
+-- (worst-of-3 1760 ms on the fixture), but live the TikTok claim still
+-- takes ~12.8 s per call (5-min pg_stat_statements delta, confirmed
+-- by a fresh 11.8 s delta and EXPLAIN ANALYZE 7.6 s / 11.5 s).
+-- Downloads flow only because the role-level statement_timeout is 60 s
+-- (set 2026-12-11 as a bridge). Root cause, measured live: each
+-- LATERAL probe examines ~453 rows per config (the whole
+-- max-created_at group) and must heap-fetch each one, because the
+-- probe needs discovery_rank, download_retries and id to pick the
+-- winner and none of those columns is in the index
+-- (config_id, status, created_at). Per call: ~1.27M heap fetches,
+-- 11k-16k disk reads (87-141 MB). The index is fine (24 MB, 99.91%
+-- cached) — the heap (996 MB total) does not fit shared_buffers
+-- (256 MB). Per-probe cost is ~3.7 ms live vs ~0.62 ms on the
+-- fixture. The 312 fixture closed the data-shape gap but not the
+-- cache/environment gap (fresh warm data, no bloat, no concurrent
+-- load): from a warm cache each heap fetch costs ~1 us, from disk
+-- ~0.65 ms.
+--
+-- The fix: add the columns the probe needs to pick its winner to the
+-- index, in the probe's exact order, so the probe becomes an
+-- index-only scan that stops at the first match. The probe orders by
+-- created_at DESC, discovery_rank ASC NULLS LAST, id ASC and filters
+-- download_retries < 3 — all of which this index now carries, so the
+-- probe examines ~1-3 index entries instead of 453 heap rows and does
+-- ~0-3 heap fetches instead of 453. Expected claim ~1-2 s live
+-- (locked join ~1 s + grouped counts ~0.08 s + probes ~0.3 s).
+-- Semantics are UNCHANGED: an index cannot change which rows a query
+-- returns; the parity test
+-- (supabase/migrations/tests/adu-claim-covering-index-migration.test.sh)
+-- asserts identical claimed rows before vs after the index for both
+-- twins. No existing index covers this: the probe index
+-- (config_id, status, created_at) lacks the other three columns; the
+-- rank index (config_id, status, discovery_rank) lacks created_at; no
+-- index contains download_retries. Expected size ~150-200 MB.
+--
+-- CONCURRENTLY note: CREATE INDEX CONCURRENTLY cannot run inside a
+-- transaction, and Supabase migrations execute inside one — so this is
+-- a plain CREATE INDEX, following the repo pattern established in
+-- 20261023193000_db_hygiene.sql and 20261209210000 (spec 306). That
+-- takes a SHARE lock on adu_reels for the duration of the build,
+-- blocking writes to the table while it runs; at ~2M rows x 5 key
+-- columns the build is estimated at ~2-5 minutes on Supabase shared
+-- storage (scaled from spec 306: 151k rows, single-column uuid,
+-- "seconds"). During the build the claim's UPDATE and all reel
+-- INSERTs/UPDATEs block; the API roles carry lock_timeout=8s, so claim
+-- calls error after 8 s waiting for the lock (loop errors, downloads
+-- stalled) for the build duration, then resume — and after the build
+-- the claim should be ~1-2 s. The owner authorized this planned
+-- stall on 2026-12-11 ("Yes — locking build, stall once"). No
+-- applicator-side statement timeout would kill a long build
+-- (postgres/service_role carry no statement_timeout). The role-level
+-- 60 s timeout revert is NOT part of this PR — it is a separate
+-- decision for after live proof that the claim is fast.
+create index if not exists idx_adu_reels_config_status_created_rank_id
+  on public.adu_reels
+    (config_id, status, created_at desc, discovery_rank asc nulls last, id asc)
+  include (download_retries);
