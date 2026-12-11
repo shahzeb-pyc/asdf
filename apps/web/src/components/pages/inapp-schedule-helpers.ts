@@ -18,6 +18,30 @@ import {
 
 export type PageStatusFilter = 'all' | 'active' | 'needs_attention' | 'paused';
 
+/**
+ * Spec 321: hub sort — the ADU sort dropdown's options, with
+ * Schedule's attention-first order as the default. The VALUE is the
+ * wire slug the server validates (unknown slugs fail closed to
+ * 'attention' in pages.ts); the LABEL is what the user reads. The
+ * default is listed first so a user can always return to it — the
+ * four ADU options alone would make attention-first a one-way door
+ * once another sort is picked.
+ */
+export type PageSort =
+  | 'attention'
+  | 'newest'
+  | 'most_followers'
+  | 'most_gained'
+  | 'least_followers';
+
+export const PAGE_SORT_OPTIONS: Array<{ value: PageSort; label: string }> = [
+  { value: 'attention', label: 'Attention First' },
+  { value: 'newest', label: 'Newest First' },
+  { value: 'most_followers', label: 'Most Followers' },
+  { value: 'most_gained', label: 'Most Followers Gained' },
+  { value: 'least_followers', label: 'Least Followers' },
+];
+
 function getStatusSortRank(status: FacebookPageItem['status']): number {
   if (isPageNeedsAttention(status)) return 0;
   if (status === 'paused') return 1;
