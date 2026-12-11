@@ -6,9 +6,8 @@
  * region, workspace topbar, banner slot, toaster, children — with
  * exactly the user sidebar sections and zero admin/seller leaves.
  *
- * The palette host and download tray are mocked out: they are
- * accessories with their own tests, and this test proves the frame
- * composition, not their internals.
+ * The palette host is mocked out: it is an accessory with its own
+ * tests, and this test proves the frame composition, not its internals.
  */
 
 import React from 'react';
@@ -43,9 +42,6 @@ vi.mock('next/link', async () => {
 
 vi.mock('@/components/shell/command-palette-host', () => ({
   CommandPaletteHost: () => null,
-}));
-vi.mock('@/components/shell/download-tray', () => ({
-  DownloadTray: () => null,
 }));
 vi.mock('@/lib/report-error', () => ({
   reportError: vi.fn(),

@@ -9,9 +9,9 @@
  * signal still aborts the request.
  *
  * The fetch helpers themselves live in @fbuploadpro/downloader-engine
- * (the canonical location, shared with the Cloudflare download
- * consumer); this module re-exports them and keeps only the web-side
- * Graph API budgets, so existing import sites are unchanged.
+ * (the canonical location for the shared fetch helpers); this module
+ * re-exports them and keeps only the web-side Graph API budgets, so
+ * existing import sites are unchanged.
  */
 export {
   MEDIA_FETCH_TIMEOUT_MS,

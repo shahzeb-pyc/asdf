@@ -1,7 +1,6 @@
 'use client';
 
 import React from 'react';
-import dynamic from 'next/dynamic';
 import {
   SidebarProvider,
   SidebarInset,
@@ -22,18 +21,6 @@ import { WorkspaceStudioFooter } from '@/components/workspace/workspace-switcher
 import { usePlanWord } from '@/components/workspace/plan-word';
 import { AppSidebar } from './app-sidebar';
 import { getUserSections } from './sidebar-sections';
-
-/**
- * Spec 152 O3 — the download tray loads after first paint. It is a
- * fixed-position overlay that renders nothing when no downloads
- * exist, so deferring its chunk costs no layout shift: it appears
- * exactly when a download does, via the jobs query it mounts with.
- * `ssr: false` keeps it out of the server HTML entirely.
- */
-const DownloadTray = dynamic(
-  () => import('@/components/shell/download-tray').then((module) => module.DownloadTray),
-  { ssr: false }
-);
 
 export interface UserShellProps {
   subdomain: string;
@@ -202,12 +189,6 @@ export function UserShell({
           bottom offset (24px desktop / 16px mobile) against the top
           safe-area inset, so toasts never hug the very edge.
         */}
-        {/*
-          Download tray (spec 149): shell-level, mounted on every
-          tenant page so progress survives section navigation. It
-          reads only the jobs endpoint — no page props needed.
-        */}
-        <DownloadTray subdomain={subdomain} useCleanPaths={useCleanPaths} />
         <Toaster
           position="top-right"
           offset={{ top: 'max(24px, env(safe-area-inset-top))' }}

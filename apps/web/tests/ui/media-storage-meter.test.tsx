@@ -84,7 +84,6 @@ describe('MediaLibraryHeader read-only controls', () => {
         onFileInputChange={() => undefined}
         onNewFolderClick={() => undefined}
         onUploadClick={() => undefined}
-        onDownloadClick={() => undefined}
         {...props}
       />
     );
@@ -94,13 +93,11 @@ describe('MediaLibraryHeader read-only controls', () => {
     renderHeader({});
     expect(screen.getByTestId('upload-files-btn')).toBeEnabled();
     expect(screen.getByTestId('new-folder-link')).toBeEnabled();
-    expect(screen.getByTestId('download-files-btn')).toBeEnabled();
   });
 
-  it('disables upload and new folder when read-only, but not download', () => {
+  it('disables upload and new folder when read-only', () => {
     renderHeader({ uploadDisabled: true, newFolderDisabled: true });
     expect(screen.getByTestId('upload-files-btn')).toBeDisabled();
     expect(screen.getByTestId('new-folder-link')).toBeDisabled();
-    expect(screen.getByTestId('download-files-btn')).toBeEnabled();
   });
 });

@@ -16,7 +16,6 @@ vi.mock('@/lib/server-analytics', () => ({
 }));
 
 import { handleCheckDuplicates } from '../../src/app/api/tenant/[subdomain]/media/check-duplicates/route';
-import { handleGetDownloadJobs } from '../../src/app/api/tenant/[subdomain]/downloader/route';
 import { handleListQueueItems } from '../../src/app/api/tenant/[subdomain]/publishing/queue/route';
 import { resolveTenantWorkspaceId } from '@/lib/server/workspace-resolver';
 import { logServerError } from '@/lib/server-analytics';
@@ -84,31 +83,6 @@ describe('C1 — media/check-duplicates no longer leaks the PostgREST error', ()
       expect.stringContaining('check-duplicates'),
       expect.anything(),
       expect.objectContaining({ source: 'media-check-duplicates' })
-    );
-  });
-});
-
-describe('C1 — downloader GET no longer leaks the raw error message', () => {
-  it('returns { error: "Internal Error" } only, and logs the thrown error', async () => {
-    // Spec 149: the jobs endpoint reads via the Supabase client, not
-    // the SQL client — the throwing seam is now the query chain.
-    const mockDb = {
-      from: vi.fn().mockImplementation(() => {
-        throw new Error('pg connection reset by peer');
-      }),
-    };
-
-    const req = authedRequest('http://localhost:3000/api/tenant/acme/downloader');
-    const res = await handleGetDownloadJobs(req, 'acme', mockDb as never);
-
-    expect(res.status).toBe(500);
-    const body = await res.json();
-    expect(body).toEqual({ error: 'Internal Error' });
-    expect(JSON.stringify(body)).not.toContain('pg connection');
-    expect(mockLogServerError).toHaveBeenCalledWith(
-      expect.stringContaining('downloader'),
-      expect.any(Error),
-      expect.objectContaining({ source: 'downloader-jobs' })
     );
   });
 });

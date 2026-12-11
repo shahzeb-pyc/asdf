@@ -176,10 +176,9 @@ export function isStorageNotFoundError(err: unknown): boolean {
  * separation needs (post-owned copies, staged-upload sweep).
  *
  * Deliberately a WEB-ONLY extension, not a widening of the shared
- * `IStorageService`: the download-worker's own implementers
- * (R2 binding sink, test fakes) must not grow copy/list methods
- * they never use, and widening the shared interface broke their
- * typecheck. Only the separation code depends on this interface;
+ * `IStorageService`: widening the shared interface would force
+ * every implementer to grow copy/list methods they never use.
+ * Only the separation code depends on this interface;
  * everything else keeps depending on the base.
  */
 export interface IStorageServiceWithCopy extends IStorageService {

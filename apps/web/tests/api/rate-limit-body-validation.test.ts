@@ -9,7 +9,6 @@ import {
   LARGE_JSON_BODY_LIMIT_BYTES,
 } from '../../src/lib/request-body';
 import { POST as uploadUrlPOST, handleCreateUploadUrl } from '../../src/app/api/tenant/[subdomain]/media/upload-url/route';
-import { POST as downloaderPOST } from '../../src/app/api/tenant/[subdomain]/downloader/route';
 import { POST as publishNowPOST } from '../../src/app/api/tenant/[subdomain]/publishing/queue/[itemId]/publish-now/route';
 import { POST as magicLinkPOST } from '../../src/app/api/tenant/[subdomain]/accounts/magic-link/route';
 import { POST as forgotPasswordPOST } from '../../src/app/api/auth/forgot-password/route';
@@ -141,21 +140,6 @@ describe('upload-url route guards', () => {
     for (let i = 0; i < 31; i++) {
       const res = await uploadUrlPOST(
         req(url, { body: '{}', ip }),
-        { params: Promise.resolve({ subdomain: 'acme' }) }
-      );
-      lastStatus = res.status;
-    }
-    expect(lastStatus).toBe(429);
-  });
-});
-
-describe('downloader route guard', () => {
-  it('returns 429 after 10 requests from one IP', async () => {
-    const ip = '10.3.0.1';
-    let lastStatus = 0;
-    for (let i = 0; i < 11; i++) {
-      const res = await downloaderPOST(
-        req('http://localhost:3000/api/tenant/acme/downloader', { body: '{}', ip }),
         { params: Promise.resolve({ subdomain: 'acme' }) }
       );
       lastStatus = res.status;

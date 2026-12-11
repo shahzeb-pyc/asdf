@@ -52,31 +52,6 @@ importers:
         specifier: ^4.0.0
         version: 4.1.12(@types/node@22.20.5)(@vitest/coverage-v8@4.1.12)(jsdom@30.1.3)(vite@8.3.7(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.3)(tsx@4.23.15)(yaml@2.9.1))
 
-  apps/download-worker:
-    dependencies:
-      '@fbuploadpro/contracts':
-        specifier: workspace:*
-        version: link:../../packages/contracts
-      '@fbuploadpro/downloader-engine':
-        specifier: workspace:*
-        version: link:../../packages/downloader-engine
-      '@supabase/supabase-js':
-        specifier: ^2.117.3
-        version: 2.118.0
-    devDependencies:
-      '@cloudflare/workers-types':
-        specifier: ^4.20250224.0
-        version: 4.20260702.1
-      '@vitest/coverage-v8':
-        specifier: ^4.0.0
-        version: 4.1.12(vitest@4.1.12)
-      typescript:
-        specifier: ^5.7.0
-        version: 5.9.3
-      vitest:
-        specifier: ^4.0.0
-        version: 4.1.12(@types/node@22.20.5)(@vitest/coverage-v8@4.1.12)(jsdom@30.1.3)(vite@8.3.7(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.3)(tsx@4.23.15)(yaml@2.9.1))
-
   apps/extension:
     dependencies:
       '@fbuploadpro/contracts':
@@ -108,18 +83,6 @@ importers:
       typescript:
         specifier: ^5.7.0
         version: 5.9.3
-
-  apps/media-gateway:
-    devDependencies:
-      '@cloudflare/workers-types':
-        specifier: ^4.20250224.0
-        version: 4.20260702.1
-      typescript:
-        specifier: ^5.7.0
-        version: 5.9.3
-      vitest:
-        specifier: ^4.0.0
-        version: 4.1.12(@types/node@22.20.5)(@vitest/coverage-v8@4.1.12)(jsdom@30.1.3)(vite@8.3.7(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.3)(tsx@4.23.15)(yaml@2.9.1))
 
   apps/secuid-worker:
     devDependencies:
@@ -338,10 +301,6 @@ importers:
         version: 4.1.12(@types/node@22.20.5)(@vitest/coverage-v8@4.1.12)(jsdom@30.1.3)(vite@8.3.7(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.3)(tsx@4.23.15)(yaml@2.9.1))
 
   packages/downloader-engine:
-    dependencies:
-      '@fbuploadpro/contracts':
-        specifier: workspace:*
-        version: link:../contracts
     devDependencies:
       '@vitest/coverage-v8':
         specifier: ^4.0.0

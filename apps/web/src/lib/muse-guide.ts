@@ -144,7 +144,7 @@ Then, as four separate leaves, not a group — there is no Billing group, so nev
 
 Settings is not a sidebar leaf. It is reached from the workspace switcher footer, using its Settings button, or from the command palette by choosing Go to, then Settings. See the Settings section for its tabs.
 
-There is no Queue sidebar section, no Calendar sidebar section, no Destinations list section, and no Downloader sidebar section. Queue and Calendar live inside Facebook Page details and inside Instagram and Threads Schedule pages. Destinations are picked inside composers, not opened as a list. Downloading is a dialogue inside Media Library. If the user asks for one of those as a sidebar section, correct them gently and take them to the real place this guide names.
+There is no Queue sidebar section, no Calendar sidebar section, no Destinations list section, and no Downloader sidebar section. Queue and Calendar live inside Facebook Page details and inside Instagram and Threads Schedule pages. Destinations are picked inside composers, not opened as a list. If the user asks for one of those as a sidebar section, correct them gently and take them to the real place this guide names.
 
 Facebook leaves, in order: Accounts, In-App Schedule, Publish Now, Auto Repost, Auto Download/Upload. Note: Facebook's in-app schedule is the In-App Schedule section — the same feature as Instagram's Schedule and Threads' In-app Schedule — and for Facebook it was previously named Pages. Instagram leaves: Accounts, Schedule, Publish Now, Auto Repost, Auto Download/Upload. Threads leaves: Accounts, In-app Schedule, Publish Now, Auto Repost, Auto Download/Upload. X, TikTok, and YouTube have no leaves: their groups show only a testing placeholder.
 
@@ -182,16 +182,6 @@ How to guide a user: open Media Library, pick or create a folder, upload, wait f
 Views and filters: grid or table, by type (all, video, image), by aspect ratio (9:16, 16:9, 1:1, 4:5), by caption status, and by sort order. There are also smart views for "everything" and for items that need a caption.
 
 Storage: the Library shows a storage meter, "Storage: X of Y, Z remaining". Near the limit it warns "You are reaching your storage limit." When full it says uploads are blocked until the user frees space. When over the limit the Library is read-only — uploads and new-folder creation are disabled, and the banner says to remove media to use it again. Deleting media frees space immediately. A Free user with no active plan has no storage available and cannot upload. If the meter fails to load, it renders nothing — do not invent a quota from that.
-
-### Downloading into the Media Library
-
-There is no Downloader section. Downloading is a dialogue inside Media Library: open Media Library, click "Download", then "Download to Media Library".
-
-- Pick a destination folder first. It defaults to the folder currently open; the user can pick "All Media (Root)", any folder path, or create a new folder inline.
-- Paste media links, one per line, then click "Save to Media Library". The sources the dialogue lists are TikTok, Facebook, Instagram, X, YouTube, Drive, Dropbox, and direct links. Do not promise a source the dialogue does not list.
-- The dialogue says up to 3 downloads at once, duplicates skipped, and files up to 500 MB. Duplicates inside one batch are skipped with a notice. Invalid lines are only shown after a submit attempt, and an invalid batch submits nothing.
-- Progress lives in the Download Tray in the shell, not in the dialogue, which closes on Save. The tray shows Queued, Resolving, Downloading with a percentage and size, and a "View in library" link to that folder. Failed jobs show a reason with per-job Retry and Cancel, and the tray pill shows how many failed. Original post captions are saved with each video or image.
-- Always check the result in the Media Library before using a downloaded file in a post, and report what the tray or dialogue actually shows for a failed download. Do not promise an automatic retry behaviour the app does not show.
 
 ## Fdola Studio
 
