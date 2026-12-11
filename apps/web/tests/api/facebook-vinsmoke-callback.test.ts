@@ -5,7 +5,7 @@
  * /api/auth/facebook/vinsmoke-callback with `code` + a
  * `fbuploadpro:`-prefixed signed state. This route strips the prefix,
  * verifies the signature, exchanges the code with the global app
- * secret from env, gates on the global seven scopes, and runs the
+ * secret from env, gates on the global eight scopes, and runs the
  * shared post-token completion. Negative controls: a missing prefix,
  * a tampered state, a wrong redirect URI, and a missing global app
  * must all fail without saving anything.
@@ -27,13 +27,14 @@ const TEST_ENCRYPTION_KEY =
 const VINSMOKE_CALLBACK_URL =
   'https://app.vinsmokemedia.online/integrations/social/facebook';
 
-const ALL_SEVEN_GRANTED = [
+const ALL_EIGHT_GRANTED = [
   { permission: 'pages_show_list', status: 'granted' },
   { permission: 'pages_read_engagement', status: 'granted' },
   { permission: 'pages_manage_posts', status: 'granted' },
   { permission: 'pages_manage_engagement', status: 'granted' },
   { permission: 'business_management', status: 'granted' },
   { permission: 'read_insights', status: 'granted' },
+  { permission: 'public_profile', status: 'granted' },
   { permission: 'pages_read_user_content', status: 'granted' },
 ];
 
@@ -88,8 +89,7 @@ describe('Facebook Vinsmoke central callback (spec 313)', () => {
   }
 
   function mockGraphSuccess(
-    permissions: Array<{ permission: string; status: string }> = ALL_SEVEN_GRANTED,
-    profile: Record<string, unknown> = { id: 'fb_user_10928374', name: 'Alex Professional' }
+    permissions: Array<{ permission: string; status: string }> = ALL_EIGHT_GRANTED
   ) {
     const fetchMock = vi
       .fn()
@@ -114,7 +114,10 @@ describe('Facebook Vinsmoke central callback (spec 313)', () => {
         )
       )
       .mockResolvedValueOnce(
-        new Response(JSON.stringify(profile), { status: 200 })
+        new Response(
+          JSON.stringify({ id: 'fb_user_10928374', name: 'Alex Professional' }),
+          { status: 200 }
+        )
       )
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ data: permissions }), { status: 200 })
@@ -198,35 +201,9 @@ describe('Facebook Vinsmoke central callback (spec 313)', () => {
     expect(exchangeUrl.searchParams.get('code')).toBe('bridge_code_123');
   });
 
-  it('saves an id-only /me profile with the Facebook id as the display name (spec 317)', async () => {
-    // Without public_profile /me returns only the id — no name,
-    // picture, gender, or link — and the permissions list carries no
-    // public_profile entry either. The connect must still complete:
-    // display_name falls back to the id and avatar_url stays null.
-    const fetchMock = mockGraphSuccess(ALL_SEVEN_GRANTED, { id: 'fb_user_10928374' });
-    const mock = makeSupabaseMock();
-    const state = await bridgeState();
-    const req = new NextRequest(
-      `http://localhost:3000/api/auth/facebook/vinsmoke-callback?code=bridge_code_123&state=${encodeURIComponent(state)}`,
-      { headers: { cookie: validSessionCookie } }
-    );
-
-    const res = await handleVinsmokeCallback(req, mock.client);
-    expect(res.status).toBe(307);
-    const location = res.headers.get('location')!;
-    expect(location).toBe(
-      'http://localhost:3000/tenant/acme/accounts?connected=1&accountName=fb_user_10928374'
-    );
-    expect(mock.upsertCalls).toBe(1);
-    expect(mock.upsertPayload?.display_name).toBe('fb_user_10928374');
-    expect(mock.upsertPayload?.external_account_id).toBe('fb_user_10928374');
-    expect(mock.upsertPayload?.avatar_url).toBeNull();
-    expect(fetchMock).toHaveBeenCalledTimes(4);
-  });
-
-  it('gates on the global seven: a BYOC-six permission list is rejected', async () => {
+  it('gates on the global eight: a BYOC-seven permission list is rejected', async () => {
     mockGraphSuccess(
-      ALL_SEVEN_GRANTED.filter(
+      ALL_EIGHT_GRANTED.filter(
         (entry) => entry.permission !== 'pages_read_user_content'
       )
     );
