@@ -811,6 +811,30 @@ else
   exit 1
 fi
 
+# ORDERING (test run 4, 2026-12-11): the control claim MUST run
+# BEFORE the control plan. EXPLAIN (ANALYZE) executes the full
+# read path and pulls the probe's heap pages into shared_buffers
+# + the OS page cache; the claim timed after it measured 2.3 s
+# warm, not the live cold 11.8-12.8 s. The first claim call is
+# the cold measurement live mirrors (Supabase's shared tenancy
+# evicts the heap pages between calls).
+# --- CONTROL: time the 312 definitions on this fixture (must be slow) ---
+# The 312 LATERAL form must measure multi-second here, mirroring live
+# 11.8-12.8 s. If it is fast, the fixture is not live-shaped (whatever
+# the shape/bloat percentages say) and the test FAILS — the fixture
+# must prove it can catch the bug before the new claim's timings mean
+# anything.
+echo "--- control timing (312 definitions, no covering index) ---"
+time_claim PSQL_C claim_tiktok_buffer_downloads 30 control-tiktok-1
+CONTROL_MS="$(cat /tmp/adu-claim-315-timing-control-tiktok-1.txt)"
+echo "control: 312 claim = ${CONTROL_MS} ms (must be multi-second > 4000 ms, mirroring live 11.8-12.8 s)"
+if awk "BEGIN { exit !($CONTROL_MS > 4000) }"; then
+  echo "control passed: 312 claim is multi-second (${CONTROL_MS} ms) on this fixture — the fixture can catch the bug"
+else
+  echo "CONTROL FAILED: 312 claim took only ${CONTROL_MS} ms on this fixture — the fixture is not live-shaped (expected multi-second, mirroring live 11.8-12.8 s)"
+  exit 1
+fi
+
 # --- CONTROL PLAN: probe rows examined on this fixture -----------------
 # The control's probe must churn heap rows (the ~1.27M heap rows the
 # diagnosis measured live: ~453 rows examined per config x ~2,806
@@ -893,23 +917,18 @@ if [ "$CONTROL_PROBE_TOTAL" -lt 1000000 ]; then
   exit 1
 fi
 echo "control plan passed: probe churns ${CONTROL_PROBE_TOTAL} heap rows"
-
-# --- CONTROL: time the 312 definitions on this fixture (must be slow) ---
-# The 312 LATERAL form must measure multi-second here, mirroring live
-# 11.8-12.8 s. If it is fast, the fixture is not live-shaped (whatever
-# the shape/bloat percentages say) and the test FAILS — the fixture
-# must prove it can catch the bug before the new claim's timings mean
-# anything.
-echo "--- control timing (312 definitions, no covering index) ---"
-time_claim PSQL_C claim_tiktok_buffer_downloads 30 control-tiktok-1
-CONTROL_MS="$(cat /tmp/adu-claim-315-timing-control-tiktok-1.txt)"
-echo "control: 312 claim = ${CONTROL_MS} ms (must be multi-second > 4000 ms, mirroring live 11.8-12.8 s)"
-if awk "BEGIN { exit !($CONTROL_MS > 4000) }"; then
-  echo "control passed: 312 claim is multi-second (${CONTROL_MS} ms) on this fixture — the fixture can catch the bug"
+# The control plan's own execution time is a second control measure:
+# the mirrored read CTEs ARE the claim's read path, executed cold
+# here (before any warm-up). It must be multi-second, mirroring live.
+CONTROL_PLAN_MS="$(grep -o 'Execution Time: [0-9.]* ms' /tmp/adu-claim-315-plan-control.txt | awk '{print $3}')"
+echo "control plan execution time: ${CONTROL_PLAN_MS:-?} ms (live claim: 11,800-12,800 ms)"
+if [ -z "$CONTROL_PLAN_MS" ] || awk "BEGIN { exit !($CONTROL_PLAN_MS > 4000) }"; then
+  echo "control plan time passed: read path is multi-second (${CONTROL_PLAN_MS} ms) on this fixture"
 else
-  echo "CONTROL FAILED: 312 claim took only ${CONTROL_MS} ms on this fixture — the fixture is not live-shaped (expected multi-second, mirroring live 11.8-12.8 s)"
+  echo "CONTROL PLAN FAILED: read path took only ${CONTROL_PLAN_MS} ms, expected multi-second — the fixture does not reproduce the live cost"
   exit 1
 fi
+
 
 # --- apply the forward migration, time the NEW claim ----------------------
 PSQL_C_FILE "$STAGE/forward.sql"
