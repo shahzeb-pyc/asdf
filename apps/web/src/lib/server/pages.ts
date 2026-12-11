@@ -1768,11 +1768,16 @@ export async function getScheduleHubStats(
     };
   }
 
+  // Spec 321: bare SupabaseClient, the ADU hub-stats pattern
+  // (adu.ts loadAduConfigCounts, auto-download-upload route.ts) —
+  // the contracts Database.Functions type only declares three
+  // functions, so a Database-typed client rejects this RPC's args
+  // at compile time even though the function exists in the DB.
   const supabase = (
     input.dbClient && 'from' in input.dbClient
       ? input.dbClient
       : getSupabaseAdminClient()
-  ) as SupabaseClient<Database> | null;
+  ) as SupabaseClient | null;
   if (!supabase) throw httpError(500, 'Database service unavailable');
   const { data, error } = await supabase.rpc('schedule_hub_stats', {
     p_workspace_id: workspaceId,
