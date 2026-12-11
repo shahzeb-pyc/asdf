@@ -128,12 +128,13 @@ function renderShell(search: string) {
     queryClient.setQueryData(
       tenant.pages.listPage({
         page: 1,
-        limit: 30,
+        limit: 50,
         search: '',
         status: 'all',
         account,
+        sort: 'attention',
       }),
-      { pages, total, page: 1, limit: 30, totalPages: 1, attentionTotal: 0 }
+      { pages, total, page: 1, limit: 50, totalPages: 1, attentionTotal: 0 }
     );
   };
   seedPages('all', sixPages, sixPages.length);

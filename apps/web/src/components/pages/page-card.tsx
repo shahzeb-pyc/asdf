@@ -52,6 +52,13 @@ export interface FacebookPageItem {
   startingFollowers: number;
   currentFollowers: number;
   followersGained: number;
+  /**
+   * The list view's duplicate of `currentFollowers` (the server
+   * `FacebookPageViewSchema` requires it). The card reads
+   * `currentFollowers`; this field exists so fixtures and server
+   * payloads typed as this view stay schema-valid.
+   */
+  followersCount?: number | undefined;
   status: FacebookPageStatus;
   tasks?: string[] | undefined;
   /**

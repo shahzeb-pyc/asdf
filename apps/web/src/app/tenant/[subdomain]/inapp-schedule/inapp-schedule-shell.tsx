@@ -460,6 +460,11 @@ export function InAppScheduleShell({ subdomain }: Readonly<InAppScheduleShellPro
       if (!p.accountDisplayName || knownNames.has(p.accountDisplayName)) {
         continue;
       }
+      // Spec 321: dedupe by name — fifty pages under one account
+      // must offer that account once, not fifty identical options
+      // (the shared Select keys options by value, so duplicates
+      // also warn and can confuse selection).
+      knownNames.add(p.accountDisplayName);
       options.push({
         value: p.accountDisplayName,
         label: p.accountDisplayName,
