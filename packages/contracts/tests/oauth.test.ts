@@ -223,4 +223,12 @@ describe('Facebook OAuth Contracts & State Signing', () => {
       profileWithMetadata
     );
   });
+
+  it('should accept an id-only profile (spec 317: /me without public_profile returns no name)', () => {
+    // Without the public_profile scope /me returns only the id. The
+    // schema must not reject the profile — the callback falls back
+    // to the id as the display name.
+    const idOnly = { id: '1000123456789' };
+    expect(FacebookUserProfileResponseSchema.parse(idOnly)).toEqual(idOnly);
+  });
 });

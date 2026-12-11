@@ -63,7 +63,10 @@ export type FacebookTokenExchangeResponse = z.infer<
 
 export const FacebookUserProfileResponseSchema = z.object({
   id: z.string().min(1),
-  name: z.string().min(1),
+  // Spec 317: `name` is optional — without the `public_profile`
+  // scope /me returns only the id. The callback falls back to the
+  // id as the display name; the schema must not reject the profile.
+  name: z.string().min(1).optional(),
   gender: z.string().max(50).nullable().optional(),
   link: z.string().url().nullable().optional(),
   picture: z

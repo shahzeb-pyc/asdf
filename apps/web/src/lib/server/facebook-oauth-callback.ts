@@ -757,7 +757,7 @@ export interface CompleteFacebookOAuthConnectArgs {
   appSecret: string;
   /** redirect_uri the code was issued for; must match the authorise request exactly. */
   redirectUri: string;
-  /** Scopes the account must have granted — global 8 or BYOC 7, per the app used. */
+  /** Scopes the account must have granted — global 7 or BYOC 7, per the app used. */
   requiredScopes: readonly RequiredFacebookScope[];
   env: FacebookCallbackEnvConfig;
 }
@@ -869,11 +869,18 @@ export async function completeFacebookOAuthConnect(
       );
     }
     const meJson = await meRes.json();
-    const meProfile = FacebookUserProfileResponseSchema.parse(meJson);
+    const parsedProfile = FacebookUserProfileResponseSchema.parse(meJson);
+    // Spec 317: without `public_profile` /me returns only the id —
+    // no name, picture, gender, or link. The connect must still
+    // complete: the display name falls back to the Facebook id, and
+    // picture/gender/link already fall back to null in the upsert.
+    // Normalised once here so every downstream use (save, redirect
+    // name params, reconnect check) sees a guaranteed name.
+    const meProfile = { ...parsedProfile, name: parsedProfile.name ?? parsedProfile.id };
 
     // 4b. Hard scope rejection: before saving anything, confirm the
     // account granted all requested scopes for the app that issued
-    // the code (global eight on the bridge, BYOC seven on a
+    // the code (global seven on the bridge, BYOC seven on a
     // workspace's own app). A missing or declined scope saves
     // nothing and redirects to the rejection banner. If the
     // permissions check itself fails, the outcome is unknown —
