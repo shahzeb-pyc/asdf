@@ -123,8 +123,7 @@ begin
   ),
   -- The first pending row per config, as a LATERAL ... LIMIT 1 lookup
   -- over hungry configs only. This replaces 310's three-step grouped
-  -- pass (max_created -> min_rank -> first_pending), which degenerated
-  -- on live data shape: 99.4% of pending rows share their config's
+  -- pass, which degenerated on live data shape: 99.4% of pending rows share their config's
   -- maximum created_at, so the grouped passes aggregated ~1.86M rows
   -- instead of a handful, and MIN/MAX cannot short-circuit the way
   -- LIMIT 1 does. Each probe seeks the existing index
