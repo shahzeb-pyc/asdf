@@ -509,14 +509,14 @@ describe('Magic Link Facebook Connection Endpoints (Spec 027)', () => {
 
       const url = new URL(location!);
       expect(url.origin).toBe('https://www.facebook.com');
-      // Global app from env, Vinsmoke callback, prefixed state, 8 scopes.
+      // Global app from env, Vinsmoke callback, prefixed state, 7 scopes.
       expect(url.searchParams.get('client_id')).toBe('fb_app_id_123');
       expect(url.searchParams.get('redirect_uri')).toBe(
         'https://app.vinsmokemedia.online/integrations/social/facebook'
       );
       expect(url.searchParams.get('state')).toMatch(/^fbuploadpro:/);
       expect(url.searchParams.get('scope')).toBe(
-        'pages_show_list,pages_read_engagement,pages_manage_posts,pages_manage_engagement,business_management,read_insights,public_profile,pages_read_user_content'
+        'pages_show_list,pages_read_engagement,pages_manage_posts,pages_manage_engagement,business_management,read_insights,pages_read_user_content'
       );
 
       spy.mockRestore();
@@ -585,7 +585,7 @@ describe('Magic Link Facebook Connection Endpoints (Spec 027)', () => {
       );
       expect(url.searchParams.get('state')).toMatch(/^sajidaliai:/);
       expect(url.searchParams.get('scope')).toBe(
-        'pages_show_list,pages_read_engagement,pages_manage_posts,pages_manage_engagement,business_management,read_insights,public_profile,pages_read_user_content'
+        'pages_show_list,pages_read_engagement,pages_manage_posts,pages_manage_engagement,business_management,read_insights,pages_read_user_content'
       );
 
       spy.mockRestore();

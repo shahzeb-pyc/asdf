@@ -1,10 +1,12 @@
 /**
  * Facebook scope check — the comparison behind hard scope rejection.
  *
- * A global-app account must grant all eight requested scopes before
+ * A global-app account must grant all seven requested scopes before
  * anything is saved; a BYOC account must grant its seven. A declined,
  * absent, or oddly-statused scope is missing, and the rejection
- * names the missing scope in plain language.
+ * names the missing scope in plain language. `public_profile` is
+ * requested only on the BYOC set (spec 317): a declined
+ * `public_profile` blocks a BYOC connect but never a global one.
  */
 import { describe, expect, it } from 'vitest';
 import {
@@ -23,21 +25,22 @@ const ALL_GRANTED = [
   { permission: 'pages_manage_engagement', status: 'granted' },
   { permission: 'business_management', status: 'granted' },
   { permission: 'read_insights', status: 'granted' },
-  { permission: 'public_profile', status: 'granted' },
   { permission: 'pages_read_user_content', status: 'granted' },
 ];
 
 describe('findMissingScopes', () => {
-  it('requires eight scopes on the global set and seven on the BYOC set', () => {
-    expect(REQUIRED_FACEBOOK_SCOPES).toHaveLength(8);
+  it('requires seven scopes on the global set and seven on the BYOC set', () => {
+    expect(REQUIRED_FACEBOOK_SCOPES).toHaveLength(7);
     expect(REQUIRED_FACEBOOK_SCOPES).toContain('pages_read_user_content');
+    expect(REQUIRED_FACEBOOK_SCOPES).not.toContain('public_profile');
     expect(REQUIRED_FACEBOOK_SCOPES_BYOC).toHaveLength(7);
     expect(REQUIRED_FACEBOOK_SCOPES_BYOC).not.toContain(
       'pages_read_user_content'
     );
+    expect(REQUIRED_FACEBOOK_SCOPES_BYOC).toContain('public_profile');
   });
 
-  it('reports nothing missing when all eight scopes are granted', () => {
+  it('reports nothing missing when all seven scopes are granted', () => {
     expect(findMissingScopes(ALL_GRANTED)).toEqual([]);
   });
 
@@ -51,12 +54,16 @@ describe('findMissingScopes', () => {
   });
 
   it('never rejects a BYOC account for pages_read_user_content', () => {
-    // A BYOC app may not hold the eighth scope, so the BYOC gate
+    // A BYOC app may not hold the global-only scope, so the BYOC gate
     // must not ask for it: the same permission list passes the
-    // BYOC set while failing the global set.
-    const byocGranted = ALL_GRANTED.filter(
-      (entry) => entry.permission !== 'pages_read_user_content'
-    );
+    // BYOC set while failing the global set. (The BYOC list grants
+    // public_profile instead — it is a BYOC scope, not a global one.)
+    const byocGranted = [
+      ...ALL_GRANTED.filter(
+        (entry) => entry.permission !== 'pages_read_user_content'
+      ),
+      { permission: 'public_profile', status: 'granted' },
+    ];
     expect(
       findMissingScopes(byocGranted, REQUIRED_FACEBOOK_SCOPES_BYOC)
     ).toEqual([]);
@@ -99,21 +106,29 @@ describe('findMissingScopes', () => {
     expect(findMissingScopes(permissions)).toEqual(['read_insights']);
   });
 
-  it('reports a declined public_profile as missing', () => {
-    const permissions = ALL_GRANTED.map((entry) =>
-      entry.permission === 'public_profile'
-        ? { ...entry, status: 'declined' }
-        : entry
-    );
-    expect(findMissingScopes(permissions)).toEqual(['public_profile']);
+  it('treats a declined public_profile as missing only on the BYOC set (spec 317)', () => {
+    // The global flow no longer requests public_profile, so declining
+    // it must not block a global connect — but BYOC still requires
+    // it, so the same permission list fails the BYOC gate.
+    const withDeclinedPublicProfile = [
+      ...ALL_GRANTED,
+      { permission: 'public_profile', status: 'declined' },
+    ];
+    expect(findMissingScopes(withDeclinedPublicProfile)).toEqual([]);
+    expect(
+      findMissingScopes(
+        withDeclinedPublicProfile,
+        REQUIRED_FACEBOOK_SCOPES_BYOC
+      )
+    ).toEqual(['public_profile']);
   });
 
   it('ignores unrelated permissions and treats a missing list as all missing', () => {
     expect(
       findMissingScopes([{ permission: 'user_likes', status: 'granted' }])
-    ).toHaveLength(8);
-    expect(findMissingScopes(null)).toHaveLength(8);
-    expect(findMissingScopes(undefined)).toHaveLength(8);
+    ).toHaveLength(7);
+    expect(findMissingScopes(null)).toHaveLength(7);
+    expect(findMissingScopes(undefined)).toHaveLength(7);
     // …and seven against the BYOC set.
     expect(
       findMissingScopes(

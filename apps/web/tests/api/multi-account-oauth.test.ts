@@ -811,6 +811,9 @@ describe('Multi-Account Facebook OAuth Connection (User Story 1 - T059 & Spec 03
   });
 
   it('rejects a first connect when public_profile is declined: nothing saved, redirect names public_profile', async () => {
+    // BYOC still requires public_profile (spec 317 scope correction:
+    // only the global bridge flow drops it), so a declined
+    // public_profile still blocks a BYOC connect.
     const statePayload = {
       tenantSubdomain: 'acme',
       userId,
