@@ -1,10 +1,13 @@
 /**
  * Facebook account-connect scope check (Facebook App settings fixes).
  *
- * The connect initiators request exactly these seven scopes; the
- * callback must refuse to save an account that did not grant all of
- * them. This module is pure (no fetch, no DB) so the comparison and
- * the user-facing copy are unit-testable: the callback owns the
+ * Two scope sets exist (spec 313): the GLOBAL app (Vinsmoke Media)
+ * requests eight scopes, and a BYOC workspace's own app requests
+ * seven — its own app may not hold `pages_read_user_content`.
+ * The connect initiators request the set for the app in use, and the
+ * callback refuses to save an account that did not grant all of
+ * that set. This module is pure (no fetch, no DB) so the comparison
+ * and the user-facing copy are unit-testable: the callback owns the
  * Graph call, this module owns what "granted" means and how a
  * rejection reads.
  *
@@ -14,7 +17,20 @@
  * fail-open: an unknown status never counts as granted.
  */
 
+/** Scopes requested (and required) on the global-app bridge flow. */
 export const REQUIRED_FACEBOOK_SCOPES = [
+  'pages_show_list',
+  'pages_read_engagement',
+  'pages_manage_posts',
+  'pages_manage_engagement',
+  'business_management',
+  'read_insights',
+  'public_profile',
+  'pages_read_user_content',
+] as const;
+
+/** Scopes requested (and required) when a workspace uses its own app. */
+export const REQUIRED_FACEBOOK_SCOPES_BYOC = [
   'pages_show_list',
   'pages_read_engagement',
   'pages_manage_posts',
@@ -35,6 +51,7 @@ export const FACEBOOK_SCOPE_PLAIN_NAMES: Record<RequiredFacebookScope, string> =
   business_management: 'managing your business',
   read_insights: 'reading Page insights',
   public_profile: 'viewing your public profile',
+  pages_read_user_content: 'reading Page posts and content',
 };
 
 export interface FacebookPermissionEntry {
@@ -50,12 +67,16 @@ function isRequiredScope(value: unknown): value is RequiredFacebookScope {
 }
 
 /**
- * Scopes from the required seven that are not granted in the
+ * Scopes from the required set that are not granted in the
  * /me/permissions list. Entries for other permissions are ignored;
- * duplicates do not change the result.
+ * duplicates do not change the result. The set to check against
+ * defaults to the global eight (spec 313); BYOC flows pass
+ * REQUIRED_FACEBOOK_SCOPES_BYOC so a BYOC connect is never
+ * rejected for a scope its own app was never asked for.
  */
 export function findMissingScopes(
-  permissions: readonly FacebookPermissionEntry[] | null | undefined
+  permissions: readonly FacebookPermissionEntry[] | null | undefined,
+  requiredScopes: readonly RequiredFacebookScope[] = REQUIRED_FACEBOOK_SCOPES
 ): RequiredFacebookScope[] {
   const granted = new Set<string>();
   if (Array.isArray(permissions)) {
@@ -69,7 +90,7 @@ export function findMissingScopes(
       }
     }
   }
-  return REQUIRED_FACEBOOK_SCOPES.filter((scope) => !granted.has(scope));
+  return requiredScopes.filter((scope) => !granted.has(scope));
 }
 
 /** Keep only recognised scope names from a redirect `missing` param. */

@@ -424,9 +424,11 @@ describe('Magic Link Facebook Connection Endpoints (Spec 027)', () => {
       spy.mockRestore();
     });
 
-    it('redirects to error page if neither BYOC nor process.env.FACEBOOK_APP_ID is configured', async () => {
-      const savedEnv = process.env.FACEBOOK_APP_ID;
+    it('redirects to error page if neither BYOC nor the global app is configured', async () => {
+      const savedAppId = process.env.FACEBOOK_APP_ID;
+      const savedAppSecret = process.env.FACEBOOK_APP_SECRET;
       delete process.env.FACEBOOK_APP_ID;
+      delete process.env.FACEBOOK_APP_SECRET;
 
       const now = Math.floor(Date.now() / 1000);
       const magicToken = await signMagicLinkToken(
@@ -450,7 +452,143 @@ describe('Magic Link Facebook Connection Endpoints (Spec 027)', () => {
         'http://localhost:3000/connect/facebook/error?reason=app_not_configured'
       );
 
-      process.env.FACEBOOK_APP_ID = savedEnv;
+      process.env.FACEBOOK_APP_ID = savedAppId;
+      process.env.FACEBOOK_APP_SECRET = savedAppSecret;
+    });
+
+    it('uses the global app via the bridge when no BYOC row exists (spec 313)', async () => {
+      const now = Math.floor(Date.now() / 1000);
+      const magicToken = await signMagicLinkToken(
+        {
+          tenantSubdomain: 'global-only',
+          userId,
+          nonce: 'test_nonce_global_123',
+          iat: now,
+          exp: now + 900,
+        },
+        TEST_SECRET
+      );
+
+      const authModule = await import('../../src/lib/auth/clients');
+      const mockSupabase = {
+        from: vi.fn((table: string) => {
+          if (table === 'workspaces') {
+            return {
+              select: vi.fn().mockReturnThis(),
+              eq: vi.fn().mockReturnThis(),
+              maybeSingle: vi.fn().mockResolvedValue({
+                data: { id: 'workspace-global-only-id' },
+                error: null,
+              }),
+            };
+          }
+          if (table === 'platform_credentials') {
+            return {
+              select: vi.fn().mockReturnThis(),
+              eq: vi.fn().mockReturnThis(),
+              maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+            };
+          }
+          return {
+            select: vi.fn().mockReturnThis(),
+            eq: vi.fn().mockReturnThis(),
+            maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+          };
+        }),
+      };
+      const spy = vi.spyOn(authModule, 'getSupabaseAdminClient').mockReturnValue(mockSupabase as any);
+
+      const req = new NextRequest(
+        `http://localhost:3000/connect/facebook?token=${magicToken}`
+      );
+      const res = await forwardMagicLink(req);
+
+      expect(res.status).toBe(307);
+      const location = res.headers.get('location');
+      expect(location).toBeDefined();
+
+      const url = new URL(location!);
+      expect(url.origin).toBe('https://www.facebook.com');
+      // Global app from env, Vinsmoke callback, prefixed state, 8 scopes.
+      expect(url.searchParams.get('client_id')).toBe('fb_app_id_123');
+      expect(url.searchParams.get('redirect_uri')).toBe(
+        'https://app.vinsmokemedia.online/integrations/social/facebook'
+      );
+      expect(url.searchParams.get('state')).toMatch(/^fbuploadpro:/);
+      expect(url.searchParams.get('scope')).toBe(
+        'pages_show_list,pages_read_engagement,pages_manage_posts,pages_manage_engagement,business_management,read_insights,public_profile,pages_read_user_content'
+      );
+
+      spy.mockRestore();
+    });
+
+    it('uses the sajidaliai: marker on a white-label host (spec 313)', async () => {
+      const now = Math.floor(Date.now() / 1000);
+      const magicToken = await signMagicLinkToken(
+        {
+          tenantSubdomain: 'global-only',
+          userId,
+          nonce: 'test_nonce_global_wl_123',
+          iat: now,
+          exp: now + 900,
+        },
+        TEST_SECRET
+      );
+
+      const authModule = await import('../../src/lib/auth/clients');
+      const mockSupabase = {
+        from: vi.fn((table: string) => {
+          if (table === 'workspaces') {
+            return {
+              select: vi.fn().mockReturnThis(),
+              eq: vi.fn().mockReturnThis(),
+              maybeSingle: vi.fn().mockResolvedValue({
+                data: { id: 'workspace-global-only-id' },
+                error: null,
+              }),
+            };
+          }
+          if (table === 'platform_credentials') {
+            return {
+              select: vi.fn().mockReturnThis(),
+              eq: vi.fn().mockReturnThis(),
+              maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+            };
+          }
+          return {
+            select: vi.fn().mockReturnThis(),
+            eq: vi.fn().mockReturnThis(),
+            maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+          };
+        }),
+      };
+      const spy = vi.spyOn(authModule, 'getSupabaseAdminClient').mockReturnValue(mockSupabase as any);
+
+      const req = new NextRequest(
+        `https://app.sajidaliai.online/connect/facebook?token=${magicToken}`,
+        // Host header passed explicitly (see the direct-initiator
+        // white-label test): `new NextRequest(url)` does not
+        // synthesise it in the test env.
+        { headers: { host: 'app.sajidaliai.online' } }
+      );
+      const res = await forwardMagicLink(req);
+
+      expect(res.status).toBe(307);
+      const location = res.headers.get('location');
+      expect(location).toBeDefined();
+
+      const url = new URL(location!);
+      expect(url.origin).toBe('https://www.facebook.com');
+      expect(url.searchParams.get('client_id')).toBe('fb_app_id_123');
+      expect(url.searchParams.get('redirect_uri')).toBe(
+        'https://app.vinsmokemedia.online/integrations/social/facebook'
+      );
+      expect(url.searchParams.get('state')).toMatch(/^sajidaliai:/);
+      expect(url.searchParams.get('scope')).toBe(
+        'pages_show_list,pages_read_engagement,pages_manage_posts,pages_manage_engagement,business_management,read_insights,public_profile,pages_read_user_content'
+      );
+
+      spy.mockRestore();
     });
   });
 

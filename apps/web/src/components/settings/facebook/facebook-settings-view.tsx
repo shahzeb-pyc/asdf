@@ -237,11 +237,14 @@ export function FacebookSettingsView({ subdomain }: Readonly<FacebookSettingsVie
   // connected (mockup screen 3), even though the form is showing. The
   // description follows the mockup per state: edit mode gets its own
   // line; every other state keeps the §5.2 sentences verbatim.
+  // Spec 313: adding your own app is optional — without it, accounts
+  // connect through the shared Facebook app, so the unconnected
+  // description must not present BYOC as a prerequisite.
   const headerDescription = isEditMode
     ? 'Edit your saved Facebook app details.'
     : isConnectedState
       ? 'Your Facebook app is connected.'
-      : 'Link your Facebook app to start publishing from this workspace.';
+      : 'Optional: use your own Facebook app for this workspace instead of the shared app.';
 
   return (
     <div className="flex w-full max-w-4xl flex-col gap-6">
@@ -249,7 +252,7 @@ export function FacebookSettingsView({ subdomain }: Readonly<FacebookSettingsVie
         <Banner
           variant="warning"
           data-testid="byoc-reconnect-notice"
-          title="To reconnect accounts, add your App ID and App Secret below and then reconnect."
+          title="You can reconnect your accounts now — no app details are needed. Add your App ID and App Secret below only if you want to use your own Facebook app."
         />
       )}
 

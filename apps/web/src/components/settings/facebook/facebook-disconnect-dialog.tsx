@@ -13,10 +13,10 @@
  *
  * Disconnect behaviour (Shahzeb's 2026-10-16 decision, preserved
  * exactly): Disconnect removes ONLY the App ID and App Secret from
- * the workspace; access tokens stay intact and posting continues;
- * the user cannot reconnect or connect new accounts until new
- * details are added. The dialog body states that consequence in
- * full, verbatim from §5.2.
+ * the workspace; access tokens stay intact and posting continues.
+ * Spec 313: reconnecting and new accounts now fall back to the
+ * shared Facebook app instead of being blocked until new details
+ * are added. The dialog body states that consequence in full.
  *
  * The confirm action is async: the click's default (Radix's
  * auto-close) is prevented so the dialog stays open while the
@@ -70,8 +70,9 @@ export function FacebookDisconnectDialog({
           </AlertDialogTitle>
           <AlertDialogDescription>
             Your App ID and App Secret will be removed from this workspace. Your
-            connected accounts and posting will continue to work, but you will not be
-            able to reconnect or add new accounts until you add new details.
+            connected accounts and posting will continue to work. Reconnecting
+            and new accounts will use the shared Facebook app unless you add
+            your own details again.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

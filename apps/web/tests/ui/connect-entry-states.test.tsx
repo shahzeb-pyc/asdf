@@ -78,10 +78,10 @@ describe('connect error page (spec 136 §3.4, OD-136-4 default map)', () => {
     );
     expect(getConnectErrorCopy('missing_token').title).toBe('Connection Link Invalid');
     expect(getConnectErrorCopy('app_not_configured').title).toBe(
-      'Facebook App Not Configured'
+      'Facebook Connect Unavailable'
     );
     expect(getConnectErrorCopy('credentials_required').title).toBe(
-      'Facebook App Not Configured'
+      'Facebook Connect Unavailable'
     );
     // Only genuinely unknown reasons fall through to the default copy.
     for (const reason of [null, undefined]) {

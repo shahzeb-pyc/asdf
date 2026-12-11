@@ -84,7 +84,6 @@ import {
 } from '@fbuploadpro/contracts';
 import { api, buildTenantApiPath, isApiError } from '@/lib/api';
 import { ListFacebookAccountsResponseSchema } from '@/lib/api/schemas/accounts';
-import { ByocSettingsResponseSchema } from '@/lib/api/schemas/settings';
 import { Button } from '@/components/shared/ui/button';
 import { Checkbox } from '@/components/shared/ui/checkbox';
 import { Input } from '@/components/shared/ui/input';
@@ -96,7 +95,6 @@ import { buildDirectConnectUrl } from '@/components/accounts/connect-account-mod
 import { getUserInitials } from '@/lib/user-initials';
 import {
   buildAccountsHref,
-  buildSettingsFacebookHref,
 } from '@/components/pages/add-page-helpers';
 import { MediaLibraryPicker } from '@/components/pages/dedicated/create-posts/media-library-picker';
 import { cn } from '@/lib/utils';
@@ -402,15 +400,6 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
         signal,
       }),
   });
-  const byocQuery = useQuery({
-    queryKey: ['publish-now', 'byoc', subdomain],
-    queryFn: ({ signal }) =>
-      api.get(buildTenantApiPath(subdomain, '/settings/byoc'), {
-        schema: ByocSettingsResponseSchema,
-        signal,
-      }),
-  });
-
   const accounts = React.useMemo<FacebookAccountItem[]>(
     () => (accountsQuery.data?.accounts ?? []) as FacebookAccountItem[],
     [accountsQuery.data]
@@ -434,13 +423,6 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
       acc.displayName.toLowerCase().includes(query)
     );
   }, [activeAccounts, accountSearchQuery]);
-  const facebookAppConfigured = byocQuery.data
-    ? Boolean(byocQuery.data.fbAppId && byocQuery.data.hasSecret)
-    : undefined;
-  const showMissingAppGuidance =
-    view === 'accounts' &&
-    facebookAppConfigured === false &&
-    activeAccounts.length === 0;
 
   const allPages = React.useMemo<PublishNowSelectedPage[]>(
     () => groups.flatMap((group) => group.pages),
@@ -1246,25 +1228,6 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
 
             {view === 'accounts' && (
               <div className="rounded-2xl border border-line bg-subtle p-4 sm:p-6">
-                {showMissingAppGuidance && (
-                  <div
-                    data-testid="facebook-app-guidance"
-                    className="mb-4 rounded-sm border border-link/25 bg-link/10 px-3 py-2.5 text-body leading-body text-ink"
-                  >
-                    <p className="mb-1">
-                      Before you can connect an account, add your Facebook App
-                      ID and App Secret in Workspace Settings, under Facebook.
-                      Then come back here to connect your account.
-                    </p>
-                    <Link
-                      href={buildSettingsFacebookHref(subdomain)}
-                      className="font-semibold text-link underline"
-                    >
-                      Add App ID and Secret in Settings
-                    </Link>
-                  </div>
-                )}
-
                 <div className="mb-6 flex items-center gap-3">
                   <h2 className="text-xl font-semibold text-ink">Select accounts</h2>
                 </div>

@@ -367,11 +367,9 @@ export function AddMirrorDialog({
               isLoadingAccounts={accountsQuery.isPending}
               activeAccounts={getActiveAccounts(accounts)}
               expiredAccounts={getExpiredAccounts(accounts)}
-              showMissingAppGuidance={false}
               onSelectAccount={handleSelectAccount}
               onReconnectAccount={handleReconnectAccount}
               onGoToAccounts={handleClose}
-              onGoToSettingsFacebook={handleClose}
             />
           )}
 

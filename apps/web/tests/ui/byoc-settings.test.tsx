@@ -314,7 +314,7 @@ describe('FacebookSettingsView — not connected', () => {
     ).toBe('not-connected');
     expect(document.querySelector('[data-slot="status-dot"]')).toBeNull();
     expect(
-      screen.getByText('Link your Facebook app to start publishing from this workspace.')
+      screen.getByText('Optional: use your own Facebook app for this workspace instead of the shared app.')
     ).toBeTruthy();
 
     // Step 1 — first connect only, with the video-guide placeholder above it.
@@ -413,7 +413,7 @@ describe('FacebookSettingsView — not connected', () => {
     renderView(NOT_CONNECTED);
     const notice = screen.getByTestId('byoc-reconnect-notice');
     expect(notice.textContent).toContain(
-      'To reconnect accounts, add your App ID and App Secret below and then reconnect.'
+      'You can reconnect your accounts now — no app details are needed. Add your App ID and App Secret below only if you want to use your own Facebook app.'
     );
   });
 
@@ -711,7 +711,7 @@ describe('FacebookSettingsView — disconnect dialog (OD-135-2a)', () => {
     );
     expect(
       screen.getByText(
-        /Your App ID and App Secret will be removed from this workspace\. Your connected accounts and posting will continue to work, but you will not be able to reconnect or add new accounts until you add new details\./
+        /Your App ID and App Secret will be removed from this workspace\. Your connected accounts and posting will continue to work\. Reconnecting and new accounts will use the shared Facebook app unless you add your own details again\./
       )
     ).toBeTruthy();
     expect(screen.getByTestId('fb-disconnect-keep-btn').textContent).toBe(

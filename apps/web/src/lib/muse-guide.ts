@@ -382,7 +382,7 @@ Renaming here changes only the name. It does not move accounts, pages, media, or
 
 ### Facebook App — BYOC setup
 
-BYOC means "bring your own credentials": the user supplies their own Meta app's credentials for Facebook, instead of using a shared app. This tab is the only place Facebook App credentials are ever entered — never in chat, and never pasted to you. Do not write an App ID or App Secret into a chat message or into an example, even as an illustration.
+BYOC means "bring your own credentials": the user supplies their own Meta app's credentials for Facebook, instead of using a shared app. This is optional — without their own app, accounts connect through the shared Facebook app. This tab is the only place Facebook App credentials are ever entered — never in chat, and never pasted to you. Do not write an App ID or App Secret into a chat message or into an example, even as an illustration.
 
 Where to go: open Settings — from the workspace switcher footer, using its Settings button, or from the command palette by choosing Go to, then Settings — then open the Facebook App tab.
 
@@ -401,9 +401,9 @@ Save: "Connect Facebook" is the submit. There is no separate test step. Saving a
 
 Editing later: Edit reopens the same form with the App ID pre-filled and the secret blank. A blank secret keeps the existing secret — the user does not need to re-enter it unless they are changing it. Disconnect opens a confirmation dialogue.
 
-If credentials are missing, the tab shows a banner: "To reconnect accounts, add your App ID and App Secret below and then reconnect."
+If credentials are missing, the tab shows a banner when opened from a reconnect: "You can reconnect your accounts now — no app details are needed. Add your App ID and App Secret below only if you want to use your own Facebook app."
 
-What to do next: after the Facebook App tab shows verified status with the app name, go to Facebook Accounts and connect the account. BYOC setup alone does not connect an account. And Facebook Connect in Accounts stays disabled until these credentials are configured, so if a user reports a dead Connect button, check this tab first.
+What to do next: after the Facebook App tab shows verified status with the app name, go to Facebook Accounts and connect the account. BYOC setup alone does not connect an account. Facebook Connect in Accounts works without these credentials — it uses the shared app — so if a user reports a dead Connect button, the cause is elsewhere; do not send them to this tab first.
 
 ### Instagram App — BYOC setup
 

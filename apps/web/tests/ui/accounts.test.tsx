@@ -24,10 +24,6 @@ import {
 } from '@/components/accounts/connect-account-modal';
 import { AccountsFilterBar } from '@/components/accounts/accounts-filter-bar';
 import {
-  ByocRequiredBanner,
-} from '@/components/accounts/accounts-banners';
-import { ByocConfigPromptModal } from '@/components/accounts/byoc-config-prompt-modal';
-import {
   computeAccountsSubtitle,
   isConnectGatedByMissingCredentials,
   filterAccountsList,
@@ -215,7 +211,7 @@ describe('Facebook Accounts UI Components (Spec 027, Spec 029 & Spec 031)', () =
       expect(hasAttribute('data-testid', 'empty-connect-button')).toBe(true);
     });
 
-    it('gates Connect with a visible reason and Settings link when the App ID and Secret are missing (Spec 109)', () => {
+    it('never disables Connect: the empty state always offers the connect action (Spec 313 — no BYOC gate)', () => {
       expect(
         isConnectGatedByMissingCredentials({
           isLoading: false,
@@ -245,31 +241,14 @@ describe('Facebook Accounts UI Components (Spec 027, Spec 029 & Spec 031)', () =
         })
       ).toBe(false);
 
-      const gated = render(
-        <AccountsEmptyState
-          onConnect={vi.fn()}
-          isConnectDisabled={true}
-          credentialsMissing={true}
-          settingsHref="/tenant/acme/settings?tab=byoc"
-        />
-      );
-      expect(gated.hasAttribute('data-testid', 'empty-connect-button')).toBe(true);
-      expect(gated.hasAttribute('disabled')).toBe(true);
+      // The predicate above is still the Instagram/Threads gate;
+      // the Facebook empty state itself never disables Connect,
+      // even with no BYOC details configured.
+      const empty = render(<AccountsEmptyState onConnect={vi.fn()} />);
+      expect(empty.hasAttribute('data-testid', 'empty-connect-button')).toBe(true);
+      expect(empty.hasAttribute('disabled')).toBe(false);
       expect(
-        gated.hasAttribute('data-testid', 'empty-connect-disabled-reason')
-      ).toBe(true);
-      expect(
-        gated.hasText('Add your Facebook App ID and App Secret first')
-      ).toBe(true);
-      expect(
-        gated.hasAttribute('data-testid', 'empty-connect-settings-link')
-      ).toBe(true);
-      expect(gated.html).toContain('href="/tenant/acme/settings?tab=byoc"');
-
-      const ungated = render(<AccountsEmptyState onConnect={vi.fn()} />);
-      expect(ungated.hasAttribute('disabled')).toBe(false);
-      expect(
-        ungated.hasAttribute('data-testid', 'empty-connect-disabled-reason')
+        empty.hasAttribute('data-testid', 'empty-connect-disabled-reason')
       ).toBe(false);
     });
   });
@@ -724,56 +703,15 @@ describe('Facebook Accounts UI Components (Spec 027, Spec 029 & Spec 031)', () =
     });
   });
 
-  describe('BYOC Check & Configuration Flow (Spec 037)', () => {
-    it('ByocRequiredBanner renders unboxed warning banner with direct link to Workspace Settings BYOC tab', () => {
-      const { hasAttribute, hasText, getAttribute } = render(
-        <ByocRequiredBanner subdomain="acme" />
-      );
-
-      expect(hasAttribute('data-testid', 'byoc-required-banner')).toBe(true);
-      expect(
-        hasText('Facebook App credentials are required before connecting accounts')
-      ).toBe(true);
-      expect(hasAttribute('data-testid', 'byoc-configure-link')).toBe(true);
-      expect(getAttribute('href')).toBe('/tenant/acme/settings?tab=byoc');
-    });
-
-    it('ByocConfigPromptModal renders advisory modal when open is true with link to settings', () => {
-      const onClose = vi.fn();
-      const openModal = renderBehavioural(
-        <ByocConfigPromptModal
-          subdomain="acme"
-          open={true}
-          onClose={onClose}
-        />
-      );
-
-      expect(screen.getByTestId('byoc-config-prompt-modal')).toBeTruthy();
-      expect(screen.getByTestId('byoc-prompt-title')).toBeTruthy();
-      expect(screen.getByText('Facebook App Credentials Required')).toBeTruthy();
-      expect(
-        screen.getByTestId('byoc-prompt-description').textContent
-      ).toContain(
-        'Before connecting Facebook accounts, your workspace must configure its Facebook App ID and App Secret.'
-      );
-      expect(screen.getByTestId('byoc-prompt-cancel-btn')).toBeTruthy();
-      expect(screen.getByTestId('byoc-prompt-settings-link')).toBeTruthy();
-      expect(
-        screen.getByTestId('byoc-prompt-settings-link').getAttribute('href')
-      ).toBe('/tenant/acme/settings?tab=byoc');
-
-      openModal.unmount();
-      renderBehavioural(
-        <ByocConfigPromptModal
-          subdomain="acme"
-          open={false}
-          onClose={onClose}
-        />
-      );
-      expect(screen.queryByTestId('byoc-config-prompt-modal')).toBeNull();
-    });
-
-    it('resolveOAuthRedirectNotice resolves credentials_required error into descriptive user warning', () => {
+  // Spec 313: Facebook connect no longer gates on BYOC — the
+  // ByocRequiredBanner and ByocConfigPromptModal are deleted, and
+  // `resolveConnectClick` is deleted with them. What stays is the
+  // OAuth-return notice handling: when the server fails loud with
+  // credentials_required (neither a BYOC row nor the global app
+  // exists), the notice must say so without presenting BYOC as a
+  // prerequisite.
+  describe('OAuth-return notices after the BYOC gate removal (Spec 313)', () => {
+    it('resolveOAuthRedirectNotice resolves credentials_required into a no-app-available warning, not a BYOC requirement', () => {
       const notice = resolveOAuthRedirectNotice(
         new URLSearchParams({
           error: 'credentials_required',
@@ -784,7 +722,7 @@ describe('Facebook Accounts UI Components (Spec 027, Spec 029 & Spec 031)', () =
       expect(notice).not.toBeNull();
       expect(notice?.notice.type).toBe('error');
       expect(notice?.notice.message).toBe(
-        'Facebook App credentials are required before connecting accounts. Please configure your App ID and Secret in Workspace Settings.'
+        'Facebook accounts can\u2019t be connected right now — no Facebook app is available for this workspace. The workspace owner can add their own Facebook App ID and Secret in Workspace Settings → Facebook.'
       );
       expect(notice?.keysToRemove).toEqual(['error', 'tab']);
     });

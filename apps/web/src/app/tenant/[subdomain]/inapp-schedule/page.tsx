@@ -8,14 +8,17 @@
  * `components/pages/inapp-schedule-helpers.ts` with their names and behaviour
  * preserved for the parity suites.
  *
- * Server-first pattern (spec 137 §3.2.4): the pages list, the
- * accounts list, and the BYOC status are fetched in parallel here
- * and dehydrated into the React Query cache the shell reads from —
- * zero fetch-on-mount for initial data. All three reads go through
- * the cookie-forwarding server variant of the typed API client,
- * validated by the already-shipped zod schemas; the BYOC read shares
- * the Settings surface's single cache entry
- * (`queryKeys.settings.byoc`, one shape per key, spec §8.3).
+ * Server-first pattern (spec 137 §3.2.4): the pages list and the
+ * accounts list are fetched in parallel here and dehydrated into
+ * the React Query cache the shell reads from — zero fetch-on-mount
+ * for initial data. Both reads go through the cookie-forwarding
+ * server variant of the typed API client, validated by the
+ * already-shipped zod schemas.
+ *
+ * Spec 313: the BYOC status is no longer prefetched here — the
+ * shell never reads it (Facebook connect falls back to the global
+ * app instead of gating on BYOC). The Settings surface keeps its
+ * own BYOC fetch.
  *
  * Failure handling: `prefetchServerQueries` never throws — a failed
  * prefetch simply leaves the key out of the dehydrated state and the
@@ -28,7 +31,6 @@ import { z } from 'zod';
 
 import { FacebookAccountViewSchema } from '@/lib/api/schemas/accounts';
 import { ListFacebookPagesResponseSchema } from '@/lib/api/schemas/pages';
-import { ByocSettingsResponseSchema } from '@/lib/api/schemas/settings';
 import { DataHydration, queryKeys } from '@/lib/data';
 import {
   createServerQueryClient,
@@ -37,7 +39,6 @@ import {
 } from '@/lib/data/server';
 import { listAllFacebookAccounts } from '@/lib/server/accounts';
 import { listFacebookPages } from '@/lib/server/pages';
-import { getByocSettings } from '@/lib/server/settings';
 import { verifySessionCookie } from '@/lib/server/tenant-session';
 
 import InAppScheduleLoading from './loading';
@@ -92,14 +93,6 @@ export default async function TenantInAppSchedulePage({
             accounts: z.array(FacebookAccountViewSchema),
             total: z.number().int().nonnegative(),
           }),
-        }),
-    },
-    {
-      queryKey: tenant.settings.byoc,
-      queryFn: () =>
-        fetchServerFirst({
-          serverFn: () => getByocSettings({ session, subdomain }),
-          schema: ByocSettingsResponseSchema,
         }),
     },
   ]);

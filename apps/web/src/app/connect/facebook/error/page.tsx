@@ -17,12 +17,12 @@ import {
  * existing map for the reasons it covers).
  *
  * Audit UX1: distinct failures must not all read as "link
- * expired" — a BYOC-misconfiguration failure sent users into a
+ * expired" — a no-app failure sent users into a
  * generate → fail → "expired" loop. `app_not_configured` and
- * `credentials_required` get their own copy pointing at the
- * workspace's Facebook app setup, `missing_token` gets its own
- * invalid-link copy, and only genuinely unknown reasons fall
- * through to the expired/invalid default.
+ * `credentials_required` get their own copy: this fires only when
+ * neither the workspace's own app nor the shared app is available,
+ * so it must not present adding BYOC details as a prerequisite —
+ * it is one way the workspace owner can fix it.
  */
 export function getConnectErrorCopy(
   reason?: string | null,
@@ -67,14 +67,15 @@ export function getConnectErrorCopy(
     };
   }
   if (reason === 'app_not_configured' || reason === 'credentials_required') {
-    // Audit UX1: the workspace has no Facebook App ID/Secret (or
-    // they were removed between link generation and callback). A
-    // fresh link cannot fix this — the workspace owner must add
-    // them in Workspace Settings → Facebook first.
+    // Spec 313: no Facebook app is available for this workspace —
+    // neither its own app nor the shared one. A fresh link cannot
+    // fix this; the workspace owner can add their own App ID and
+    // Secret in Workspace Settings → Facebook, then generate a
+    // fresh link.
     return {
-      title: 'Facebook App Not Configured',
+      title: 'Facebook Connect Unavailable',
       description:
-        'This workspace doesn’t have a Facebook App ID and Secret configured yet, so the connection can’t be completed. Ask the workspace owner to add them in Workspace Settings → Facebook, then generate a fresh link.',
+        'No Facebook app is available for this workspace right now, so the connection can\u2019t be completed. The workspace owner can add their own Facebook App ID and Secret in Workspace Settings → Facebook, then generate a fresh link.',
     };
   }
   if (reason === 'missing_token') {
