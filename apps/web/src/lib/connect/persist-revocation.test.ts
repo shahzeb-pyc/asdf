@@ -13,14 +13,18 @@ vi.mock('@/lib/auth/clients', () => ({
  * Spec 175 — a miniature UPDATE executor for the legacy client.
  *
  * It behaves like Postgres for the UPDATE statements this code path
- * sends: it parses the SET list (each comma-separated segment must be
- * exactly one `column = value` assignment) and the WHERE conditions,
- * applies the assignments to an in-memory row store, and honours
- * `RETURNING id`. A malformed SET list — a missing comma fusing two
- * assignments, or a trailing comma before WHERE — throws a syntax
- * error, exactly as Postgres would. The test therefore proves the
- * end state (the token is actually NULL afterwards), not the SQL
- * string: it fails on the old SQL and passes on the fixed SQL.
+ * sends: it parses the SET list (each top-level comma-separated
+ * segment must be exactly one `column = value` assignment, except the
+ * spec-319 metadata merge
+ * `metadata = COALESCE(metadata, '{}'::jsonb) || '{...}'::jsonb`,
+ * which it applies as a JSON merge onto the row's metadata) and the
+ * WHERE conditions, applies the assignments to an in-memory row
+ * store, and honours `RETURNING id`. A malformed SET list — a missing
+ * comma fusing two assignments, or a trailing comma before WHERE —
+ * throws a syntax error, exactly as Postgres would. The test
+ * therefore proves the end state (the token is actually NULL
+ * afterwards, the marker actually landed), not the SQL string: it
+ * fails on the old SQL and passes on the fixed SQL.
  */
 type AccountRow = {
   id: string;
@@ -37,6 +41,7 @@ type DestinationRow = {
   id: string;
   account_id: string;
   status: string;
+  metadata: Record<string, unknown> | null;
   updated_at: string | null;
 };
 
@@ -44,6 +49,38 @@ const ASSIGNMENT =
   /^\s*[a-z_][a-z0-9_]*\s*=\s*(NULL|now\(\)|\$[0-9]+|'[^']*')\s*$/i;
 const CONDITION =
   /^\s*[a-z_][a-z0-9_]*\s*=\s*(\$[0-9]+|'[^']*'|ANY\(\$[0-9]+\))\s*$/i;
+
+// Spec 319: the marker rides in the same statement as the flip,
+// `metadata = COALESCE(metadata, '{}'::jsonb) || '{"fb_status": ...}'::jsonb`
+// (the spec-294 trigger's expression). The executor applies it as a
+// JSON merge onto the row's existing metadata (null counts as {}),
+// exactly as Postgres `||` would.
+const METADATA_MERGE =
+  /^metadata\s*=\s*COALESCE\(\s*metadata\s*,\s*'\{\}'::jsonb\s*\)\s*\|\|\s*'(\{[^']*\})'::jsonb$/i;
+
+type Assignment =
+  | { column: string; rawValue: string }
+  | { column: string; merge: Record<string, unknown> };
+
+// Split on top-level commas only: the COALESCE merge above embeds a
+// comma inside its parentheses, which a naive split would break apart.
+function splitTopLevelCommas(clause: string): string[] {
+  const segments: string[] = [];
+  let depth = 0;
+  let current = '';
+  for (const char of clause) {
+    if (char === '(') depth++;
+    if (char === ')') depth--;
+    if (char === ',' && depth === 0) {
+      segments.push(current);
+      current = '';
+    } else {
+      current += char;
+    }
+  }
+  segments.push(current);
+  return segments;
+}
 
 function evalValue(raw: string, params: unknown[]): unknown {
   const value = raw.trim();
@@ -74,9 +111,12 @@ function conditionMatches(
   return row[match[1]] === evalValue(match[2], params);
 }
 
-function makeLegacyClient(seedAccounts: AccountRow[]) {
+function makeLegacyClient(
+  seedAccounts: AccountRow[],
+  seedDestinations: DestinationRow[] = []
+) {
   const accounts = seedAccounts.map((row) => ({ ...row }));
-  const destinations: DestinationRow[] = [];
+  const destinations = seedDestinations.map((row) => ({ ...row }));
   const executed: Array<{ text: string; params: unknown[] }> = [];
 
   const query = async <T = unknown>(
@@ -97,16 +137,25 @@ function makeLegacyClient(seedAccounts: AccountRow[]) {
     // Postgres rejects a SET list that is not comma-separated
     // `column = value` assignments — a missing comma fusing two
     // assignments, or a trailing comma, is a syntax error.
-    const assignments = setClause.split(',').map((segment) => {
-      const match =
-        /^\s*([a-z_][a-z0-9_]*)\s*=\s*(.+?)\s*$/.exec(segment);
-      if (!match || !ASSIGNMENT.test(segment)) {
-        throw new Error(
-          `syntax error at or near "${segment.trim() || ','}"`
-        );
+    const assignments: Assignment[] = splitTopLevelCommas(setClause).map(
+      (segment) => {
+        const mergeMatch = METADATA_MERGE.exec(segment.trim());
+        if (mergeMatch) {
+          return {
+            column: 'metadata',
+            merge: JSON.parse(mergeMatch[1]) as Record<string, unknown>,
+          };
+        }
+        const match =
+          /^\s*([a-z_][a-z0-9_]*)\s*=\s*(.+?)\s*$/.exec(segment);
+        if (!match || !ASSIGNMENT.test(segment)) {
+          throw new Error(
+            `syntax error at or near "${segment.trim() || ','}"`
+          );
+        }
+        return { column: match[1], rawValue: match[2] };
       }
-      return { column: match[1], rawValue: match[2] };
-    });
+    );
     const conditions = whereClause.split(/\s+AND\s+/i);
     for (const condition of conditions) {
       if (!CONDITION.test(condition)) {
@@ -126,8 +175,15 @@ function makeLegacyClient(seedAccounts: AccountRow[]) {
       )
     );
     for (const row of matched) {
-      for (const { column, rawValue } of assignments) {
-        row[column] = evalValue(rawValue, params);
+      for (const assignment of assignments) {
+        if ('merge' in assignment) {
+          const existing =
+            (row[assignment.column] as Record<string, unknown> | null) ??
+            {};
+          row[assignment.column] = { ...existing, ...assignment.merge };
+        } else {
+          row[assignment.column] = evalValue(assignment.rawValue, params);
+        }
       }
     }
     if (!returning) return [] as unknown as T[];
@@ -152,18 +208,29 @@ describe('markSocialAccountRevoked — legacy path (spec 175)', () => {
     const errorSpy = vi
       .spyOn(console, 'error')
       .mockImplementation(() => undefined);
-    const store = makeLegacyClient([
-      {
-        id: 'acct-1',
-        platform: 'facebook',
-        external_account_id: 'ext-1',
-        workspace_id: 'ws-1',
-        status: 'active',
-        encrypted_access_token: 'enc-access-token',
-        encrypted_refresh_token: 'enc-refresh-token',
-        updated_at: '2026-11-01T00:00:00.000Z',
-      },
-    ]);
+    const store = makeLegacyClient(
+      [
+        {
+          id: 'acct-1',
+          platform: 'facebook',
+          external_account_id: 'ext-1',
+          workspace_id: 'ws-1',
+          status: 'active',
+          encrypted_access_token: 'enc-access-token',
+          encrypted_refresh_token: 'enc-refresh-token',
+          updated_at: '2026-11-01T00:00:00.000Z',
+        },
+      ],
+      [
+        {
+          id: 'd-1',
+          account_id: 'acct-1',
+          status: 'active',
+          metadata: { keep_me: 'yes' },
+          updated_at: null,
+        },
+      ]
+    );
 
     const result = await markSocialAccountRevoked(
       store.client,
@@ -176,6 +243,14 @@ describe('markSocialAccountRevoked — legacy path (spec 175)', () => {
     expect(store.accounts[0].status).toBe('revoked');
     expect(store.accounts[0].encrypted_access_token).toBeNull();
     expect(store.accounts[0].encrypted_refresh_token).toBeNull();
+    // Spec 319: the flip stamps the invalid_token marker in the same
+    // statement — the existing metadata survives the merge, and the
+    // flipped destination never sits in 'error' without a reason.
+    expect(store.destinations[0].status).toBe('error');
+    expect(store.destinations[0].metadata).toEqual({
+      keep_me: 'yes',
+      fb_status: 'invalid_token',
+    });
     // No loud failure was logged: the propagation really succeeded.
     expect(errorSpy).not.toHaveBeenCalled();
   });
