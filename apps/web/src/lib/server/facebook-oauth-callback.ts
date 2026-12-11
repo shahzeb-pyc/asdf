@@ -491,6 +491,7 @@ function buildPostConnectRedirect(
   statePayload: OAuthStatePayload,
   meProfile: { id: string; name: string },
   alreadyExisted: boolean,
+  wasDisconnected: boolean,
   rootDomain?: string,
   appUrl?: string
 ): NextResponse {
@@ -504,7 +505,11 @@ function buildPostConnectRedirect(
   // set) or a fresh magic link (no expected id) — the old
   // !expectedFbAccountId condition made the same outcome read
   // "connected" on one path and "session refreshed" on the other.
-  const isAlreadyConnected = Boolean(alreadyExisted);
+  // Spec 316: except when the pre-existing row was deliberately
+  // disconnected — reconnecting that account is a fresh connect,
+  // not a refresh. Only 'disconnected' flips; a lapsed ('expired'
+  // / 'error') row keeps the refresh wording.
+  const isAlreadyConnected = alreadyExisted && !wasDisconnected;
 
   if (statePayload.isMagic) {
     const magicSuccessUrl = buildMagicConnectUrl(
@@ -587,7 +592,11 @@ async function upsertConnectedFacebookAccount(
   meProfile: FacebookUserProfileResponse,
   encryptedToken: string,
   expiresAt: Date
-): Promise<{ accountRowId: string | undefined; alreadyExisted: boolean }> {
+): Promise<{
+  accountRowId: string | undefined;
+  alreadyExisted: boolean;
+  wasDisconnected: boolean;
+}> {
   const supabase =
     db && 'from' in db
       ? (db as SupabaseClient)
@@ -615,6 +624,10 @@ async function upsertConnectedFacebookAccount(
     }
 
     const alreadyExisted = Boolean(existing && typeof existing.status === 'string');
+    // Spec 316: the SELECT already fetches status — a row that was
+    // deliberately disconnected reads as a fresh connect on
+    // reconnect, not a session refresh.
+    const wasDisconnected = existing?.status === 'disconnected';
     const profilePictureUrl = meProfile.picture?.data?.url ?? null;
     const gender = meProfile.gender ?? null;
     const accountLink = meProfile.link ?? null;
@@ -664,11 +677,11 @@ async function upsertConnectedFacebookAccount(
       // failure mode: nothing was persisted, so success is a lie.
       throw new Error('Failed to save connected Facebook account: no row returned');
     }
-    return { accountRowId, alreadyExisted };
+    return { accountRowId, alreadyExisted, wasDisconnected };
   }
 
   if (!legacyDb) {
-    return { accountRowId: undefined, alreadyExisted: false };
+    return { accountRowId: undefined, alreadyExisted: false, wasDisconnected: false };
   }
 
   const effectiveDb = legacyDb;
@@ -679,6 +692,11 @@ async function upsertConnectedFacebookAccount(
   const alreadyExisted =
     Array.isArray(existingRows) &&
     existingRows.some((row) => typeof row?.status === 'string');
+  // Spec 316: same rule as the Supabase branch — a deliberately
+  // disconnected row reads as a fresh connect on reconnect.
+  const wasDisconnected =
+    Array.isArray(existingRows) &&
+    existingRows.some((row) => row?.status === 'disconnected');
 
   const profilePictureUrl = meProfile.picture?.data?.url ?? null;
   const gender = meProfile.gender ?? null;
@@ -717,7 +735,7 @@ async function upsertConnectedFacebookAccount(
     // Same BL1 rule as the Supabase path: no persisted row, no success.
     throw new Error('Failed to save connected Facebook account: no row returned');
   }
-  return { accountRowId, alreadyExisted };
+  return { accountRowId, alreadyExisted, wasDisconnected };
 }
 
 // ---------------------------------------------------------------------------
@@ -928,15 +946,17 @@ export async function completeFacebookOAuthConnect(
     // success and do not refresh page tokens on this path.
     let accountRowId: string | undefined;
     let alreadyExisted = false;
+    let wasDisconnected = false;
     try {
-      ({ accountRowId, alreadyExisted } = await upsertConnectedFacebookAccount(
-        db,
-        userId,
-        workspaceId,
-        meProfile,
-        encryptedToken,
-        expiresAt
-      ));
+      ({ accountRowId, alreadyExisted, wasDisconnected } =
+        await upsertConnectedFacebookAccount(
+          db,
+          userId,
+          workspaceId,
+          meProfile,
+          encryptedToken,
+          expiresAt
+        ));
     } catch (err) {
       logServerError(
         '[FacebookOAuth] Failed to save connected Facebook account',
@@ -982,6 +1002,7 @@ export async function completeFacebookOAuthConnect(
       statePayload,
       meProfile,
       alreadyExisted,
+      wasDisconnected,
       rootDomain,
       appUrl
     );
