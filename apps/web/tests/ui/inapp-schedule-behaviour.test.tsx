@@ -260,11 +260,11 @@ describe('InAppScheduleShell behaviour', () => {
             activePages: fakeServerPages.filter((p) => p.status === 'active')
               .length,
             followersGained: fakeServerPages.reduce(
-              (sum, p) => sum + Math.max(p.followersGained ?? 0, 0),
+              (sum, p) => sum + Math.max(p.followersGained, 0),
               0
             ),
             totalFollowers: fakeServerPages.reduce(
-              (sum, p) => sum + (p.currentFollowers ?? 0),
+              (sum, p) => sum + p.currentFollowers,
               0
             ),
           },

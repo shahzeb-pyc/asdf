@@ -286,8 +286,8 @@ export function InAppScheduleShell({ subdomain }: Readonly<InAppScheduleShellPro
 
   // The API returns the filtered, attention-first page slice, so the
   // grid renders it directly — no client-side filter anymore.
-  // total/totalPages come from the API's filtered total.
-  const total = pagesQuery.data?.total ?? 0;
+  // totalPages comes from the API's filtered total; the total count
+  // itself lives on the stats row (own query, workspace-global).
   const totalPages = pagesQuery.data?.totalPages ?? 0;
 
   // An out-of-range ?page= is clamped by the API; sync the state (and
