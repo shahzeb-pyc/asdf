@@ -22,6 +22,12 @@
 
 export const DEFAULT_PAGE_SIZE = 30;
 export const MAX_PAGE_SIZE = 50;
+/**
+ * Spec 321: the Schedule hub shows 50 cards per page, like the ADU
+ * Facebook hub (Shahzeb 2026-12-12). A Schedule-specific size —
+ * DEFAULT_PAGE_SIZE is shared with Accounts and must not move.
+ */
+export const SCHEDULE_HUB_PAGE_SIZE = 50;
 
 export interface PaginationParams {
   page: number;

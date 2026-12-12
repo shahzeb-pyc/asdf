@@ -35,6 +35,9 @@ export async function handleListPages(
       status: url.searchParams.get('status') ?? 'all',
       account: url.searchParams.get('account') ?? 'all',
       statusDetail: url.searchParams.get('statusDetail') ?? undefined,
+      // Spec 321: hub sort slug; unknown values fail closed to the
+      // default inside listFacebookPages.
+      sort: url.searchParams.get('sort') ?? undefined,
       dbClient,
     });
     return NextResponse.json(data);

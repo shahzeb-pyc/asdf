@@ -75,6 +75,30 @@ export const ListFacebookPagesResponseSchema = z.object({
 });
 export type ListFacebookPagesResponse = z.infer<typeof ListFacebookPagesResponseSchema>;
 
+/**
+ * Spec 321: the four Schedule hub stats (the ADU hub's stats
+ * shape, over `destinations`). All four are workspace-global
+ * (spec 296 rule) — the stats endpoint takes no filter arguments.
+ * `migrationMissing` is set when the `schedule_hub_stats` RPC does
+ * not exist yet (migration not applied): the hub then renders zeros
+ * instead of failing, the ADU migration-missing path.
+ */
+export const ScheduleHubStatsSchema = z.object({
+  totalPages: z.number().int().nonnegative(),
+  activePages: z.number().int().nonnegative(),
+  followersGained: z.number().int().nonnegative(),
+  totalFollowers: z.number().int().nonnegative(),
+});
+export type ScheduleHubStats = z.infer<typeof ScheduleHubStatsSchema>;
+
+export const ScheduleHubStatsResponseSchema = z.object({
+  stats: ScheduleHubStatsSchema,
+  migrationMissing: z.boolean().optional(),
+});
+export type ScheduleHubStatsResponse = z.infer<
+  typeof ScheduleHubStatsResponseSchema
+>;
+
 export const QueueStatusCountsSchema = z.object({
   queued: z.number().int().nonnegative(),
   publishing: z.number().int().nonnegative(),

@@ -324,3 +324,190 @@ describe('handleListPages statusDetail (spec 155)', () => {
     expect(fbStatusValues.every((v) => v === 'paused')).toBe(true);
   });
 });
+
+describe('handleListPages sort + Facebook-ID search + page size (spec 321)', () => {
+  function requestWith(params: Record<string, string>): NextRequest {
+    const qs = new URLSearchParams(params).toString();
+    return new NextRequest(
+      `http://localhost/api/tenant/acme/pages?${qs}`,
+      { headers: { cookie: 'fbup_session=test-session' } }
+    );
+  }
+
+  function fakeSqlDbWithRows(rows: Array<Record<string, unknown>>) {
+    const calls: Array<{ sql: string; params: unknown[] }> = [];
+    const query = vi.fn(async (sql: string, params: unknown[] = []) => {
+      calls.push({ sql, params });
+      if (sql.includes('COUNT(*)'))
+        return [{ total: rows.length, attention_total: 0 }];
+      if (sql.includes('FROM destinations d')) return rows;
+      return [];
+    });
+    return { query, calls };
+  }
+
+  function orderByClause(db: { calls: Array<{ sql: string }> }): string {
+    const dataQuery = db.calls.find(
+      (c) => c.sql.includes('FROM destinations d') && !c.sql.includes('COUNT(*)')
+    );
+    expect(dataQuery).toBeDefined();
+    const sql = dataQuery?.sql ?? '';
+    return sql.slice(sql.indexOf('ORDER BY'), sql.indexOf('LIMIT'));
+  }
+
+  it('SQL path: most_followers orders by the metadata follower count, newest by created_at', async () => {
+    const db = fakeSqlDb();
+    const res = await handleListPages(
+      requestWith({ sort: 'most_followers' }),
+      'acme',
+      db as never
+    );
+    expect(res.status).toBe(200);
+    const orderBy = orderByClause(db);
+    expect(orderBy).toContain('current_followers');
+    expect(orderBy).toContain('DESC');
+
+    const dbNewest = fakeSqlDb();
+    await handleListPages(requestWith({ sort: 'newest' }), 'acme', dbNewest as never);
+    expect(orderByClause(dbNewest).trim()).toBe('ORDER BY d.created_at DESC');
+  });
+
+  it('SQL path: most_gained orders by the floored gain, least_followers ascending', async () => {
+    const db = fakeSqlDb();
+    await handleListPages(requestWith({ sort: 'most_gained' }), 'acme', db as never);
+    const gained = orderByClause(db);
+    expect(gained).toContain('GREATEST');
+    expect(gained).toContain('current_followers');
+    expect(gained).toContain('DESC');
+
+    const dbLeast = fakeSqlDb();
+    await handleListPages(
+      requestWith({ sort: 'least_followers' }),
+      'acme',
+      dbLeast as never
+    );
+    const least = orderByClause(dbLeast);
+    expect(least).toContain('current_followers');
+    expect(least).toContain('ASC');
+  });
+
+  it('SQL path: an unknown sort fails closed to the attention-first order', async () => {
+    const db = fakeSqlDb();
+    await handleListPages(requestWith({ sort: 'bogus' }), 'acme', db as never);
+    const orderBy = orderByClause(db);
+    // The attention-first order is the rank CASE, then newest first —
+    // no follower expression in it.
+    expect(orderBy).toContain('CASE');
+    expect(orderBy).toContain('d.created_at DESC');
+    expect(orderBy).not.toContain('current_followers');
+  });
+
+  it('SQL path: the stable re-sort applies the chosen sort to the page slice', async () => {
+    // The fake ignores ORDER BY and returns the rows scrambled; the
+    // list must still come back most-followers-first — that is the
+    // comparePagesBySort guard, not the database. If the re-sort
+    // were attention-first, the order would be A, C, B (newest
+    // first); if it did not run at all, C, A, B (fake order).
+    const rows = [
+      { ...SQL_ROW, id: 'c0000000-0000-4000-8000-00000000000c', page_name: 'C Few', fb_page_id: '103', status: 'active', current_followers: 50, starting_followers: 0, created_at: '2026-11-03T00:00:00.000Z' },
+      { ...SQL_ROW, id: 'a0000000-0000-4000-8000-00000000000a', page_name: 'A Mid', fb_page_id: '101', status: 'active', current_followers: 100, starting_followers: 0, created_at: '2026-11-05T00:00:00.000Z' },
+      { ...SQL_ROW, id: 'b0000000-0000-4000-8000-00000000000b', page_name: 'B Most', fb_page_id: '102', status: 'active', current_followers: 5000, starting_followers: 0, created_at: '2026-11-01T00:00:00.000Z' },
+    ];
+    const db = fakeSqlDbWithRows(rows);
+    const res = await handleListPages(
+      requestWith({ sort: 'most_followers' }),
+      'acme',
+      db as never
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      pages: Array<{ pageName: string }>;
+    };
+    expect(body.pages.map((p) => p.pageName)).toEqual([
+      'B Most',
+      'A Mid',
+      'C Few',
+    ]);
+  });
+
+  it('SQL path: search matches the page Facebook ID as well as name and category', async () => {
+    const db = fakeSqlDb();
+    await handleListPages(requestWith({ search: '100000000000042' }), 'acme', db as never);
+    const dataQuery = db.calls.find(
+      (c) => c.sql.includes('FROM destinations d') && !c.sql.includes('COUNT(*)')
+    );
+    expect(dataQuery).toBeDefined();
+    expect(dataQuery?.sql).toContain('d.external_destination_id ILIKE');
+    expect(dataQuery?.sql).toContain('d.name ILIKE');
+    expect(dataQuery?.params).toContain('%100000000000042%');
+  });
+
+  it('SQL path: limit 50 flows through, and limit 100 clamps to 50', async () => {
+    const db = fakeSqlDb();
+    await handleListPages(requestWith({ limit: '50' }), 'acme', db as never);
+    const dataQuery = db.calls.find(
+      (c) => c.sql.includes('FROM destinations d') && !c.sql.includes('COUNT(*)')
+    );
+    // Params are [workspaceId, ...filters, limit, offset] — no
+    // filters here, so limit is the second param.
+    expect(dataQuery?.params[1]).toBe(50);
+
+    const dbClamped = fakeSqlDb();
+    await handleListPages(requestWith({ limit: '100' }), 'acme', dbClamped as never);
+    const clampedQuery = dbClamped.calls.find(
+      (c) => c.sql.includes('FROM destinations d') && !c.sql.includes('COUNT(*)')
+    );
+    expect(clampedQuery?.params[1]).toBe(50);
+  });
+
+  it('Supabase path: an explicit sort takes the chunked in-memory path, not the group walk', async () => {
+    const db = fakeSupabaseDb();
+    const res = await handleListPages(
+      requestWith({ sort: 'most_followers' }),
+      'acme',
+      db as never
+    );
+    expect(res.status).toBe(200);
+    const destQueries = db.queries.filter((q) => q.table === 'destinations');
+    expect(destQueries.length).toBeGreaterThan(0);
+    // The chunked path never issues a head-count select; the group
+    // walk always does.
+    expect(destQueries.some((q) => q.isCount)).toBe(false);
+    expect(
+      destQueries.some((q) =>
+        q.calls.some(
+          (c) => c.method === 'range' && c.args[0] === 0 && c.args[1] === 999
+        )
+      )
+    ).toBe(true);
+  });
+
+  it('Supabase path: the default sort keeps the group walk with head counts', async () => {
+    const db = fakeSupabaseDb();
+    const res = await handleListPages(requestWith({}), 'acme', db as never);
+    expect(res.status).toBe(200);
+    const destQueries = db.queries.filter((q) => q.table === 'destinations');
+    expect(destQueries.some((q) => q.isCount)).toBe(true);
+  });
+
+  it('Supabase path: search matches the page Facebook ID in the or() filter', async () => {
+    const db = fakeSupabaseDb();
+    const res = await handleListPages(
+      requestWith({ search: '100000000000042' }),
+      'acme',
+      db as never
+    );
+    expect(res.status).toBe(200);
+    const destQueries = db.queries.filter((q) => q.table === 'destinations');
+    expect(
+      destQueries.some((q) =>
+        q.calls.some(
+          (c) =>
+            c.method === 'or' &&
+            typeof c.args[0] === 'string' &&
+            (c.args[0] as string).includes('external_destination_id.ilike.')
+        )
+      )
+    ).toBe(true);
+  });
+});
