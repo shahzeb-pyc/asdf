@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { ValidatedTimezoneSchema } from './queue.js';
+import { ExternalReferenceSchema } from './connect-link.js';
 
 export const FacebookAccountStatusSchema = z.enum([
   'active',
@@ -47,6 +48,13 @@ export const FacebookAccountViewSchema = z.object({
   accountLink: z.string().url().nullable().optional().default(null),
   status: FacebookAccountStatusSchema,
   tokenExpiresAt: z.coerce.date().nullable().optional(),
+  /**
+   * Spec 326: the external reference stamped by the connect link this
+   * account last connected through (null when it never used a
+   * reference link). Returned by the accounts API; not shown on the
+   * card. Defaults to null so pre-326 payloads still parse.
+   */
+  externalReference: ExternalReferenceSchema.nullable().default(null),
   connectedPagesCount: z.number().int().nonnegative().default(0),
   connectedPages: z.array(FacebookAccountLinkedPageSchema).optional(),
   createdAt: z.coerce.date(),

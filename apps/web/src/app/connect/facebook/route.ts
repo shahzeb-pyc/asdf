@@ -13,12 +13,38 @@ import {
   REQUIRED_FACEBOOK_SCOPES,
   REQUIRED_FACEBOOK_SCOPES_BYOC,
 } from '@/lib/facebook-permissions';
+import { logServerError } from '@/lib/server-analytics';
+import {
+  isConnectLinkCodeShape,
+  lookupConnectLinkCode,
+} from '@/lib/server/connect-link-codes';
 import {
   VINSMOKE_FACEBOOK_CALLBACK_URL,
   getBridgeStatePrefix,
 } from '@/lib/server/facebook-oauth-callback';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { resolveWorkspaceFacebookCredentials } from '@/lib/server/byoc-resolver';
+
+/**
+ * What admitted this connect, whichever link form carried it:
+ * a stored short code (spec 326) or a legacy signed token still in
+ * its 15-minute window (transition fallback).
+ */
+interface AdmittedConnect {
+  tenantSubdomain: string;
+  userId: string;
+  /** Unix seconds; null for a non-expiring reference link. */
+  expiresAtSeconds: number | null;
+  expectedFbAccountId?: string | undefined;
+  expectedDisplayName?: string | undefined;
+  externalReference?: string | undefined;
+}
+
+function errorRedirect(request: NextRequest, reason: string): NextResponse {
+  const errorUrl = new URL('/connect/facebook/error', request.url);
+  errorUrl.searchParams.set('reason', reason);
+  return NextResponse.redirect(errorUrl);
+}
 
 export async function handleConnectFacebook(
   request: NextRequest,
@@ -31,35 +57,78 @@ export async function handleConnectFacebook(
 
   const token = request.nextUrl.searchParams.get('token');
   if (!token) {
-    const errorUrl = new URL('/connect/facebook/error', request.url);
-    errorUrl.searchParams.set('reason', 'missing_token');
-    return NextResponse.redirect(errorUrl);
+    return errorRedirect(request, 'missing_token');
   }
 
-  // 1. Verify 15-minute magic token
-  let payload;
-  try {
-    payload = await verifyMagicLinkToken(token, sessionSecret);
-  } catch (_e) {
-    const errorUrl = new URL('/connect/facebook/error', request.url);
-    errorUrl.searchParams.set('reason', 'expired_or_invalid');
-    return NextResponse.redirect(errorUrl);
+  // 1. Admit the link. Short codes (spec 326) are looked up by hash;
+  // a known code that is revoked or expired lands on the same error
+  // page an expired token always did. An unknown value falls back to
+  // the legacy signed-token verification so links minted before this
+  // change keep working through their 15-minute window. A database
+  // failure during lookup fails loud (internal error page, logged) —
+  // it is never treated as an unknown code, and never falls back to
+  // a guessed workspace.
+  const client = dbClient || getSupabaseAdminClient();
+  let admitted: AdmittedConnect | null = null;
+
+  if (isConnectLinkCodeShape(token)) {
+    let lookup;
+    try {
+      lookup = await lookupConnectLinkCode(client, token, 'facebook');
+    } catch (err) {
+      logServerError('[ConnectFacebook] Connect link code lookup failed', err, {
+        source: 'connect-facebook',
+      });
+      return errorRedirect(request, 'internal_oauth_error');
+    }
+    if (lookup.status === 'found') {
+      const row = lookup.row;
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const expired =
+        row.expires_at !== null &&
+        Math.floor(Date.parse(row.expires_at) / 1000) < nowSeconds;
+      if (row.revoked_at !== null || expired) {
+        return errorRedirect(request, 'expired_or_invalid');
+      }
+      admitted = {
+        tenantSubdomain: row.tenant_subdomain,
+        userId: row.user_id,
+        expiresAtSeconds: row.expires_at
+          ? Math.floor(Date.parse(row.expires_at) / 1000)
+          : null,
+        expectedFbAccountId: row.expected_fb_account_id ?? undefined,
+        expectedDisplayName: row.expected_display_name ?? undefined,
+        externalReference: row.external_reference ?? undefined,
+      };
+    }
+  }
+
+  if (!admitted) {
+    try {
+      const payload = await verifyMagicLinkToken(token, sessionSecret);
+      admitted = {
+        tenantSubdomain: payload.tenantSubdomain,
+        userId: payload.userId,
+        expiresAtSeconds: payload.exp,
+        expectedFbAccountId: payload.expectedFbAccountId,
+        expectedDisplayName: payload.expectedDisplayName,
+      };
+    } catch (_e) {
+      return errorRedirect(request, 'expired_or_invalid');
+    }
   }
 
   // 2. Resolve the Facebook app: the workspace's own BYOC app when
   // configured, otherwise the global Vinsmoke app (spec 313) — the
   // same resolver the direct initiator uses.
-  const client = dbClient || getSupabaseAdminClient();
   const byocResult = await resolveWorkspaceFacebookCredentials(
     client,
-    payload.tenantSubdomain,
-    payload.userId
+    admitted.tenantSubdomain,
+    admitted.userId
   );
 
   if (!byocResult.ok) {
-    const errorUrl = new URL('/connect/facebook/error', request.url);
-    errorUrl.searchParams.set('reason', 'app_not_configured');
-    return NextResponse.redirect(errorUrl);
+    return errorRedirect(request, 'app_not_configured');
   }
 
   const effectiveAppId = byocResult.fbAppId;
@@ -70,35 +139,43 @@ export async function handleConnectFacebook(
   const redirectUri = isGlobal
     ? VINSMOKE_FACEBOOK_CALLBACK_URL
     : buildSubdomainOAuthRedirectUri(
-        payload.tenantSubdomain,
+        admitted.tenantSubdomain,
         request.url,
         rootDomain,
         appUrlFallback
       );
 
   // 3. Generate signed OAuth state flagged with isMagic: true.
-  // Audit BG12 — window composition rule: the magic window
-  // bounds the flow end-to-end. The OAuth state for a magic
-  // flow never outlives the magic token that admitted it, so a
-  // user who enters at minute 14 does NOT get a fresh 10
-  // minutes (no ~25-minute composition). Direct flows keep
-  // their own 10-minute state (see /api/auth/facebook).
+  // Audit BG12 — window composition rule: the link window bounds
+  // the flow end-to-end. The OAuth state for a magic flow never
+  // outlives the link that admitted it, so a user who enters at
+  // minute 14 does NOT get a fresh 10 minutes (no ~25-minute
+  // composition). A reference link itself never expires (spec 326),
+  // but the OAuth state minted from it still gets only the standard
+  // 10 minutes. Direct flows keep their own 10-minute state (see
+  // /api/auth/facebook).
   const now = Math.floor(Date.now() / 1000);
   const nonce = crypto.randomUUID().replaceAll('-', '');
   const signedState = await signOAuthState(
     {
-      tenantSubdomain: payload.tenantSubdomain,
-      userId: payload.userId,
+      tenantSubdomain: admitted.tenantSubdomain,
+      userId: admitted.userId,
       nonce,
       iat: now,
-      exp: Math.min(now + 600, payload.exp),
+      exp:
+        admitted.expiresAtSeconds === null
+          ? now + 600
+          : Math.min(now + 600, admitted.expiresAtSeconds),
       isMagic: true,
       redirectUri,
-      ...(payload.expectedFbAccountId
-        ? { expectedFbAccountId: payload.expectedFbAccountId }
+      ...(admitted.expectedFbAccountId
+        ? { expectedFbAccountId: admitted.expectedFbAccountId }
         : {}),
-      ...(payload.expectedDisplayName
-        ? { expectedDisplayName: payload.expectedDisplayName }
+      ...(admitted.expectedDisplayName
+        ? { expectedDisplayName: admitted.expectedDisplayName }
+        : {}),
+      ...(admitted.externalReference
+        ? { externalReference: admitted.externalReference }
         : {}),
     },
     sessionSecret

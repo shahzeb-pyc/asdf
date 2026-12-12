@@ -34,6 +34,14 @@ export const FacebookAccountViewSchema = z.object({
   accountLink: z.string().nullable().optional(),
   status: FacebookAccountStatusSchema,
   tokenExpiresAt: z.string().nullable().optional(),
+  // Spec 326: external reference stamped by a reference connect link
+  // (null = never connected through one). API-only; not shown on the
+  // card. Optional so pre-326 payloads still parse.
+  externalReference: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{1,64}$/)
+    .nullable()
+    .optional(),
   connectedPagesCount: z.number().int().nonnegative(),
   connectedPages: z.array(FacebookAccountLinkedPageSchema).optional(),
   createdAt: z.string(),
