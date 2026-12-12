@@ -75,6 +75,7 @@ CREATE INDEX IF NOT EXISTS idx_connect_link_codes_revoked_at
 
 ALTER TABLE public.connect_link_codes ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.connect_link_codes FROM PUBLIC, anon, authenticated;
+GRANT ALL ON TABLE public.connect_link_codes TO service_role;
 
 -- The stamp target: the only new stored account field.
 ALTER TABLE public.social_accounts
@@ -157,12 +158,15 @@ BEGIN
   FOR v_item IN SELECT value FROM jsonb_array_elements(p_codes)
   LOOP
     IF (v_item ->> 'external_reference') IS NOT NULL THEN
+      -- Columns qualified: the RETURNS TABLE OUT names (id,
+      -- external_reference) would otherwise be ambiguous here.
       UPDATE public.connect_link_codes
       SET revoked_at = now(), updated_at = now()
-      WHERE workspace_id = p_workspace_id
-        AND platform = p_platform
-        AND external_reference = v_item ->> 'external_reference'
-        AND revoked_at IS NULL;
+      WHERE connect_link_codes.workspace_id = p_workspace_id
+        AND connect_link_codes.platform = p_platform
+        AND connect_link_codes.external_reference
+          = v_item ->> 'external_reference'
+        AND connect_link_codes.revoked_at IS NULL;
     END IF;
 
     INSERT INTO public.connect_link_codes (
