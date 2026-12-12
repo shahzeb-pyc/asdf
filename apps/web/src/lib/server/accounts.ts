@@ -59,6 +59,8 @@ interface AccountRow {
   gender?: string | null;
   account_link?: string | null;
   accountLink?: string | null;
+  external_reference?: string | null;
+  externalReference?: string | null;
   status?: FacebookAccountStatus | null;
   token_expires_at?: string | Date | null;
   tokenExpiresAt?: string | Date | null;
@@ -89,6 +91,9 @@ function mapAccountRowToView(row: AccountRow) {
       row.profile_picture_url ?? row.profilePictureUrl ?? null,
     gender: row.gender ?? null,
     accountLink: row.account_link ?? row.accountLink ?? null,
+    // Spec 326: stamped by a reference connect link; null when the
+    // account never connected through one. API-only, not on the card.
+    externalReference: row.external_reference ?? row.externalReference ?? null,
     status: computedStatus,
     tokenExpiresAt,
     connectedPagesCount: Number(
@@ -342,6 +347,7 @@ async function fetchSqlAccountsPage(
       sa.avatar_url AS profile_picture_url,
       sa.metadata->>'gender' AS gender,
       sa.metadata->>'account_link' AS account_link,
+      sa.external_reference,
       ${ACCOUNT_STATUS_TO_WIRE_SQL} AS status,
       sa.token_expires_at,
       sa.created_at,
@@ -443,7 +449,7 @@ function escapeLikePattern(input: string): string {
 }
 
 const SUPABASE_ACCOUNT_COLUMNS =
-  'id, external_account_id, display_name, avatar_url, metadata, status, token_expires_at, created_at, updated_at';
+  'id, external_account_id, display_name, avatar_url, metadata, status, token_expires_at, external_reference, created_at, updated_at';
 
 /**
  * F3 (spec 170) — the shared account predicates in PostgREST form.
@@ -513,6 +519,7 @@ interface SupabaseAccountRow {
   metadata: Record<string, unknown> | null;
   status: string;
   token_expires_at: string | null;
+  external_reference: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -766,6 +773,7 @@ async function fetchSupabaseAccountsPage(
           : null,
       status: unifiedAccountStatusToWire(acc.status),
       token_expires_at: acc.token_expires_at,
+      external_reference: acc.external_reference ?? null,
       created_at: acc.created_at,
       updated_at: acc.updated_at,
       connected_pages_count: linked.length,

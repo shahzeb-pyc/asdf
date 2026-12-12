@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { UnauthorizedError, ValidationError } from '../errors/domain-error.js';
+import { ExternalReferenceSchema } from './connect-link.js';
 
 export const OAuthStatePayloadSchema = z.object({
   tenantSubdomain: z.string().min(1).max(50),
@@ -14,6 +15,14 @@ export const OAuthStatePayloadSchema = z.object({
   expectedInstagramAccountId: z.string().min(1).max(255).optional(),
   expectedDisplayName: z.string().min(1).max(255).optional(),
   redirectUri: z.string().url().optional(),
+  /**
+   * Spec 326: the external reference of the connect link that admitted
+   * this flow, carried through OAuth in the signed state so the
+   * callback can stamp it on the connected account. Absent for direct
+   * connects and normal magic links — and an absent reference never
+   * clears an existing stamp.
+   */
+  externalReference: ExternalReferenceSchema.optional(),
 });
 
 export type OAuthStatePayload = z.infer<typeof OAuthStatePayloadSchema>;
