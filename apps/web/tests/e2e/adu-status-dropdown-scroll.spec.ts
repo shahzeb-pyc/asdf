@@ -252,11 +252,11 @@ for (const viewport of [
       expect(scroller).not.toBeNull();
       expect(scroller!.scrollHeight).toBeGreaterThan(scroller!.clientHeight);
 
-      // ~7 rows show on open: the 7th row (Error) sits fully
+      // ~7 rows show on open: the 7th row (Needs Attention) sits fully
       // inside the menu, while the last option is cut off below
       // the menu's bottom edge.
-      const errorRow = await optionBox(page, 'Error');
-      expect(errorRow.bottom).toBeLessThanOrEqual(contentBox.bottom);
+      const needsAttentionRow = await optionBox(page, 'Needs Attention');
+      expect(needsAttentionRow.bottom).toBeLessThanOrEqual(contentBox.bottom);
       const lastRowBefore = await optionBox(page, 'Missing Permission');
       expect(lastRowBefore.top).toBeGreaterThanOrEqual(contentBox.bottom);
 

@@ -237,7 +237,7 @@ async function installAduHubFixtures(page: import('@playwright/test').Page) {
 
 const within1px = (a: number, b: number) => Math.abs(a - b) < 1;
 
-/** Spec 296: the four Overview numbers and the Error tab count read the workspace-global values. */
+/** Spec 296: the four Overview numbers and the Needs Attention tab count read the workspace-global values. */
 async function expectGlobalOverview(page: import('@playwright/test').Page) {
   await expect(page.getByTestId('adu-overview-stat-total-pages')).toContainText('4');
   await expect(page.getByTestId('adu-overview-stat-active-pages')).toContainText('2');
@@ -466,7 +466,7 @@ for (const viewport of [
       await expect(page.getByTestId('adu-search-clear-btn')).toBeVisible();
       await expect(page).toHaveURL(/q=ellie/);
       // Spec 296: while searching, the Overview numbers stay global
-      // and the Error tab keeps the global error count — only the
+      // and the Needs Attention tab keeps the global error count — only the
       // card list below filters, and its page count drops to a single
       // page (the pagination row renders only when totalPages > 1, so
       // it disappears).
@@ -483,31 +483,32 @@ for (const viewport of [
       await expect(page.getByTestId('adu-hub-pagination')).toContainText('Page 1 of 2');
 
       // Status menu: grouped under Posting and Errors, tick on the
-      // selected item; picking Error lights the Error tab (shared
-      // state), and the tab and the dropdown stay in sync.
+      // selected item; picking Needs Attention lights the Needs
+      // Attention tab (shared state), and the tab and the dropdown
+      // stay in sync.
       await page.getByLabel('Filter by status').click();
       await expect(page.getByText('Posting', { exact: true })).toBeVisible();
       await expect(page.getByText('Errors', { exact: true })).toBeVisible();
-      await page.getByRole('option', { name: 'Error', exact: true }).click();
+      await page.getByRole('option', { name: 'Needs Attention', exact: true }).click();
       await expect(page).toHaveURL(/status=Error/);
       await expect(page.getByTestId('adu-status-tab-error')).toHaveAttribute('aria-selected', 'true');
-      await expect(page.getByLabel('Filter by status')).toContainText('Error');
+      await expect(page.getByLabel('Filter by status')).toContainText('Needs Attention');
       // Spec 296: under a status filter the Overview numbers still
-      // read the workspace totals and the Error tab keeps the global
-      // count; only the list filters (error page only, single page so
-      // the pagination row is gone).
+      // read the workspace totals and the Needs Attention tab keeps
+      // the global count; only the list filters (error page only,
+      // single page so the pagination row is gone).
       await expectGlobalOverview(page);
       await expect(page.getByTestId('adu-page-card-cfg-4')).toBeVisible();
       await expect(page.getByTestId('adu-page-card-cfg-1')).toHaveCount(0);
       await expect(page.getByTestId('adu-hub-pagination')).toHaveCount(0);
       // A specific error status in the dropdown still lights the
-      // Error tab.
+      // Needs Attention tab.
       await page.getByLabel('Filter by status').click();
       await page.getByRole('option', { name: 'Invalid Token', exact: true }).click();
       await expect(page).toHaveURL(/status=Invalid\+Token/);
       await expect(page.getByTestId('adu-status-tab-error')).toHaveAttribute('aria-selected', 'true');
       // Spec 296: a specific error status also leaves the Overview
-      // numbers and the Error tab count global.
+      // numbers and the Needs Attention tab count global.
       await expectGlobalOverview(page);
       // Back to All via the tab: the dropdown follows. All is the
       // default status, so the URL carries no status param at all.
@@ -524,7 +525,7 @@ for (const viewport of [
       // Tabs (spec 292): they share the filter row at the right end —
       // same row as the search and dropdowns at desktop; on narrow
       // screens the row wraps and the tabs drop below rather than
-      // squeezing the controls. Error carries the red count.
+      // squeezing the controls. Needs Attention carries the red count.
       const tabs = page.getByTestId('adu-status-tabs');
       await expect(tabs).toBeVisible();
       const filtersBox = await search.evaluate((el) => {
@@ -570,8 +571,11 @@ for (const viewport of [
           };
         });
       expect(within1px(tabsBox.right, containerBox.right - containerBox.paddingRight)).toBe(true);
+      // Spec 322: the tab reads "Needs Attention" with the same red
+      // error count beside it.
+      await expect(page.getByTestId('adu-status-tab-error')).toContainText('Needs Attention');
       await expect(page.getByTestId('adu-status-tab-error')).toContainText('(1)');
-      // Spec 294: the Error tab counts what the cards show — the
+      // Spec 294: the Needs Attention tab counts what the cards show — the
       // tab's count (1) equals the number of cards carrying an error
       // label, and the error card shows its specific reason, never
       // bare "Error".

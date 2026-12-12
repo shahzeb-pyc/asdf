@@ -192,14 +192,14 @@ const SORT_OPTIONS = ['Newest First', 'Most Followers', 'Most Followers Gained',
  * group value — the 11 error statuses plus sync errors — with no
  * single config status; the route passes it to the RPCs as the group
  * sentinel. A specific error status picked in the dropdown still
- * lights the Error tab.
+ * lights the Needs Attention tab.
  */
 const ADU_STATUS_TABS = [
   { value: 'All Statuses', label: 'All' },
   { value: 'Active', label: 'Active' },
   { value: 'Paused', label: 'Paused' },
   { value: 'Completed', label: 'Completed' },
-  { value: 'Error', label: 'Error' },
+  { value: 'Error', label: 'Needs Attention' },
 ] as const;
 
 const ADU_ERROR_STATUS_LABELS: readonly string[] = [
@@ -968,7 +968,7 @@ function AduHubPageInner({ subdomain }: { subdomain: string }) {
             </SelectGroup>
             <SelectGroup>
               <SelectLabel>Errors</SelectLabel>
-              <SelectItem value="Error">Error</SelectItem>
+              <SelectItem value="Error">Needs Attention</SelectItem>
               {ADU_ERROR_STATUS_LABELS.map((label) => (
                 <SelectItem key={label} value={label}>{label}</SelectItem>
               ))}

@@ -6,7 +6,7 @@
  * Hermetic, per the spec 137-A3 pattern: the shared fixture boundary
  * serves the layout, and the ADU hub list route registered below —
  * after the shared fixtures, so it takes precedence — serves 215
- * error configs (the owner's workspace: 258 configs, Error tab 215)
+ * error configs (the owner's workspace: 258 configs, Needs Attention tab 215)
  * sliced at the new 50-per-page size, with the workspace-global
  * stats. No live network, no real backend. The production build
  * itself (routing, middleware session verification, tenant layout,
@@ -92,7 +92,7 @@ async function installAduHubFixtures(page: import('@playwright/test').Page) {
       // The stub behaves like the real server at the new page size:
       // the requested page's 50 configs, the filtered total, and
       // totalPages from that total — while the stats stay the
-      // workspace-global values (spec 296: the Overview and the Error
+      // workspace-global values (spec 296: the Overview and the Needs Attention
       // tab count never follow search or filters).
       const params = new URL(route.request().url()).searchParams;
       const q = (params.get('q') ?? '').trim().toLowerCase();
@@ -148,7 +148,7 @@ for (const viewport of VIEWPORTS) {
       await installAduHubFixtures(page);
     });
 
-    test('Error tab shows 50 cards and Page 1 of 5', async ({ page }) => {
+    test('Needs Attention tab shows 50 cards and Page 1 of 5', async ({ page }) => {
       await page.goto(`/tenant/${TENANT.subdomain}/auto-download-upload?status=Error`);
       await expect(page.getByTestId('adu-page-card-cfg-1')).toBeVisible();
       await expect(page.getByTestId('adu-status-tab-error')).toContainText('(215)');

@@ -566,20 +566,20 @@ describe('spec 283: Analytics top section', () => {
     );
   });
 
-  it('status menu groups Posting and Errors with an Error option', async () => {
+  it('status menu groups Posting and Errors with a Needs Attention option', async () => {
     const calls = stubHubFetch();
     renderHub();
     await screen.findByTestId('adu-page-card-cfg-a');
     fireEvent.click(screen.getByLabelText('Filter by status'));
     expect(await screen.findByText('Posting')).toBeTruthy();
     expect(screen.getByText('Errors')).toBeTruthy();
-    fireEvent.click(await screen.findByRole('option', { name: 'Error' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Needs Attention' }));
     await waitFor(() =>
       expect(calls.some((u) => u.includes('stats=none') && u.includes('status=Error'))).toBe(true),
     );
   });
 
-  it('status tabs share state with the dropdown, and a specific error lights the Error tab', async () => {
+  it('status tabs share state with the dropdown, and a specific error lights the Needs Attention tab', async () => {
     const calls = stubHubFetch();
     renderHub();
     await screen.findByTestId('adu-page-card-cfg-a');
@@ -594,7 +594,7 @@ describe('spec 283: Analytics top section', () => {
     fireEvent.click(screen.getByTestId('adu-status-tab-error'));
     await waitFor(() => expect(listCallsWith('status=Error')).toBe(true));
     expect(screen.getByTestId('adu-status-tab-error').getAttribute('aria-selected')).toBe('true');
-    expect(screen.getByLabelText('Filter by status').textContent).toContain('Error');
+    expect(screen.getByLabelText('Filter by status').textContent).toContain('Needs Attention');
 
     fireEvent.click(screen.getByLabelText('Filter by status'));
     fireEvent.click(await screen.findByRole('option', { name: 'Invalid Token' }));
@@ -603,11 +603,12 @@ describe('spec 283: Analytics top section', () => {
     expect(screen.getByLabelText('Filter by status').textContent).toContain('Invalid Token');
   });
 
-  it('Error tab shows the red error count', async () => {
+  it('Needs Attention tab shows the red error count', async () => {
     stubHubFetch();
     renderHub();
     await screen.findByTestId('adu-page-card-cfg-a');
     const tab = screen.getByTestId('adu-status-tab-error');
+    expect(tab.textContent).toContain('Needs Attention');
     expect(tab.textContent).toContain('(1)');
     expect(tab.querySelector('.text-signal-critical')).not.toBeNull();
   });
