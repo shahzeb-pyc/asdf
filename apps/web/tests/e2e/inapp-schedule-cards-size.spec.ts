@@ -125,14 +125,17 @@ for (const viewport of [
       // Recorded for the before/after comparison against main.
       console.log(`inapp-schedule-cards ${viewport.name}: ${JSON.stringify(boxes)}`);
       // Same grid cell: identical widths, and identical heights for
-      // identical-structure cards. Heights are compared within 1px:
+      // identical-structure cards. Both are compared within 1px:
       // getBoundingClientRect returns fractional values and the
-      // layout rounds them per card, so two truly identical cards
-      // can differ by ~0.0001px — exact float equality is noise,
-      // not a size difference. A real size change moves by a pixel
-      // or more, which this still catches.
-      expect(boxes['a2222222-2222-4222-8222-222222222222'].width).toBe(boxes['a1111111-1111-4111-8111-111111111111'].width);
-      expect(boxes['a3333333-3333-4333-8333-333333333333'].width).toBe(boxes['a1111111-1111-4111-8111-111111111111'].width);
+      // layout rounds them per card — grid columns at fractional
+      // widths round differently per column (spec 321's ADU grid
+      // measured a 1/64px width spread at 1280px, the same spread
+      // ADU's own hub cards show), and heights can differ by
+      // ~0.0001px — exact float equality is noise, not a size
+      // difference. A real size change moves by a pixel or more,
+      // which this still catches.
+      expect(Math.abs(boxes['a2222222-2222-4222-8222-222222222222'].width - boxes['a1111111-1111-4111-8111-111111111111'].width)).toBeLessThan(1);
+      expect(Math.abs(boxes['a3333333-3333-4333-8333-333333333333'].width - boxes['a1111111-1111-4111-8111-111111111111'].width)).toBeLessThan(1);
       expect(Math.abs(boxes['a2222222-2222-4222-8222-222222222222'].height - boxes['a1111111-1111-4111-8111-111111111111'].height)).toBeLessThan(1);
       expect(Math.abs(boxes['a3333333-3333-4333-8333-333333333333'].height - boxes['a1111111-1111-4111-8111-111111111111'].height)).toBeLessThan(1);
 
