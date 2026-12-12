@@ -3,13 +3,14 @@
 /**
  * In-App Schedule scale toolbar (spec 131 PR-131-2, spec §8.4 decomposition) —
  * extracted from the former in-app-schedule route and rebuilt on the shared/ui
- * primitives: the search field is the `Input` primitive (44px touch
- * height, 16px phone font per the mobile gate) with the same ghost
- * treatment, Escape-to-clear behaviour, and clear affordance; the
- * status filters stay plain typographic tabs with the gold selection
- * underline (Binance identity rationed to selection); the account
- * filter is the shared `Select` primitive. Testids, roles, and
- * labels are preserved verbatim for parity.
+ * primitives. Spec 321 restyles it to the ADU hub's filter row: the search
+ * is the ADU pill (rounded-full, border-line-strong, bg-panel, shadow-card,
+ * h-control-lg) with the same Escape-to-clear behaviour and clear
+ * affordance; the status-detail and account Selects are the same pill
+ * shape; the sort is the ADU sort dropdown (Attention First default);
+ * the four status tabs sit at the filter row's right end (ml-auto) and
+ * wrap below on narrow screens instead of squeezing. Testids, roles,
+ * and labels are preserved verbatim for parity.
  */
 import * as React from 'react';
 import { SearchIcon, XIcon } from 'lucide-react';
@@ -18,7 +19,9 @@ import { Input } from '@/components/shared/ui/input';
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from '@/components/shared/ui/select';
@@ -29,7 +32,11 @@ import {
 } from '@fbuploadpro/contracts';
 import { cn } from '@/lib/utils';
 
-import type { PageStatusFilter } from './inapp-schedule-helpers';
+import {
+  PAGE_SORT_OPTIONS,
+  type PageSort,
+  type PageStatusFilter,
+} from './inapp-schedule-helpers';
 
 /**
  * One account filter option (R16): the VALUE is the account id, so
@@ -60,6 +67,14 @@ export interface InAppScheduleScaleToolbarProps {
    */
   statusDetail?: string | undefined;
   onStatusDetailChange?: ((value: string) => void) | undefined;
+  /**
+   * Spec 321: the hub sort (the ADU sort dropdown). 'attention' is
+   * the default attention-first order the hub has always used; the
+   * other values are the ADU options. The shell applies the sort
+   * server-side; the toolbar only reports the choice.
+   */
+  sort: PageSort;
+  onSortChange: (value: PageSort) => void;
 }
 
 const PAGE_FILTER_TABS: Array<{
@@ -77,6 +92,21 @@ const PAGE_FILTER_TABS: Array<{
   { value: 'paused', label: 'Paused', testId: 'inapp-schedule-filter-paused' },
 ];
 
+// The status-detail menu groups the twelve options the way ADU's
+// does: the two posting states under Posting, the nine error states
+// under Errors, 'All Statuses' ungrouped first. The set is
+// Schedule's own twelve — the grouping is presentation only.
+const STATUS_DETAIL_POSTING_OPTIONS: FbPageStatusFilterOption[] = [
+  'Active',
+  'Paused',
+];
+const STATUS_DETAIL_ERROR_OPTIONS: FbPageStatusFilterOption[] =
+  FB_PAGE_STATUS_FILTER_OPTIONS.filter(
+    (option) =>
+      option !== 'All Statuses' &&
+      !STATUS_DETAIL_POSTING_OPTIONS.includes(option)
+  );
+
 export function InAppScheduleScaleToolbar({
   searchQuery,
   onSearchChange,
@@ -88,6 +118,8 @@ export function InAppScheduleScaleToolbar({
   attentionCount = 0,
   statusDetail = '',
   onStatusDetailChange,
+  sort,
+  onSortChange,
 }: Readonly<InAppScheduleScaleToolbarProps>) {
   // The Select speaks filter labels; the shell speaks wire statuses.
   // The label for the current wire status is the reverse lookup.
@@ -101,19 +133,19 @@ export function InAppScheduleScaleToolbar({
   return (
     <div
       data-testid="inapp-schedule-scale-toolbar"
-      className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-line pb-4"
+      className="flex flex-wrap items-center gap-3"
     >
-      {/* Ghost Search Input with Inset Icon & Clear Affordance */}
+      {/* ADU pill search with inset icon & clear affordance */}
       <div className="relative flex min-w-55 flex-1 items-center sm:max-w-80">
         <SearchIcon
-          className="pointer-events-none absolute left-2.5 size-3.5 text-ink-dim"
+          className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-ink-dim"
           aria-hidden
         />
         <Input
           type="search"
           data-testid="inapp-schedule-search-input"
-          placeholder="Filter by name or category..."
-          aria-label="Filter pages by name or category"
+          placeholder="Search pages…"
+          aria-label="Search pages"
           value={searchQuery}
           onChange={(e) => onSearchChange(e.target.value)}
           onKeyDown={(e) => {
@@ -121,105 +153,138 @@ export function InAppScheduleScaleToolbar({
               onSearchChange('');
             }
           }}
-          className="border-line bg-transparent pr-11 pl-8 shadow-none"
+          className="h-control-lg rounded-full border-line-strong bg-panel pr-10 pl-10 shadow-card"
         />
         {searchQuery && (
           <button
             type="button"
             aria-label="Clear search query"
             onClick={() => onSearchChange('')}
-            className="absolute right-0 inline-flex size-11 items-center justify-center rounded-sm text-ink-dim outline-none hover:text-ink focus-visible:outline-2 focus-visible:outline-link"
+            className="absolute top-1/2 right-1.5 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-full text-ink-dim outline-none hover:bg-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-link"
           >
             <XIcon className="size-4" aria-hidden />
           </button>
         )}
       </div>
 
-      {/* Pure Typographic Flat Filter Tabs & Account Selector */}
-      <div className="flex flex-wrap items-center gap-6">
-        <div
-          role="tablist"
-          aria-label="Filter pages by status"
-          className="flex items-center gap-4"
+      {/* Status-detail Select (spec 155): the per-status choice
+          the four tabs cannot express. */}
+      {onStatusDetailChange ? (
+        <Select
+          value={statusDetailLabel}
+          onValueChange={(label) =>
+            onStatusDetailChange(
+              FB_PAGE_STATUS_FILTER_TO_WIRE[
+                label as FbPageStatusFilterOption
+              ] ?? ''
+            )
+          }
         >
-          {PAGE_FILTER_TABS.map((tab) => {
-            const isActive = statusFilter === tab.value;
-            const isAttention = tab.value === 'needs_attention';
-            return (
-              <button
-                key={tab.value}
-                type="button"
-                role="tab"
-                data-testid={tab.testId}
-                aria-selected={isActive}
-                onClick={() => onStatusFilterChange(tab.value)}
-                className={cn(
-                  '-mb-px inline-flex min-h-11 items-center gap-1 border-b-2 px-0 py-1 text-body outline-none transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-link',
-                  isActive
-                    ? 'border-link font-semibold text-ink'
-                    : 'border-transparent font-medium text-ink-sub hover:text-ink'
-                )}
-              >
-                <span>{tab.label}</span>
-                {isAttention && attentionCount > 0 && (
-                  <span className="text-metadata font-semibold text-signal-critical">
-                    ({attentionCount})
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Status-detail Select (spec 155): the per-status choice
-            the four tabs cannot express. */}
-        {onStatusDetailChange ? (
-          <Select
-            value={statusDetailLabel}
-            onValueChange={(label) =>
-              onStatusDetailChange(
-                FB_PAGE_STATUS_FILTER_TO_WIRE[
-                  label as FbPageStatusFilterOption
-                ] ?? ''
-              )
-            }
+          <SelectTrigger
+            data-testid="inapp-schedule-status-detail-filter"
+            aria-label="Filter pages by exact status"
+            className="rounded-full border-line-strong bg-panel shadow-card data-[size=default]:h-control-lg"
           >
-            <SelectTrigger
-              data-testid="inapp-schedule-status-detail-filter"
-              aria-label="Filter pages by exact status"
-              className="min-h-11"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {FB_PAGE_STATUS_FILTER_OPTIONS.map((option) => (
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent className="max-h-72">
+            <SelectItem value="All Statuses">All Statuses</SelectItem>
+            <SelectGroup>
+              <SelectLabel>Posting</SelectLabel>
+              {STATUS_DETAIL_POSTING_OPTIONS.map((option) => (
                 <SelectItem key={option} value={option}>
                   {option}
                 </SelectItem>
               ))}
-            </SelectContent>
-          </Select>
-        ) : null}
-
-        {/* Account Selector */}
-        <Select value={accountFilter} onValueChange={onAccountFilterChange}>
-          <SelectTrigger
-            data-testid="inapp-schedule-account-filter"
-            aria-label="Filter pages by Facebook account"
-            className="min-h-11"
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">All accounts</SelectItem>
-            {accountOptions.map((option) => (
-              <SelectItem key={option.value} value={option.value}>
-                {option.label}
-              </SelectItem>
-            ))}
+            </SelectGroup>
+            <SelectGroup>
+              <SelectLabel>Errors</SelectLabel>
+              {STATUS_DETAIL_ERROR_OPTIONS.map((option) => (
+                <SelectItem key={option} value={option}>
+                  {option}
+                </SelectItem>
+              ))}
+            </SelectGroup>
           </SelectContent>
         </Select>
+      ) : null}
+
+      {/* Sort Select (spec 321): the ADU sort dropdown. */}
+      <Select
+        value={sort}
+        onValueChange={(value) => onSortChange(value as PageSort)}
+      >
+        <SelectTrigger
+          data-testid="inapp-schedule-sort-filter"
+          aria-label="Sort pages"
+          className="rounded-full border-line-strong bg-panel shadow-card data-[size=default]:h-control-lg"
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent className="max-h-72">
+          {PAGE_SORT_OPTIONS.map((option) => (
+            <SelectItem key={option.value} value={option.value}>
+              {option.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+
+      {/* Pure typographic flat filter tabs — at the filter row's
+          right end (ml-auto), wrapping below on narrow screens
+          instead of squeezing. */}
+      <div
+        role="tablist"
+        aria-label="Filter pages by status"
+        className="ml-auto flex items-center gap-4"
+      >
+        {PAGE_FILTER_TABS.map((tab) => {
+          const isActive = statusFilter === tab.value;
+          const isAttention = tab.value === 'needs_attention';
+          return (
+            <button
+              key={tab.value}
+              type="button"
+              role="tab"
+              data-testid={tab.testId}
+              aria-selected={isActive}
+              onClick={() => onStatusFilterChange(tab.value)}
+              className={cn(
+                '-mb-px inline-flex min-h-11 items-center gap-1 border-b-2 px-0 py-1 text-body outline-none transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-link',
+                isActive
+                  ? 'border-link font-semibold text-ink'
+                  : 'border-transparent font-medium text-ink-sub hover:text-ink'
+              )}
+            >
+              <span>{tab.label}</span>
+              {isAttention && attentionCount > 0 && (
+                <span className="text-metadata font-semibold text-signal-critical">
+                  ({attentionCount})
+                </span>
+              )}
+            </button>
+          );
+        })}
       </div>
+
+      {/* Account Selector */}
+      <Select value={accountFilter} onValueChange={onAccountFilterChange}>
+        <SelectTrigger
+          data-testid="inapp-schedule-account-filter"
+          aria-label="Filter pages by Facebook account"
+          className="rounded-full border-line-strong bg-panel shadow-card data-[size=default]:h-control-lg"
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="all">All accounts</SelectItem>
+          {accountOptions.map((option) => (
+            <SelectItem key={option.value} value={option.value}>
+              {option.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
     </div>
   );
 }

@@ -137,25 +137,32 @@ describe('paginated subtitles report full-set counts', () => {
     );
   });
 
-  it('Pages subtitle keeps the reconnecting fragment when attention pages sit beyond page 1', () => {
+  it('Needs Attention tab badge keeps the full-set count when attention pages sit beyond page 1 (spec 321)', () => {
     const queryClient = seedClient();
     const tenant = queryKeys.tenant('acme');
-    // Page-1 slice: 30 active pages, zero attention on the page —
+    // Page-1 slice: 10 active pages, zero attention on the page —
     // yet 3 attention pages exist in the full filtered set of 65.
+    // The subtitle that used to carry this count is gone (spec 321);
+    // the count now lives on the Needs Attention tab badge, and it
+    // must still report the full set, never the visible page.
+    // (10, not 50, on the slice: rendering a full 50-card page in
+    // jsdom exceeds the test timeout without proving anything more —
+    // the 50-card render is covered by the e2e hub spec instead.)
     queryClient.setQueryData(
       tenant.pages.listPage({
         page: 1,
-        limit: 30,
+        limit: 50,
         search: '',
         status: 'all',
         account: 'all',
+        sort: 'attention',
       }),
       {
-        pages: Array.from({ length: 30 }, (_, i) => makePage(i + 1)),
+        pages: Array.from({ length: 10 }, (_, i) => makePage(i + 1)),
         total: 65,
         page: 1,
-        limit: 30,
-        totalPages: 3,
+        limit: 50,
+        totalPages: 2,
         attentionTotal: 3,
       }
     );
@@ -172,12 +179,13 @@ describe('paginated subtitles report full-set counts', () => {
       </QueryClientProvider>
     );
 
-    const subtitle = screen.getByTestId('inapp-schedule-page-subtitle');
-    expect(subtitle.textContent).toContain('65 connected pages');
-    expect(subtitle.textContent).toContain('3 require reconnecting');
-  });
+    const tab = screen.getByTestId('inapp-schedule-filter-needs-attention');
+    expect(tab.textContent).toContain('(3)');
+    // 15s: the shell render alone takes ~6s in jsdom on this VM,
+    // so the default 5s timeout expires inside render().
+  }, 15000);
 
-  it('error state never shows the empty-account subtitle (spec 280)', async () => {
+  it('error state shows the load error and no subtitle (spec 280, spec 321)', async () => {
     const queryClient = seedClient();
     const tenant = queryKeys.tenant('acme');
     // Accounts + BYOC are seeded so only the pages read fails.
@@ -194,11 +202,10 @@ describe('paginated subtitles report full-set counts', () => {
     );
 
     expect(await screen.findByTestId('inapp-schedule-load-error')).toBeTruthy();
-    const subtitle = screen.getByTestId('inapp-schedule-page-subtitle');
-    expect(subtitle.textContent).not.toContain(
-      'Connect your first Facebook Page'
-    );
-    expect(subtitle.textContent).toBe('');
+    // Spec 280: a failed list read must not show the empty-account
+    // subtitle under the error state. The subtitle is gone entirely
+    // (spec 321), so there is no element to carry that copy at all.
+    expect(screen.queryByTestId('inapp-schedule-page-subtitle')).toBeNull();
   });
 
   it('Accounts subtitle reports workspace totals, never the page slice', () => {

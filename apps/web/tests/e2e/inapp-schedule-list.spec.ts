@@ -72,6 +72,27 @@ async function installPagesFixtures(
 ) {
   const state = createFixtureState({ accounts: [CONNECTED_ACCOUNT] });
   await installApiFixtures(page, state);
+  // Spec 321: the hub stats endpoint — the fake serves the
+  // workspace-global totals from the same dataset, so the stats row
+  // can never change with the list filters.
+  await page.route(
+    (url) => url.pathname === `/api/tenant/${SUB}/pages/stats`,
+    (route) => {
+      const stats = {
+        totalPages: pages.length,
+        activePages: pages.filter((p) => p.status === 'active').length,
+        followersGained: pages.reduce(
+          (sum, p) => sum + Math.max(Number(p.followersGained ?? 0), 0),
+          0
+        ),
+        totalFollowers: pages.reduce(
+          (sum, p) => sum + Number(p.currentFollowers ?? 0),
+          0
+        ),
+      };
+      return json(route, { stats });
+    }
+  );
   // Registered after the shared fixtures so these take precedence.
   // Exact-pathname predicate + server-side filtering/slicing: the
   // client now sends ?page=&limit=&search=&status=&account=, and a
@@ -169,12 +190,16 @@ test.describe('in-app schedule list + add page (spec 131 PR-131-2)', () => {
 
     await expect(page.getByTestId('inapp-schedule-grid')).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId('inapp-schedule-scale-toolbar')).toBeVisible();
-    await expect(page.getByTestId('inapp-schedule-page-subtitle')).toContainText(
-      '5 connected pages'
-    );
-    await expect(page.getByTestId('inapp-schedule-page-subtitle')).toContainText(
-      '1 requires reconnecting'
-    );
+    // Spec 321: no subtitle anymore — the ADU-style stats row
+    // carries the counts (5 total, 3 active, +60 gained, 660
+    // followers across the five fixture pages).
+    await expect(page.getByTestId('inapp-schedule-page-subtitle')).toHaveCount(0);
+    const overview = page.getByTestId('inapp-schedule-overview');
+    await expect(overview).toBeVisible();
+    await expect(overview).toContainText('Total Pages');
+    await expect(overview).toContainText('Active Pages');
+    await expect(overview).toContainText('+60');
+    await expect(overview).toContainText('660');
     // Attention-first: the invalid-token card leads the grid.
     const firstCard = page.getByTestId('inapp-schedule-grid').locator('[data-testid^="page-card-"]').first();
     await expect(firstCard).toContainText('Gamma Expired');
@@ -201,12 +226,13 @@ test.describe('in-app schedule list + add page (spec 131 PR-131-2)', () => {
       await expect(grid).toContainText('Check developer app');
       await expect(grid).toContainText('Missing Access Page');
       await expect(grid).toContainText('Missing page access');
-      await expect(page.getByTestId('inapp-schedule-page-subtitle')).toContainText(
-        '2 connected pages'
-      );
-      await expect(page.getByTestId('inapp-schedule-page-subtitle')).toContainText(
-        '2 require reconnecting'
-      );
+      // Spec 321: the stats row (2 total, 0 active, +24 gained,
+      // 264 followers) replaces the subtitle.
+      await expect(page.getByTestId('inapp-schedule-page-subtitle')).toHaveCount(0);
+      const overview = page.getByTestId('inapp-schedule-overview');
+      await expect(overview).toBeVisible();
+      await expect(overview).toContainText('+24');
+      await expect(overview).toContainText('264');
       await expectNoDocumentOverflow(page);
     }
   });

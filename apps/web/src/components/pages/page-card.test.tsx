@@ -49,7 +49,7 @@ describe('PageCard queue counts', () => {
     expect(failed.className).toContain('text-signal-critical');
   });
 
-  it('lays each stat out as a centred column: big number on top, label below, in Queued/Posted/Failed order', () => {
+  it('lays each stat out as a centred column: big number on top, label below, in Posted/Queued/Failed order (spec 321, like ADU)', () => {
     render(
       <PageCard
         page={makePage({
@@ -63,11 +63,11 @@ describe('PageCard queue counts', () => {
     expect(row.className).toContain('grid-cols-3');
 
     const stats = [
-      { stat: 'page-queued-stat', count: 'page-queued-count', label: 'Queued' },
       { stat: 'page-posted-stat', count: 'page-posted-count', label: 'Posted' },
+      { stat: 'page-queued-stat', count: 'page-queued-count', label: 'Queued' },
       { stat: 'page-failed-stat', count: 'page-failed-count', label: 'Failed' },
     ];
-    // Row children are the stats in Queued / Posted / Failed order.
+    // Row children are the stats in Posted / Queued / Failed order.
     const rowStats = Array.from(row.children).map((el) =>
       el.getAttribute('data-testid')
     );

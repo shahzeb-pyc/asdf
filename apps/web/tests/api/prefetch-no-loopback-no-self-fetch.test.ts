@@ -272,10 +272,15 @@ describe('spec 286 — converted prefetches never self-fetch', () => {
       state,
       tenant.pages.listPage({
         page: 1,
-        limit: 30,
+        // Spec 321: the hub prefetches 50/page with the ADU sort
+        // (SCHEDULE_HUB_PAGE_SIZE + sort 'attention') — the lookup
+        // key must match the prefetch key exactly or the client
+        // refetches on mount.
+        limit: 50,
         search: '',
         status: 'all',
         account: 'all',
+        sort: 'attention',
       })
     );
     expect(pagesEntry?.state.status).toBe('success');

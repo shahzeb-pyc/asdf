@@ -52,6 +52,13 @@ export interface FacebookPageItem {
   startingFollowers: number;
   currentFollowers: number;
   followersGained: number;
+  /**
+   * The list view's duplicate of `currentFollowers` (the server
+   * `FacebookPageViewSchema` requires it). The card reads
+   * `currentFollowers`; this field exists so fixtures and server
+   * payloads typed as this view stay schema-valid.
+   */
+  followersCount?: number | undefined;
   status: FacebookPageStatus;
   tasks?: string[] | undefined;
   /**
@@ -271,12 +278,11 @@ export function PageCard({
   const gained = computeFollowersGained(page);
   const formattedGained = formatFollowersGained(gained);
 
-  const gainedClass =
-    gained > 0
-      ? 'text-brand-emerald'
-      : gained < 0
-        ? 'text-signal-critical'
-        : 'text-ink-sub';
+  // Spec 321: the card shows the gained figure only when it is
+  // positive (gated at the render site), so it is always green.
+  // formatFollowersGained keeps its negative branch for the detail
+  // page, which still uses it.
+  const gainedClass = 'text-brand-emerald';
 
   const rawPageName = page.pageName.trim();
   const initials = rawPageName ? getUserInitials(rawPageName) : 'PG';
@@ -326,7 +332,7 @@ export function PageCard({
       onClick={handleActivate}
       onKeyDown={handleKeyDown}
       className={cn(
-        'group flex min-w-0 cursor-pointer flex-col rounded-sm border bg-panel p-card shadow-card animate-page-enter transition-all duration-fast ease-enter outline-none hover:-translate-y-0.5 hover:shadow-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-link',
+        'group flex min-w-0 cursor-pointer flex-col rounded-md border bg-panel p-card shadow-card animate-page-enter transition-all duration-fast ease-enter outline-none hover:-translate-y-0.5 hover:shadow-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-link',
         highlighted
           ? 'border-link ring-2 ring-link/40'
           : needsAttention
@@ -444,10 +450,13 @@ export function PageCard({
           onClick={(e) => e.stopPropagation()}
           className="min-w-0 shrink-0 truncate text-metadata text-brand-facebook hover:underline"
         >
-          View on Facebook{' '}
+          Facebook{' '}
           <MoveUpRightIcon aria-hidden className="inline size-3 shrink-0" />
         </a>
-        {gained !== 0 && (
+        {/* Spec 321: like the ADU card, the gained figure shows only
+            when the page actually gained followers — a negative (or
+            zero) net is hidden, never shown in red. */}
+        {gained > 0 && (
           <span
             data-testid="page-followers-gained"
             className={cn('shrink-0 text-metadata tabular-nums', gainedClass)}
@@ -477,33 +486,21 @@ export function PageCard({
           click here is the card's own navigation, like anywhere else
           on the card). Each stat is a centred column: a big number
           on top (the dashboard metric token, text-xxxl) with its
-          label below it. Numbers use the design-system signal
-          colours — queued gold, posted green, failed red — labels
-          stay muted. Zeros are always shown; a missing queueCounts
-          (other consumers) renders zeros, never a hidden row. On a
-          counts failure (queueCountsError, R6) the numbers are
-          dashes with an "unavailable" note — never fake zeros. */}
+          label below it, divided like the ADU card's counts row.
+          Order is Posted / Queued / Failed (spec 321, like ADU).
+          Numbers use the design-system signal colours — posted
+          green, queued gold, failed red — labels stay muted. Zeros
+          are always shown; a missing queueCounts (other consumers)
+          renders zeros, never a hidden row. On a counts failure
+          (queueCountsError, R6) the numbers are dashes with an
+          "unavailable" note — never fake zeros. */}
       <div aria-hidden className="pt-3">
         <div className="border-t border-line" />
       </div>
       <div
         data-testid="page-queue-counts"
-        className="mt-3 grid grid-cols-3 gap-grid"
+        className="mt-3 grid grid-cols-3 divide-x divide-line"
       >
-        <span
-          data-testid="page-queued-stat"
-          className="flex flex-col items-center text-center"
-        >
-          <span
-            data-testid="page-queued-count"
-            className="text-xxxl font-bold tabular-nums text-signal-queued"
-          >
-            {page.queueCountsError
-              ? '—'
-              : (page.queueCounts?.queued ?? 0).toLocaleString('en-US')}
-          </span>
-          <span className="mt-1 text-metadata text-ink-sub">Queued</span>
-        </span>
         <span
           data-testid="page-posted-stat"
           className="flex flex-col items-center text-center"
@@ -517,6 +514,20 @@ export function PageCard({
               : (page.queueCounts?.posted ?? 0).toLocaleString('en-US')}
           </span>
           <span className="mt-1 text-metadata text-ink-sub">Posted</span>
+        </span>
+        <span
+          data-testid="page-queued-stat"
+          className="flex flex-col items-center text-center"
+        >
+          <span
+            data-testid="page-queued-count"
+            className="text-xxxl font-bold tabular-nums text-signal-queued"
+          >
+            {page.queueCountsError
+              ? '—'
+              : (page.queueCounts?.queued ?? 0).toLocaleString('en-US')}
+          </span>
+          <span className="mt-1 text-metadata text-ink-sub">Queued</span>
         </span>
         <span
           data-testid="page-failed-stat"

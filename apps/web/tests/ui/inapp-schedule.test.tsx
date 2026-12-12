@@ -53,6 +53,7 @@ import {
   sortPagesAttentionFirst,
 } from '@/components/pages/inapp-schedule-helpers';
 import { queryKeys } from '@/lib/data/query-keys';
+import { SCHEDULE_HUB_PAGE_SIZE } from '@/lib/server/pagination';
 // Spec 131 PR-131-3 (named update, §8.1 server-first): the [pageId]
 // route is now a server component; the client frame it composes lives
 // in page-section-shell.tsx — the same split PR-131-2 used for the
@@ -158,19 +159,37 @@ function renderInAppScheduleShell({
   queryClient.setQueryData(
     tenant.pages.listPage({
       page: 1,
-      limit: 30,
+      limit: SCHEDULE_HUB_PAGE_SIZE,
       search: '',
       status: 'all',
       account: 'all',
+      sort: 'attention',
     }),
     {
       pages,
       total: pages.length,
       page: 1,
-      limit: 30,
+      limit: SCHEDULE_HUB_PAGE_SIZE,
       totalPages: pages.length === 0 ? 0 : 1,
     }
   );
+  // Spec 321: the shell also reads the hub stats (own key, own
+  // fetch). Seed them from the same pages so the stats row renders
+  // synchronously, the way the server route delivers it.
+  queryClient.setQueryData(tenant.pages.stats, {
+    stats: {
+      totalPages: pages.length,
+      activePages: pages.filter((p) => p.status === 'active').length,
+      followersGained: pages.reduce(
+        (sum, p) => sum + Math.max(p.followersGained, 0),
+        0
+      ),
+      totalFollowers: pages.reduce(
+        (sum, p) => sum + p.currentFollowers,
+        0
+      ),
+    },
+  });
   // R16: the pages shell reads the complete accounts set
   // (listAll), not page 1 of the paginated accounts view.
   queryClient.setQueryData(tenant.accounts.listAll, {
@@ -346,7 +365,7 @@ describe('Facebook Pages UI Suite (Spec 032)', () => {
       const nameIdx = html.indexOf('Cyberdyne Reels');
       const addedIdx = html.indexOf('Added 5 Oct 2026');
       const followersIdx = html.indexOf('11,200');
-      const linkIdx = html.indexOf('View on Facebook');
+      const linkIdx = html.indexOf('Facebook');
       const gainedIdx = html.indexOf('+1,200 gained');
       expect(nameIdx).toBeGreaterThan(-1);
       expect(addedIdx).toBeGreaterThan(nameIdx);
@@ -456,14 +475,16 @@ describe('Facebook Pages UI Suite (Spec 032)', () => {
       expect(screen.queryByTestId('page-avatar-img')).toBeNull();
     });
 
-    it('hides the followers-gained line when growth is zero (Spec 102)', () => {
+    it('hides the followers-gained line when growth is zero or negative (Spec 102, spec 321)', () => {
       const zeroRender = render(
         <PageCard page={zeroGrowthPage} subdomain="acme" />
       );
       expect(zeroRender.hasText('5,400')).toBe(true);
       expect(zeroRender.hasAttribute('data-testid', 'page-followers-gained')).toBe(false);
 
-      // Verify negative followersGained both from explicit field and computed fallback
+      // The helpers still compute and format the negative value
+      // (the detail page uses them); only the hub card hides it —
+      // spec 321 Q7, like the ADU card: a loss is never shown in red.
       const computedNegativePage: FacebookPageItem = {
         ...negativeGrowthPage,
         followersGained: computeFollowersGained({
@@ -478,8 +499,22 @@ describe('Facebook Pages UI Suite (Spec 032)', () => {
         <PageCard page={computedNegativePage} subdomain="acme" />
       );
       expect(negRender.hasText('7,650')).toBe(true);
-      expect(negRender.hasText('-350 gained')).toBe(true);
-      expect(negRender.html).toContain('text-signal-critical');
+      expect(negRender.hasAttribute('data-testid', 'page-followers-gained')).toBe(false);
+      expect(negRender.hasText('-350 gained')).toBe(false);
+    });
+
+    it('orders the queue counts Posted / Queued / Failed with dividers, on a rounded-md card (spec 321, like ADU)', () => {
+      const { html } = render(
+        <PageCard page={baseActivePage} subdomain="acme" />
+      );
+      const postedIdx = html.indexOf('Posted');
+      const queuedIdx = html.indexOf('Queued');
+      const failedIdx = html.indexOf('Failed');
+      expect(postedIdx).toBeGreaterThan(-1);
+      expect(queuedIdx).toBeGreaterThan(postedIdx);
+      expect(failedIdx).toBeGreaterThan(queuedIdx);
+      expect(html).toContain('divide-x');
+      expect(html).toContain('rounded-md');
     });
 
     it('highlights attention-needed statuses (invalid_token, page_checkpoint, fb_rate_limited) with red/rose border and cross status but NO attention banner (final card spec)', () => {
@@ -1146,8 +1181,13 @@ describe('Facebook Pages UI Suite (Spec 032)', () => {
       expect(isPageNeedsAttention('2fa_required_on_BM')).toBe(true);
     });
 
-    it('renders live situational subtitle based on page operational health and active filter states (Spec 050)', () => {
-      // 1. Attention needed scenario (3 of 5 require reconnecting)
+    it('renders the ADU-style hub stats row and no subtitle (spec 321)', () => {
+      // The subtitle is gone (Shahzeb 2026-12-12, spec 321 Q2) —
+      // the stats row carries the counts now, workspace-global
+      // (spec 296 rule), so it never changes with the filters.
+      // Five fixture pages, all baseActivePage followers (11,200
+      // each, +1,200 gained): Total 5, Active 1, Gained +6,000,
+      // Followers 56,000.
       const fivePages = [
         pageActive1,
         pagePaused,
@@ -1155,20 +1195,26 @@ describe('Facebook Pages UI Suite (Spec 032)', () => {
         pageCheckpoint,
         pageRateLimited,
       ];
-      const attentionRender = renderInAppScheduleShell({ pages: fivePages, accounts: [sampleActiveAccount] });
+      const statsRender = renderInAppScheduleShell({ pages: fivePages, accounts: [sampleActiveAccount] });
       expect(
-        attentionRender.hasAttribute('data-testid', 'inapp-schedule-page-subtitle')
+        statsRender.hasAttribute('data-testid', 'inapp-schedule-page-subtitle')
+      ).toBe(false);
+      expect(
+        statsRender.hasAttribute('data-testid', 'inapp-schedule-overview')
       ).toBe(true);
-      expect(attentionRender.hasText('5 connected pages')).toBe(true);
-      expect(attentionRender.hasText('3 require reconnecting')).toBe(true);
+      expect(statsRender.hasText('Total Pages')).toBe(true);
+      expect(statsRender.hasText('Active Pages')).toBe(true);
+      expect(statsRender.hasText('Followers Gained')).toBe(true);
+      expect(statsRender.hasText('Total Followers')).toBe(true);
+      expect(statsRender.hasText('+6,000')).toBe(true);
+      expect(statsRender.hasText('56,000')).toBe(true);
+      // The stats row is one row of four at every width, like ADU.
+      expect(statsRender.html).toContain('grid-cols-4');
 
-      // 2. All connected scenario — no contradictory "All operational" claim (Spec 102)
-      const healthyPages = [pageActive1, pagePaused];
-      const healthyRender = renderInAppScheduleShell({ pages: healthyPages, accounts: [sampleActiveAccount] });
-      expect(
-        healthyRender.hasText('2 connected pages')
-      ).toBe(true);
-      expect(healthyRender.hasText('All operational')).toBe(false);
+      // The title is the big ADU size with no subtitle under it,
+      // and the ring pill (not a text line) carries the cap.
+      expect(statsRender.hasText('In-App Schedule')).toBe(true);
+      expect(statsRender.html).toContain('text-xxxl');
     });
 
     it('renders scale toolbar with a single page (no >4 gate)', () => {

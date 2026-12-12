@@ -100,7 +100,9 @@ const ALIASES: Array<[string, string]> = [
 /** [component source file, token utility it must carry]. */
 const SURFACES: Array<[string, string]> = [
   ['src/components/pages/page-card.tsx', 'p-card'],
-  ['src/components/pages/page-card.tsx', 'gap-grid'],
+  // Spec 321: the counts grid no longer gaps — ADU divides it
+  // (divide-x), so the card's remaining gap token is gap-4.
+  ['src/components/pages/page-card.tsx', 'gap-4'],
   ['src/components/pages/add-page-steps.tsx', 'px-row'],
   ['src/components/pages/add-page-steps.tsx', 'py-row'],
   ['src/components/pages/publish-now/publish-now-page.tsx', 'px-row'],
@@ -110,9 +112,13 @@ const SURFACES: Array<[string, string]> = [
     'src/app/tenant/[subdomain]/inapp-schedule/inapp-schedule-shell.tsx',
     'sm:px-page',
   ],
+  // Spec 321: the full-width header wrap (spec-298 pattern) splits
+  // the page padding — top on the header (sm:pt-page), bottom plain
+  // pb-6 on the body, like ADU — so the shell no longer carries a
+  // single sm:py-page; the vertical page token is pinned as pt-page.
   [
     'src/app/tenant/[subdomain]/inapp-schedule/inapp-schedule-shell.tsx',
-    'sm:py-page',
+    'sm:pt-page',
   ],
   ['src/components/pages/dedicated/tab-dashboard.tsx', 'gap-grid'],
   ['src/components/pages/dedicated/tab-dashboard.tsx', 'gap-stack'],

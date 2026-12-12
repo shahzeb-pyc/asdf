@@ -293,6 +293,8 @@ describe('Add Page edges', () => {
           { value: 'acc-1', label: 'Sam' },
           { value: 'acc-2', label: 'Sam' },
         ]}
+        sort="attention"
+        onSortChange={vi.fn()}
       />
     );
     await user.click(screen.getByTestId('inapp-schedule-account-filter'));
@@ -327,16 +329,17 @@ describe('Pages shell secondary failures + import visibility', () => {
       queryClient.setQueryData(
         tenant.pages.listPage({
           page: 1,
-          limit: 30,
+          limit: 50,
           search: '',
           status: 'all',
           account,
+          sort: 'attention',
         }),
         {
           pages,
           total: pages.length,
           page: 1,
-          limit: 30,
+          limit: 50,
           totalPages: 1,
           attentionTotal: 0,
         }
@@ -430,7 +433,7 @@ describe('Pages shell secondary failures + import visibility', () => {
         pages: [sarahPage],
         total: 1,
         page: 1,
-        limit: 30,
+        limit: 50,
         totalPages: 1,
         attentionTotal: 0,
       });
@@ -474,5 +477,7 @@ describe('Pages shell secondary failures + import visibility', () => {
         `/tenant/acme/inapp-schedule?account=${sarahAccount.id}`
       );
     });
-  });
+    // 15s: the shell render alone takes ~6s in jsdom on this VM,
+    // so the default 5s timeout expires before the flow completes.
+  }, 15000);
 });

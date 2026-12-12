@@ -78,8 +78,8 @@ describe('radius scale (spec 183 — Squared)', () => {
 
 /** [component source file, class fragment it must carry]. */
 const SURFACES: Array<[string, string]> = [
-  // Card → sm (6px).
-  ['src/components/pages/page-card.tsx', 'flex-col rounded-sm border bg-panel p-card'],
+  // Card → md (8px, spec 321 like ADU).
+  ['src/components/pages/page-card.tsx', 'flex-col rounded-md border bg-panel p-card'],
   // Nav item → sm (6px).
   ['src/components/shell/app-sidebar.tsx', 'rounded-sm px-nav py-nav'],
   // Sidebar menu buttons → sm (6px; reverted from the Rounded xs re-wire).
@@ -139,7 +139,12 @@ describe('surface wiring (spec 183)', () => {
     }
   });
 
-  it('does not leave the page card on the old md step', () => {
+  // Spec 321: the card is back on the md step BY DESIGN — the ADU
+  // card is rounded-md, and the Schedule hub matches ADU (owner-
+  // approved mockup). Spec 183 moved it to sm; spec 321 moves it
+  // back, so this pin now guards the ADU radius against a drift
+  // back to sm instead of guarding sm against a drift to md.
+  it('keeps the page card on the ADU md step (spec 321)', () => {
     const source = readFileSync(
       path.resolve(process.cwd(), 'src/components/pages/page-card.tsx'),
       'utf8'
@@ -148,7 +153,7 @@ describe('surface wiring (spec 183)', () => {
       .split('\n')
       .find((line) => line.includes('p-card'));
     expect(cardLine).toBeDefined();
-    expect(cardLine).not.toContain('rounded-md');
+    expect(cardLine).toContain('rounded-md');
   });
 
   it('does not leave the sidebar nav items on the old xs step', () => {

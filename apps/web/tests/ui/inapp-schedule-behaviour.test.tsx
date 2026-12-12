@@ -60,16 +60,23 @@ const expiredAccount: FacebookAccountItem = {
 
 function makePage(overrides: Partial<FacebookPageItem>): FacebookPageItem {
   return {
-    id: 'page-1',
+    // Spec 321: the fake server's list refetches now go through the
+    // api client's Zod parse (filtering is server-side), so fixtures
+    // must be schema-valid views — a UUID id plus the required
+    // `timezone` and `followersCount`. The seed used to bypass the
+    // parse, which is why the old non-UUID ids never failed.
+    id: '99999999-9999-4999-8999-999999999999',
     facebookAccountId: activeAccount.id,
     accountDisplayName: 'Sarah Connor',
     fbPageId: 'fb_page_1',
     pageName: 'Alpha Page',
     profilePictureUrl: null,
     category: 'Tech',
+    timezone: 'UTC',
     startingFollowers: 100,
     currentFollowers: 120,
     followersGained: 20,
+    followersCount: 120,
     status: 'active',
     tasks: [],
     createdAt: '2026-10-01T10:00:00.000Z',
@@ -104,16 +111,17 @@ function shellWrapper({
   queryClient.setQueryData(
     tenant.pages.listPage({
       page: 1,
-      limit: 30,
+      limit: 50,
       search: '',
       status: 'all',
       account: 'all',
+      sort: 'attention',
     }),
     {
       pages,
       total: pages.length,
       page: 1,
-      limit: 30,
+      limit: 50,
       totalPages: pages.length === 0 ? 0 : 1,
     }
   );
@@ -183,6 +191,8 @@ describe('InAppScheduleScaleToolbar behaviour', () => {
           { value: '11111111-1111-4111-8111-111111111111', label: 'Sarah Connor' },
         ]}
         attentionCount={2}
+        sort="attention"
+        onSortChange={vi.fn()}
       />
     );
 
@@ -212,7 +222,7 @@ describe('PageCard behaviour', () => {
     const page = makePage({});
     render(<PageCard page={page} subdomain="acme" onSelectPage={onSelectPage} />);
 
-    const card = screen.getByTestId('page-card-page-1');
+    const card = screen.getByTestId('page-card-99999999-9999-4999-8999-999999999999');
     fireEvent.click(card);
     expect(onSelectPage).toHaveBeenCalledTimes(1);
 
@@ -240,6 +250,26 @@ describe('InAppScheduleShell behaviour', () => {
         1,
         Number.parseInt(url.searchParams.get('limit') ?? '30', 10) || 30
       );
+      // Spec 321: the hub stats endpoint — the fake serves the
+      // workspace-global totals from the same dataset, so the stats
+      // row can never change with the list filters.
+      if (url.pathname.endsWith('/pages/stats')) {
+        return jsonResponse({
+          stats: {
+            totalPages: fakeServerPages.length,
+            activePages: fakeServerPages.filter((p) => p.status === 'active')
+              .length,
+            followersGained: fakeServerPages.reduce(
+              (sum, p) => sum + Math.max(p.followersGained, 0),
+              0
+            ),
+            totalFollowers: fakeServerPages.reduce(
+              (sum, p) => sum + p.currentFollowers,
+              0
+            ),
+          },
+        });
+      }
       if (url.pathname.endsWith('/pages')) {
         const search = (url.searchParams.get('search') ?? '')
           .trim()
@@ -315,11 +345,11 @@ describe('InAppScheduleShell behaviour', () => {
   });
 
   const fivePages = [
-    makePage({ id: 'p-1', pageName: 'Alpha Page', status: 'active', createdAt: '2026-10-01T10:00:00.000Z' }),
-    makePage({ id: 'p-2', pageName: 'Beta Page', status: 'paused', fbPageId: 'fb_page_2', createdAt: '2026-10-02T10:00:00.000Z' }),
-    makePage({ id: 'p-3', pageName: 'Gamma Page', status: 'invalid_token', fbPageId: 'fb_page_3', createdAt: '2026-10-03T10:00:00.000Z' }),
-    makePage({ id: 'p-4', pageName: 'Delta Page', status: 'active', fbPageId: 'fb_page_4', createdAt: '2026-10-04T10:00:00.000Z' }),
-    makePage({ id: 'p-5', pageName: 'Epsilon Page', status: 'active', fbPageId: 'fb_page_5', createdAt: '2026-10-05T10:00:00.000Z' }),
+    makePage({ id: '88888888-8888-4888-8888-888888888881', pageName: 'Alpha Page', status: 'active', createdAt: '2026-10-01T10:00:00.000Z' }),
+    makePage({ id: '88888888-8888-4888-8888-888888888882', pageName: 'Beta Page', status: 'paused', fbPageId: 'fb_page_2', createdAt: '2026-10-02T10:00:00.000Z' }),
+    makePage({ id: '88888888-8888-4888-8888-888888888883', pageName: 'Gamma Page', status: 'invalid_token', fbPageId: 'fb_page_3', createdAt: '2026-10-03T10:00:00.000Z' }),
+    makePage({ id: '88888888-8888-4888-8888-888888888884', pageName: 'Delta Page', status: 'active', fbPageId: 'fb_page_4', createdAt: '2026-10-04T10:00:00.000Z' }),
+    makePage({ id: '88888888-8888-4888-8888-888888888885', pageName: 'Epsilon Page', status: 'active', fbPageId: 'fb_page_5', createdAt: '2026-10-05T10:00:00.000Z' }),
   ];
 
   it('renders no expired-connection banner on the Pages list, even when an account is expired (expired accounts belong in Accounts)', () => {
@@ -350,18 +380,26 @@ describe('InAppScheduleShell behaviour', () => {
     });
     // Filtering is server-side now: the new page key refetches from
     // the fake server, so the empty state arrives asynchronously.
-    await waitFor(() =>
-      expect(screen.getByTestId('inapp-schedule-filter-empty')).toBeTruthy()
+    // 5s waitFor (not the 1s default): the debounce is 250ms and a
+    // shell re-render takes ~1s in jsdom on this VM.
+    await waitFor(
+      () =>
+        expect(screen.getByTestId('inapp-schedule-filter-empty')).toBeTruthy(),
+      { timeout: 5000 }
     );
     expect(screen.getByText(/Active filters:/)).toBeTruthy();
 
     fireEvent.click(screen.getByTestId('inapp-schedule-clear-filters-btn'));
-    await waitFor(() =>
-      expect(screen.getByTestId('inapp-schedule-grid')).toBeTruthy()
+    await waitFor(
+      () => expect(screen.getByTestId('inapp-schedule-grid')).toBeTruthy(),
+      { timeout: 5000 }
     );
-  });
+    // 15s, like the import tests in this file: the shell render
+    // alone takes ~6s in jsdom on this VM, so the default 5s
+    // timeout expires before the test's own assertions run.
+  }, 15000);
 
-  it('subtitle counts attention pages truthfully', () => {
+  it('hub stats row renders the workspace totals and no subtitle (spec 321)', async () => {
     render(
       shellWrapper({
         pages: fivePages,
@@ -369,9 +407,66 @@ describe('InAppScheduleShell behaviour', () => {
         byocConfigured: true,
       })
     );
-    const subtitle = screen.getByTestId('inapp-schedule-page-subtitle');
-    expect(subtitle.textContent).toContain('5 connected pages');
-    expect(subtitle.textContent).toContain('1 requires reconnecting');
+    expect(screen.queryByTestId('inapp-schedule-page-subtitle')).toBeNull();
+    // fivePages: 5 total, 3 active, gained 5 × 20 = 100,
+    // followers 5 × 120 = 600. The stats fetch resolves
+    // asynchronously through the fake server, so wait for the
+    // numbers instead of the zeros the row shows while pending.
+    await waitFor(() => {
+      const overview = screen.getByTestId('inapp-schedule-overview');
+      expect(overview.textContent).toContain('Total Pages');
+      expect(overview.textContent).toContain('Active Pages');
+      expect(overview.textContent).toContain('+100');
+      expect(overview.textContent).toContain('600');
+    });
+    // Spec 321 SEND BACK pin: the stats row is ADU's cell markup,
+    // not a lookalike — dim/gold/emerald/link dots, left-aligned
+    // cells with ADU padding, semibold body label, and the
+    // mt-2.5/leading-none/tracking-display/tabular-nums value.
+    const cells = [
+      ['inapp-schedule-overview-stat-total-pages', 'bg-ink-dim', 'lg:pr-7'],
+      ['inapp-schedule-overview-stat-active-pages', 'bg-brand-gold', 'lg:px-7'],
+      ['inapp-schedule-overview-stat-followers-gained', 'bg-brand-emerald', 'lg:px-7'],
+      ['inapp-schedule-overview-stat-total-followers', 'bg-link', 'lg:pl-7'],
+    ] as const;
+    for (const [testId, dotClass, edgeClass] of cells) {
+      const cell = screen.getByTestId(testId);
+      expect(cell.className).toContain('px-1.5 py-5 sm:px-4 sm:py-6');
+      expect(cell.className).toContain(edgeClass);
+      expect(cell.className).not.toContain('text-center');
+      const label = cell.firstElementChild as HTMLElement;
+      expect(label.className).toContain('text-body font-semibold');
+      expect(label.className).not.toContain('justify-center');
+      expect(label.className).not.toContain('text-caption');
+      expect(label.querySelector('span')?.className).toContain(dotClass);
+      const value = cell.querySelector('p') as HTMLElement;
+      expect(value.className).toContain(
+        'mt-2.5 text-overview-stat leading-none font-bold tracking-display tabular-nums'
+      );
+    }
+  });
+
+  it('hub stats gained shows 0 without a plus at zero (spec 321)', async () => {
+    render(
+      shellWrapper({
+        pages: [makePage({ followersGained: 0 })],
+        accounts: [activeAccount],
+        byocConfigured: true,
+      })
+    );
+    // Wait for the resolved totals (1 page, 120 followers) so the
+    // zero is the fetched value, not the pending placeholder.
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('inapp-schedule-overview-stat-total-followers')
+          .textContent
+      ).toContain('120');
+    });
+    const gained = screen.getByTestId(
+      'inapp-schedule-overview-stat-followers-gained'
+    );
+    expect(gained.querySelector('p')?.textContent).toBe('0');
+    expect(gained.textContent).not.toContain('+0');
   });
 });
 
@@ -557,7 +652,9 @@ describe('Add Page confirmation redesign (toast + gold highlight, no banner)', (
     expect(
       screen.getByTestId(`page-card-${existingView.id}`).getAttribute('data-highlighted')
     ).toBeNull();
-  });
+    // 15s, like the 'one import' test above: the shell render
+    // alone takes ~6s in jsdom on this VM.
+  }, 15000);
 });
 
 describe('AddPageModal flow behaviour', () => {
