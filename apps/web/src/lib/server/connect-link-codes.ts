@@ -226,7 +226,7 @@ export async function stampExternalReference(
       'SELECT public.stamp_social_account_external_reference($1, $2::public.platform, $3, $4) AS stamped',
       [args.workspaceId, args.platform, args.accountId, args.externalReference]
     );
-    if (!rows?.[0]?.stamped) {
+    if (!rows[0]?.stamped) {
       throw new Error('Failed to stamp external reference: no result');
     }
     return;
