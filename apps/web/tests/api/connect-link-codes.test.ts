@@ -772,3 +772,283 @@ describe('Spec 326 connect short codes + external reference', () => {
     expect(dataQuery).toContain('sa.external_reference');
   });
 });
+
+describe('Spec 326 legacy SQL paths and failure branches', () => {
+  const realFetch2 = global.fetch;
+  afterEach(() => {
+    global.fetch = realFetch2;
+    vi.restoreAllMocks();
+  });
+
+  it('legacy client issues, looks up, and stamps through the same RPCs', async () => {
+    const seen: string[] = [];
+    const legacy = {
+      query: vi.fn(async (sql: string, params?: unknown[]) => {
+        seen.push(sql);
+        if (sql.includes('issue_connect_link_codes')) {
+          const codes = JSON.parse(params![4] as string);
+          return codes.map((code: any, i: number) => ({
+            id: `00000000-0000-4000-8000-00000000000${i}`,
+            external_reference: code.external_reference,
+          }));
+        }
+        if (sql.includes('FROM public.connect_link_codes')) {
+          return [
+            {
+              id: '00000000-0000-4000-8000-000000000001',
+              code_hash: params![0],
+              workspace_id: WORKSPACE_ID,
+              tenant_subdomain: 'acme',
+              user_id: USER_ID,
+              platform: 'facebook',
+              external_reference: '143',
+              expected_fb_account_id: null,
+              expected_display_name: null,
+              expires_at: null,
+              revoked_at: null,
+              created_at: '2026-12-12T00:00:00.000Z',
+              updated_at: '2026-12-12T00:00:00.000Z',
+            },
+          ];
+        }
+        if (sql.includes('stamp_social_account_external_reference')) {
+          return [{ stamped: true }];
+        }
+        return [];
+      }),
+    };
+    const { issueConnectLinkCodes, lookupConnectLinkCode, stampExternalReference, hashConnectLinkCode } =
+      await import('../../src/lib/server/connect-link-codes');
+
+    const issued = await issueConnectLinkCodes(legacy as never, {
+      workspaceId: WORKSPACE_ID,
+      tenantSubdomain: 'acme',
+      userId: USER_ID,
+      platform: 'facebook',
+      codes: [
+        {
+          code_hash: hashConnectLinkCode('legacy-code-123456'),
+          external_reference: '143',
+          expected_fb_account_id: null,
+          expected_display_name: null,
+          expires_at: null,
+        },
+      ],
+    });
+    expect(issued[0]!.externalReference).toBe('143');
+
+    const lookup = await lookupConnectLinkCode(
+      legacy as never,
+      'legacy-code-123456',
+      'facebook'
+    );
+    expect(lookup.status).toBe('found');
+    if (lookup.status === 'found') {
+      expect(lookup.row.external_reference).toBe('143');
+    }
+
+    await stampExternalReference(legacy as never, {
+      workspaceId: WORKSPACE_ID,
+      platform: 'facebook',
+      accountId: '33333333-3333-4333-8333-333333333333',
+      externalReference: '143',
+    });
+    expect(seen.some((sql) => sql.includes('issue_connect_link_codes'))).toBe(true);
+    expect(
+      seen.some((sql) => sql.includes('stamp_social_account_external_reference'))
+    ).toBe(true);
+  });
+
+  it('issue failures throw instead of handing out dead links', async () => {
+    const { issueConnectLinkCodes, hashConnectLinkCode } = await import(
+      '../../src/lib/server/connect-link-codes'
+    );
+    const failing = {
+      from: () => chain({ data: null, error: null }),
+      rpc: async () => ({ data: null, error: { message: 'db down' } }),
+    };
+    await expect(
+      issueConnectLinkCodes(failing as never, {
+        workspaceId: WORKSPACE_ID,
+        tenantSubdomain: 'acme',
+        userId: USER_ID,
+        platform: 'facebook',
+        codes: [
+          {
+            code_hash: hashConnectLinkCode('x-code-1234567890'),
+            external_reference: null,
+            expected_fb_account_id: null,
+            expected_display_name: null,
+            expires_at: '2099-01-01T00:00:00.000Z',
+          },
+        ],
+      })
+    ).rejects.toThrow('Failed to issue connect link codes');
+
+    const shortCount = {
+      from: () => chain({ data: null, error: null }),
+      rpc: async () => ({ data: [], error: null }),
+    };
+    await expect(
+      issueConnectLinkCodes(shortCount as never, {
+        workspaceId: WORKSPACE_ID,
+        tenantSubdomain: 'acme',
+        userId: USER_ID,
+        platform: 'facebook',
+        codes: [
+          {
+            code_hash: hashConnectLinkCode('x-code-1234567890'),
+            external_reference: null,
+            expected_fb_account_id: null,
+            expected_display_name: null,
+            expires_at: '2099-01-01T00:00:00.000Z',
+          },
+        ],
+      })
+    ).rejects.toThrow('expected 1 rows');
+  });
+
+  it('generation guard branches: invalid cookie 401, no app 422, no db 422', async () => {
+    process.env.SESSION_SECRET = TEST_SECRET;
+    process.env.TOKEN_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY;
+    process.env.NEXT_PUBLIC_APP_URL = 'https://app.fbuploadpro.com';
+    const fake = new FakeDb();
+    await fake.init();
+    vi.spyOn(authModule, 'getSupabaseAdminClient').mockReturnValue(
+      fake.client as never
+    );
+    const token = await signSessionToken(
+      {
+        userId: USER_ID,
+        email: 'alexander@gmail.com',
+        name: 'Alex Acme',
+        subdomain: 'acme',
+        role: 'user',
+        status: 'active',
+      },
+      TEST_SECRET
+    );
+
+    const invalid = await handleGenerateMagicLink(
+      new NextRequest(
+        'https://app.fbuploadpro.com/api/tenant/acme/accounts/magic-link',
+        { method: 'POST', headers: { cookie: 'fbup_session=garbage' } }
+      ),
+      'acme',
+      fake.client as never
+    );
+    expect(invalid.status).toBe(401);
+
+    // Workspace unresolvable -> no Facebook app available -> 422.
+    const noWorkspace = {
+      from: (table: string) =>
+        table === 'users'
+          ? chain({
+              data: {
+                id: USER_ID,
+                email: 'alexander@gmail.com',
+                name: 'Alex Acme',
+                role: 'user',
+                status: 'active',
+                password_updated_at: null,
+              },
+              error: null,
+            })
+          : chain({ data: null, error: null }),
+      rpc: async () => ({ data: null, error: { message: 'nope' } }),
+    };
+    vi.spyOn(authModule, 'getSupabaseAdminClient').mockReturnValue(
+      noWorkspace as never
+    );
+    const noApp = await handleGenerateMagicLink(
+      new NextRequest(
+        'https://app.fbuploadpro.com/api/tenant/acme/accounts/magic-link',
+        { method: 'POST', headers: { cookie: `fbup_session=${token}` } }
+      ),
+      'acme',
+      noWorkspace as never
+    );
+    expect(noApp.status).toBe(422);
+
+    // No database client at all -> 422, never a minted link.
+    vi.spyOn(authModule, 'getSupabaseAdminClient').mockReturnValue(null);
+    const noDb = await handleGenerateMagicLink(
+      new NextRequest(
+        'https://app.fbuploadpro.com/api/tenant/acme/accounts/magic-link',
+        { method: 'POST', headers: { cookie: `fbup_session=${token}` } }
+      ),
+      'acme'
+    );
+    // Session validation also needs the DB; either 401 or 422 is a
+    // loud refusal — never 200 with a link.
+    expect([401, 422]).toContain(noDb.status);
+  });
+
+  it('reference connect with no persisted account row fails as save error', async () => {
+    process.env.SESSION_SECRET = TEST_SECRET;
+    process.env.TOKEN_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY;
+    vi.spyOn(authModule, 'getSupabaseAdminClient').mockReturnValue(null);
+    const { completeFacebookOAuthConnect } = await import(
+      '../../src/lib/server/facebook-oauth-callback'
+    );
+    const now = Math.floor(Date.now() / 1000);
+    global.fetch = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ access_token: 'short', token_type: 'bearer' }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          access_token: 'long',
+          token_type: 'bearer',
+          expires_in: 5184000,
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ id: 'fb_a', name: 'A' }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          data: BYOC_SCOPES.map((permission) => ({
+            permission,
+            status: 'granted',
+          })),
+        }),
+      }) as never;
+
+    const res = await completeFacebookOAuthConnect({
+      request: new NextRequest(
+        'https://acme.fbuploadpro.com/api/auth/facebook/callback?code=x'
+      ),
+      db: {} as never,
+      statePayload: {
+        tenantSubdomain: 'acme',
+        userId: USER_ID,
+        nonce: 'test_nonce_12345678',
+        iat: now,
+        exp: now + 600,
+        isMagic: true,
+        externalReference: '143',
+      },
+      destinationUrl: new URL('https://acme.fbuploadpro.com/accounts'),
+      code: 'mock_code',
+      workspaceId: WORKSPACE_ID,
+      appId: 'fb_app_id_123',
+      appSecret: 'fb_app_secret_456',
+      redirectUri: 'https://acme.fbuploadpro.com/api/auth/facebook/callback',
+      requiredScopes: BYOC_SCOPES as never,
+      env: {
+        sessionSecret: TEST_SECRET,
+        encryptionKey: TEST_ENCRYPTION_KEY,
+        appUrl: 'https://app.fbuploadpro.com',
+        rootDomain: 'fbuploadpro.com',
+        redirectUri: 'https://app.fbuploadpro.com/api/auth/facebook/callback',
+      },
+    });
+    expect(res.headers.get('location')).toContain('reason=account_save_failed');
+  });
+});
