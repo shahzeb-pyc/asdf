@@ -97,6 +97,23 @@ describe('Magic Link Facebook Connection Endpoints (Spec 027)', () => {
           maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
         };
       }),
+      // Spec 326: generation stores the short code through the
+      // issue RPC; the stamp RPC runs after a reference connect.
+      rpc: vi.fn(async (fn: string, args: any) => {
+        if (fn === 'issue_connect_link_codes') {
+          return {
+            data: (args.p_codes as any[]).map((code, index) => ({
+              id: `00000000-0000-4000-8000-00000000000${index}`,
+              external_reference: code.external_reference,
+            })),
+            error: null,
+          };
+        }
+        if (fn === 'stamp_social_account_external_reference') {
+          return { data: true, error: null };
+        }
+        return { data: null, error: { message: `unknown rpc ${fn}` } };
+      }),
     };
     vi.spyOn(authModule, 'getSupabaseAdminClient').mockReturnValue(defaultMockSupabase as any);
 
@@ -158,6 +175,9 @@ describe('Magic Link Facebook Connection Endpoints (Spec 027)', () => {
       const data = await res.json();
       expect(data.success).toBe(true);
       expect(data.magicUrl).toContain('http://localhost:3000/connect/facebook?token=');
+      // Spec 326: the whole URL fits ixBrowser's 255-char platform
+      // link cap with room to spare (the signed token was ~324).
+      expect(data.magicUrl.length).toBeLessThanOrEqual(255);
       expect(data.expiresInSeconds).toBe(900);
       expect(data.expiresAt).toBeDefined();
     });
