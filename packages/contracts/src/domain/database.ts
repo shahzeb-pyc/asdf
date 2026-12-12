@@ -21,6 +21,29 @@ export interface DatabaseWorkspaceRow {
   updated_at: string;
 }
 
+/**
+ * Spec 326: one connect-link short code. Only the SHA-256 hash of the
+ * code is stored — a database read never yields a usable bearer link.
+ * A reference code never expires (external_reference set, expires_at
+ * null) and is revoked when replaced; a normal code expires in 15
+ * minutes and carries no reference.
+ */
+export interface DatabaseConnectLinkCodeRow {
+  id: string;
+  code_hash: string;
+  workspace_id: string;
+  tenant_subdomain: string;
+  user_id: string;
+  platform: Platform;
+  external_reference: string | null;
+  expected_fb_account_id: string | null;
+  expected_display_name: string | null;
+  expires_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 /** Spec 301: one account-level posting-defaults row per user. */
 export interface DatabaseUserPostingSettingsRow {
   user_id: string;
@@ -115,6 +138,17 @@ export const DatabaseSocialAccountRowSchema = z
     scopes: z.array(z.string()).nullable(),
     status: z.enum(['active', 'expired', 'revoked', 'error', 'disconnected']),
     metadata: z.record(z.unknown()),
+    /**
+     * Spec 326: external reference stamped by a reference connect link
+     * (null = never connected through one). Optional so row parses keep
+     * working against a database where the migration has not landed
+     * yet; validated whenever present.
+     */
+    external_reference: z
+      .string()
+      .regex(/^[A-Za-z0-9_-]{1,64}$/)
+      .nullable()
+      .optional(),
     created_at: z.string().datetime({ offset: true }),
     updated_at: z.string().datetime({ offset: true }),
   })
@@ -389,6 +423,35 @@ export interface RecoverStuckPublishingItemsUnifiedArgs {
   p_timeout_minutes?: number;
 }
 
+/** Spec 326: one code element of the `issue_connect_link_codes` RPC. */
+export interface IssueConnectLinkCodeRpcInput {
+  code_hash: string;
+  external_reference: string | null;
+  expected_fb_account_id: string | null;
+  expected_display_name: string | null;
+  expires_at: string | null;
+}
+
+export interface IssueConnectLinkCodesArgs {
+  p_workspace_id: string;
+  p_tenant_subdomain: string;
+  p_user_id: string;
+  p_platform: Platform;
+  p_codes: IssueConnectLinkCodeRpcInput[];
+}
+
+export interface IssueConnectLinkCodesResult {
+  id: string;
+  external_reference: string | null;
+}
+
+export interface StampSocialAccountExternalReferenceArgs {
+  p_workspace_id: string;
+  p_platform: Platform;
+  p_account_id: string;
+  p_external_reference: string;
+}
+
 /**
  * Generic Supabase Database type mapping for type-safe SupabaseClient<Database>
  */
@@ -409,6 +472,17 @@ export interface Database {
         Row: DatabaseUserPostingSettingsRow;
         Insert: Partial<DatabaseUserPostingSettingsRow> & { user_id: string };
         Update: Partial<DatabaseUserPostingSettingsRow>;
+      };
+      connect_link_codes: {
+        Row: DatabaseConnectLinkCodeRow;
+        Insert: Partial<DatabaseConnectLinkCodeRow> & {
+          code_hash: string;
+          workspace_id: string;
+          tenant_subdomain: string;
+          user_id: string;
+          platform: Platform;
+        };
+        Update: Partial<DatabaseConnectLinkCodeRow>;
       };
       media_folders: {
         Row: DatabaseMediaFolderRow;
@@ -504,6 +578,14 @@ export interface Database {
       recover_stuck_publishing_items: {
         Args: RecoverStuckPublishingItemsUnifiedArgs;
         Returns: number;
+      };
+      issue_connect_link_codes: {
+        Args: IssueConnectLinkCodesArgs;
+        Returns: IssueConnectLinkCodesResult[];
+      };
+      stamp_social_account_external_reference: {
+        Args: StampSocialAccountExternalReferenceArgs;
+        Returns: boolean;
       };
     };
   };

@@ -32,6 +32,7 @@ import {
   parseFacebookPermissions,
   type RequiredFacebookScope,
 } from '@/lib/facebook-permissions';
+import { stampExternalReference } from '@/lib/server/connect-link-codes';
 
 /**
  * Shared Facebook OAuth callback machinery (spec 313).
@@ -957,6 +958,26 @@ export async function completeFacebookOAuthConnect(
           encryptedToken,
           expiresAt
         ));
+      // Spec 326: a reference connect link stamps its external
+      // reference on the connected account (atomically moving it from
+      // any previous holder in the workspace — latest connect wins).
+      // Inside the save boundary on purpose: a stamp failure is a
+      // save failure, never a clean success with the stamp silently
+      // lost. No reference in the state (direct connect, normal magic
+      // link) leaves any existing stamp untouched.
+      if (statePayload.externalReference) {
+        if (!accountRowId) {
+          throw new Error(
+            'Failed to stamp external reference: no account row id'
+          );
+        }
+        await stampExternalReference(db, {
+          workspaceId,
+          platform: 'facebook',
+          accountId: accountRowId,
+          externalReference: statePayload.externalReference,
+        });
+      }
     } catch (err) {
       logServerError(
         '[FacebookOAuth] Failed to save connected Facebook account',

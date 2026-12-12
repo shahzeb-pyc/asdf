@@ -1,51 +1,59 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import {
-  canAccessTenant,
-  getSessionSecret,
-  signMagicLinkToken,
-  verifySessionToken,
+  GenerateMagicLinkRequestSchema,
+  GenerateMagicLinkResponseSchema,
   type DatabaseClient,
 } from '@fbuploadpro/contracts';
-import { getSupabaseAdminClient } from '@/lib/auth/clients';
-import { getRequestBrandAppUrl } from '@/lib/brand';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { resolveWorkspaceFacebookCredentials } from '@/lib/server/byoc-resolver';
-import { z } from 'zod';
-import { bodyTooLargeResponse, enforceIpRateLimit, readJsonBody } from '@/lib/request-body';
+import {
+  bodyTooLargeResponse,
+  enforceIpRateLimit,
+  readJsonBody,
+} from '@/lib/request-body';
+import { logServerError } from '@/lib/server-analytics';
+import {
+  generateConnectLinkCode,
+  hashConnectLinkCode,
+  issueConnectLinkCodes,
+} from '@/lib/server/connect-link-codes';
+import { authorizeMagicLinkGeneration } from '@/lib/server/magic-link-generation';
 
 /**
- * Body schema for the magic-link request (spec 139 Wave B, audit C2).
- * Both fields are optional hints about the account the user expects
- * to connect. Audit N5: a field of the wrong type, blank, or over
- * 255 chars is a 400 now — the old `.catch(undefined)` silently
- * dropped malformed hints, which also silently lost the BL2
- * mismatch warning they carried. An absent/empty body still means
- * "no hints" (the modal posts no body for a fresh connect).
+ * Facebook magic-link generation (spec 326).
+ *
+ * The link carries a short server-side code (~71 chars total, far
+ * under ixBrowser's 255-char platform-link cap that killed the old
+ * ~324-char signed tokens). Without `externalReference` this is
+ * today's link exactly: 15-minute expiry, reusable within the window
+ * (BL3 — not single-use), same response shape the modal depends on.
+ * With `externalReference` the link never expires, is reusable, and
+ * generating a new one for the same workspace + reference revokes
+ * this code; the reference is stamped on the account that connects
+ * through it. Malformed hints/reference are a 400, never silently
+ * dropped (audit N5).
  */
-const MagicLinkRequestBodySchema = z.object({
-  expectedFbAccountId: z.string().trim().min(1).max(255).optional(),
-  expectedDisplayName: z.string().trim().min(1).max(255).optional(),
-});
-
-async function extractExpectedAccountFromBody(request: NextRequest): Promise<{
+async function extractGenerateRequest(request: NextRequest): Promise<{
   expectedFbAccountId?: string | undefined;
   expectedDisplayName?: string | undefined;
+  externalReference?: string | undefined;
   bodyTooLarge?: boolean;
   bodyInvalid?: boolean;
 }> {
   const bodyResult = await readJsonBody(request);
   if (!bodyResult.ok) {
     if (bodyResult.reason === 'too-large') return { bodyTooLarge: true };
-    // No/unreadable body: no hints, not an error.
+    // No/unreadable body: no hints, not an error (the modal posts no
+    // body for a fresh connect).
     return {};
   }
-  const parsed = MagicLinkRequestBodySchema.safeParse(bodyResult.value);
+  const parsed = GenerateMagicLinkRequestSchema.safeParse(bodyResult.value);
   if (!parsed.success) {
     return { bodyInvalid: true };
   }
   return {
     expectedFbAccountId: parsed.data.expectedFbAccountId,
     expectedDisplayName: parsed.data.expectedDisplayName,
+    externalReference: parsed.data.externalReference,
   };
 }
 
@@ -54,119 +62,78 @@ export async function handleGenerateMagicLink(
   subdomain: string,
   dbClient?: DatabaseClient | SupabaseClient
 ): Promise<NextResponse> {
-  const sessionSecret = getSessionSecret();
+  const auth = await authorizeMagicLinkGeneration(request, subdomain, dbClient);
+  if (!auth.ok) return auth.errorResponse;
+  const { session, appUrl, workspaceId, client } = auth;
 
-  // 1. Session auth guard
-  const sessionCookie = request.cookies.get('fbup_session')?.value;
-  if (!sessionCookie) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
-
-  let session;
-  try {
-    session = await verifySessionToken(sessionCookie, sessionSecret);
-  } catch (_e) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
-
-  // Audit S1: live session validation — a suspended user or a
-  // session issued before a password change must not reach the
-  // tenant check or any mutation below.
-  const { validateSessionActive } = await import('@/lib/auth/session');
-  if (!(await validateSessionActive(session))) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
-
-  // 2. Tenant isolation check
-  const access = canAccessTenant(session, subdomain);
-  if (!access.allowed) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
-  }
-
-  // P1-7: the app URL must never fall back to localhost outside
-  // development — a signed URL minted against localhost silently
-  // breaks connect in production. Fail loud (500, no URL, no token
-  // minted) when the variable is unset in production; development
-  // keeps the localhost fallback. This check runs after auth and
-  // the tenant check (so unauthenticated callers learn nothing
-  // about configuration) but before the BYOC pre-check and any
-  // token minting: a missing deployment URL is the more
-  // fundamental misconfiguration and must surface first.
-  const configuredAppUrl = process.env.NEXT_PUBLIC_APP_URL?.trim();
-  if (!configuredAppUrl && process.env.NODE_ENV === 'production') {
-    return NextResponse.json(
-      {
-        error: 'APP_URL_NOT_CONFIGURED',
-        message: 'The app URL is not configured; magic links cannot be generated.',
-      },
-      { status: 500 }
-    );
-  }
-  // Spec 208: the magic URL is built on the brand's app host, not
-  // the deployment-wide NEXT_PUBLIC_APP_URL — on the white label
-  // that value is our app host, so a link built from it would run
-  // the whole connect on fbuploadpro.com. (The P1-7 fail-loud
-  // check above stays: it guards the deployment's app URL for
-  // our brand, and the helper falls back to it there.)
-  const appUrl = getRequestBrandAppUrl(request);
-
-  // 3. Pre-check that a Facebook app is available for this workspace —
-  // its own BYOC app when configured, otherwise the global app
-  // (spec 313). The error code stays BYOC_NOT_CONFIGURED (API
-  // contract); the message no longer demands BYOC.
-  const client = dbClient || getSupabaseAdminClient();
-  const byoc = await resolveWorkspaceFacebookCredentials(client, subdomain, session.userId, undefined, session);
-  if (!byoc.ok) {
-    return NextResponse.json(
-      {
-        error: 'BYOC_NOT_CONFIGURED',
-        message: 'No Facebook app is available for this workspace. Add your App ID and Secret in Settings → Facebook, then try again.',
-      },
-      { status: 422 }
-    );
-  }
-
-  // 4. Generate 15-minute cryptographically signed magic token
-  const { expectedFbAccountId, expectedDisplayName, bodyTooLarge, bodyInvalid } =
-    await extractExpectedAccountFromBody(request);
+  const {
+    expectedFbAccountId,
+    expectedDisplayName,
+    externalReference,
+    bodyTooLarge,
+    bodyInvalid,
+  } = await extractGenerateRequest(request);
   if (bodyTooLarge) return bodyTooLargeResponse();
   if (bodyInvalid) {
     return NextResponse.json(
-      { error: 'Invalid request payload: expectedFbAccountId and expectedDisplayName must be non-empty strings of at most 255 characters.' },
+      {
+        error:
+          'Invalid request payload: expectedFbAccountId and expectedDisplayName must be non-empty strings of at most 255 characters, and externalReference must be 1-64 characters of letters, digits, "-" or "_".',
+      },
       { status: 400 }
     );
   }
 
-  const now = Math.floor(Date.now() / 1000);
-  const nonce = crypto.randomUUID().replaceAll('-', '');
-  const expiresInSeconds = 900; // 15 minutes
-  const exp = now + expiresInSeconds;
+  const expiresInSeconds = externalReference ? null : 900; // 15 minutes
+  const expiresAt = expiresInSeconds
+    ? new Date(Date.now() + expiresInSeconds * 1000)
+    : null;
+  const code = generateConnectLinkCode();
 
-  const token = await signMagicLinkToken(
-    {
+  try {
+    await issueConnectLinkCodes(client, {
+      workspaceId,
       tenantSubdomain: subdomain,
       userId: session.userId,
-      nonce,
-      iat: now,
-      exp,
-      ...(expectedFbAccountId ? { expectedFbAccountId } : {}),
-      ...(expectedDisplayName ? { expectedDisplayName } : {}),
-    },
-    sessionSecret
+      platform: 'facebook',
+      codes: [
+        {
+          code_hash: hashConnectLinkCode(code),
+          external_reference: externalReference ?? null,
+          expected_fb_account_id: expectedFbAccountId ?? null,
+          expected_display_name: expectedDisplayName ?? null,
+          expires_at: expiresAt ? expiresAt.toISOString() : null,
+        },
+      ],
+    });
+  } catch (err) {
+    // Fail loud: a code that could not be stored must never be handed
+    // out as a link — it would land on the expired/invalid page.
+    logServerError('[MagicLink] Failed to issue connect link code', err, {
+      source: 'magic-link',
+      workspaceId,
+      tenantSubdomain: subdomain,
+    });
+    return NextResponse.json(
+      {
+        error: 'MAGIC_LINK_ISSUE_FAILED',
+        message: 'The connect link could not be generated. Please try again.',
+      },
+      { status: 500 }
+    );
+  }
+
+  const magicUrl = `${appUrl}/connect/facebook?token=${encodeURIComponent(code)}`;
+
+  return NextResponse.json(
+    GenerateMagicLinkResponseSchema.parse({
+      success: true,
+      magicUrl,
+      expiresAt: expiresAt ? expiresAt.toISOString() : null,
+      expiresInSeconds,
+      ...(externalReference ? { externalReference } : {}),
+    })
   );
-
-  // Audit N5: encode the token — safe today only because the
-  // token charset is base64url+hex, which must not be assumed.
-  // (The helper already stripped trailing slashes off the app
-  // URL, so no local strip loop is needed here.)
-  const magicUrl = `${appUrl}/connect/facebook?token=${encodeURIComponent(token)}`;
-
-  return NextResponse.json({
-    success: true,
-    magicUrl,
-    expiresAt: new Date(exp * 1000).toISOString(),
-    expiresInSeconds,
-  });
 }
 
 export async function POST(
