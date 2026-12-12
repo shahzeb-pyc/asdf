@@ -706,69 +706,28 @@ export function InAppScheduleShell({ subdomain }: Readonly<InAppScheduleShellPro
             filter arguments, so typing or filtering can never change
             them. Zeros while pending or on failure, never a blank
             page. */}
-        <div
-          data-testid="inapp-schedule-overview"
-          className="grid grid-cols-4 divide-x divide-line border-y border-line"
-        >
-          <div
-            data-testid="inapp-schedule-overview-stat-total-pages"
-            className="px-2 py-4 text-center sm:px-4"
-          >
-            <div className="mb-1 flex items-center justify-center gap-1.5 text-caption text-ink-sub">
-              <span
-                className="inline-block size-1.5 rounded-full bg-brand-emerald"
-                aria-hidden
-              />
-              Total Pages
-            </div>
-            <div className="text-overview-stat font-bold text-ink">
-              {hubStats.totalPages.toLocaleString('en-US')}
-            </div>
-          </div>
-          <div
-            data-testid="inapp-schedule-overview-stat-active-pages"
-            className="px-2 py-4 text-center sm:px-4"
-          >
-            <div className="mb-1 flex items-center justify-center gap-1.5 text-caption text-ink-sub">
-              <span
-                className="inline-block size-1.5 rounded-full bg-brand-emerald"
-                aria-hidden
-              />
-              Active Pages
-            </div>
-            <div className="text-overview-stat font-bold text-ink">
-              {hubStats.activePages.toLocaleString('en-US')}
-            </div>
-          </div>
-          <div
-            data-testid="inapp-schedule-overview-stat-followers-gained"
-            className="px-2 py-4 text-center sm:px-4"
-          >
-            <div className="mb-1 flex items-center justify-center gap-1.5 text-caption text-ink-sub">
-              <span
-                className="inline-block size-1.5 rounded-full bg-brand-emerald"
-                aria-hidden
-              />
-              Followers Gained
-            </div>
-            <div className="text-overview-stat font-bold text-brand-emerald">
-              +{hubStats.followersGained.toLocaleString('en-US')}
-            </div>
-          </div>
-          <div
-            data-testid="inapp-schedule-overview-stat-total-followers"
-            className="px-2 py-4 text-center sm:px-4"
-          >
-            <div className="mb-1 flex items-center justify-center gap-1.5 text-caption text-ink-sub">
-              <span
-                className="inline-block size-1.5 rounded-full bg-link"
-                aria-hidden
-              />
-              Total Followers
-            </div>
-            <div className="text-overview-stat font-bold text-ink">
-              {hubStats.totalFollowers.toLocaleString('en-US')}
-            </div>
+        <div data-testid="inapp-schedule-overview">
+          <div className="grid grid-cols-4 divide-x divide-line border-y border-line">
+            {[
+              { label: 'Total Pages', value: hubStats.totalPages, dotClass: 'bg-ink-dim', valueClass: 'text-ink', testId: 'inapp-schedule-overview-stat-total-pages' },
+              { label: 'Active Pages', value: hubStats.activePages, dotClass: 'bg-brand-gold', valueClass: 'text-ink', testId: 'inapp-schedule-overview-stat-active-pages' },
+              { label: 'Followers Gained', value: hubStats.followersGained, dotClass: 'bg-brand-emerald', valueClass: 'text-brand-emerald', testId: 'inapp-schedule-overview-stat-followers-gained', gained: true },
+              { label: 'Total Followers', value: hubStats.totalFollowers, dotClass: 'bg-link', valueClass: 'text-ink', testId: 'inapp-schedule-overview-stat-total-followers' },
+            ].map((stat, index) => (
+              <div
+                key={stat.label}
+                data-testid={stat.testId}
+                className={index === 0 ? 'px-1.5 py-5 sm:px-4 sm:py-6 lg:pr-7' : index === 3 ? 'px-1.5 py-5 sm:px-4 sm:py-6 lg:pl-7' : 'px-1.5 py-5 sm:px-4 sm:py-6 lg:px-7'}
+              >
+                <div className="flex items-center gap-2 text-body font-semibold text-ink-sub">
+                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${stat.dotClass}`} aria-hidden="true" />
+                  <span>{stat.label}</span>
+                </div>
+                <p className={`mt-2.5 text-overview-stat leading-none font-bold tracking-display tabular-nums ${stat.valueClass}`}>
+                  {stat.gained && stat.value > 0 ? '+' : ''}{stat.value.toLocaleString('en-US')}
+                </p>
+              </div>
+            ))}
           </div>
         </div>
 

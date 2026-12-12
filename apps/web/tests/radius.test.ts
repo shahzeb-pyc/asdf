@@ -78,7 +78,7 @@ describe('radius scale (spec 183 — Squared)', () => {
 
 /** [component source file, class fragment it must carry]. */
 const SURFACES: Array<[string, string]> = [
-  // Card → sm (6px).
+  // Card → md (8px, spec 321 like ADU).
   ['src/components/pages/page-card.tsx', 'flex-col rounded-md border bg-panel p-card'],
   // Nav item → sm (6px).
   ['src/components/shell/app-sidebar.tsx', 'rounded-sm px-nav py-nav'],

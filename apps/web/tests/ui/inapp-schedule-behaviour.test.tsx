@@ -419,6 +419,54 @@ describe('InAppScheduleShell behaviour', () => {
       expect(overview.textContent).toContain('+100');
       expect(overview.textContent).toContain('600');
     });
+    // Spec 321 SEND BACK pin: the stats row is ADU's cell markup,
+    // not a lookalike — dim/gold/emerald/link dots, left-aligned
+    // cells with ADU padding, semibold body label, and the
+    // mt-2.5/leading-none/tracking-display/tabular-nums value.
+    const cells = [
+      ['inapp-schedule-overview-stat-total-pages', 'bg-ink-dim', 'lg:pr-7'],
+      ['inapp-schedule-overview-stat-active-pages', 'bg-brand-gold', 'lg:px-7'],
+      ['inapp-schedule-overview-stat-followers-gained', 'bg-brand-emerald', 'lg:px-7'],
+      ['inapp-schedule-overview-stat-total-followers', 'bg-link', 'lg:pl-7'],
+    ] as const;
+    for (const [testId, dotClass, edgeClass] of cells) {
+      const cell = screen.getByTestId(testId);
+      expect(cell.className).toContain('px-1.5 py-5 sm:px-4 sm:py-6');
+      expect(cell.className).toContain(edgeClass);
+      expect(cell.className).not.toContain('text-center');
+      const label = cell.firstElementChild as HTMLElement;
+      expect(label.className).toContain('text-body font-semibold');
+      expect(label.className).not.toContain('justify-center');
+      expect(label.className).not.toContain('text-caption');
+      expect(label.querySelector('span')?.className).toContain(dotClass);
+      const value = cell.querySelector('p') as HTMLElement;
+      expect(value.className).toContain(
+        'mt-2.5 text-overview-stat leading-none font-bold tracking-display tabular-nums'
+      );
+    }
+  });
+
+  it('hub stats gained shows 0 without a plus at zero (spec 321)', async () => {
+    render(
+      shellWrapper({
+        pages: [makePage({ followersGained: 0 })],
+        accounts: [activeAccount],
+        byocConfigured: true,
+      })
+    );
+    // Wait for the resolved totals (1 page, 120 followers) so the
+    // zero is the fetched value, not the pending placeholder.
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('inapp-schedule-overview-stat-total-followers')
+          .textContent
+      ).toContain('120');
+    });
+    const gained = screen.getByTestId(
+      'inapp-schedule-overview-stat-followers-gained'
+    );
+    expect(gained.querySelector('p')?.textContent).toBe('0');
+    expect(gained.textContent).not.toContain('+0');
   });
 });
 

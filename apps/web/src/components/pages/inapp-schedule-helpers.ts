@@ -2,15 +2,13 @@
  * In-App Schedule list — pure helpers (spec 131 PR-131-2, spec §8.4 decomposition).
  *
  * Extracted verbatim from the former 844-line in-app-schedule route: the
- * attention-first sorting, the search/status/account filtering, and
- * the situational subtitle computation. Names and behaviour are
+ * attention-first sorting and the search/status/account filtering.
+ * Names and behaviour are
  * preserved exactly — the parity suites (tests/ui/inapp-schedule.test.tsx)
  * import them from here, and the In-App Schedule shell consumes the same
- * functions, so ordering, filtering, and subtitle copy can never
+ * functions, so ordering and filtering can never
  * drift between the route and its tests.
  */
-import * as React from 'react';
-
 import {
   isPageNeedsAttention,
   type FacebookPageItem,
@@ -101,31 +99,3 @@ export function filterPagesList(
   });
 }
 
-export function computeSituationalSubtitle(
-  totalCount: number,
-  filteredCount: number,
-  attentionCount: number,
-  isFiltered: boolean
-): React.ReactNode {
-  if (totalCount === 0) {
-    return 'Connect your first Facebook Page to start managing content and tracking follower growth.';
-  }
-  if (isFiltered) {
-    return `Showing ${filteredCount} of ${totalCount} ${
-      totalCount === 1 ? 'page' : 'pages'
-    }`;
-  }
-  if (attentionCount > 0) {
-    return React.createElement(
-      'span',
-      null,
-      `${totalCount} connected ${totalCount === 1 ? 'page' : 'pages'} · `,
-      React.createElement(
-        'span',
-        { className: 'font-medium text-signal-critical' },
-        `${attentionCount} ${attentionCount === 1 ? 'requires' : 'require'} reconnecting`
-      )
-    );
-  }
-  return `${totalCount} connected ${totalCount === 1 ? 'page' : 'pages'}`;
-}
