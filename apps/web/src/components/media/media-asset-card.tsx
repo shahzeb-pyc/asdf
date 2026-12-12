@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef } from 'react';
 import Image from 'next/image';
 import type { MediaItemResponse } from '@fbuploadpro/contracts';
 import { CheckIcon, CircleAlertIcon, FilmIcon, ImageIcon, MoreVerticalIcon } from 'lucide-react';
@@ -15,13 +15,11 @@ import {
 import { cn } from '@/lib/utils';
 import { formatBytes, formatUploadDate, formatDuration } from './media-types';
 
-export const HOVER_VIDEO_PREVIEW_DELAY_MS = 300;
 export { formatDuration };
 
 export interface MediaAssetCardProps {
   item: MediaItemResponse;
   selected?: boolean | undefined;
-  initialHoverPlaying?: boolean | undefined;
   initialEditingCaption?: boolean | undefined;
   folderPathLabel?: string | null | undefined;
   onNavigateFolder?: ((folderId: string | null) => void) | undefined;
@@ -51,33 +49,11 @@ export interface MediaAssetCardProps {
 interface MediaThumbnailProps {
   item: MediaItemResponse;
   isVideo: boolean;
-  isHoverPlaying: boolean;
   previewSrc: string | null;
 }
 
-function MediaThumbnail({
-  item,
-  isVideo,
-  isHoverPlaying,
-  previewSrc,
-}: Readonly<MediaThumbnailProps>) {
+function MediaThumbnail({ item, isVideo, previewSrc }: Readonly<MediaThumbnailProps>) {
   const [imgError, setImgError] = useState(false);
-
-  if (isHoverPlaying && isVideo && item.url) {
-    return (
-      <video
-        data-testid={`hover-video-preview-${item.id}`}
-        src={item.url}
-        muted
-        loop
-        playsInline
-        autoPlay
-        className="pointer-events-none block h-full w-full object-cover"
-      >
-        <track kind="captions" />
-      </video>
-    );
-  }
 
   if (previewSrc && !imgError) {
     return (
@@ -112,14 +88,15 @@ function MediaThumbnail({
  * wrapping label's click, before Radix toggles). Hover-revealed
  * actions (Preview + overflow Menu with Move/Delete) are equally
  * available on focus-within and are always visible where hover is
- * unavailable or the viewport is small (UI Rule 19). The 300ms muted
- * hover video preview is suppressed under prefers-reduced-motion.
+ * unavailable or the viewport is small (UI Rule 19).
+ * The tile shows the thumbnail only (spec 320): no video ever plays
+ * from hovering or scrolling the tile. Playback happens only after
+ * opening the preview modal.
  * No Schedule action, no eligibility tags (PB-9).
  */
 export function MediaAssetCard({
   item,
   selected = false,
-  initialHoverPlaying = false,
   initialEditingCaption = false,
   folderPathLabel = null,
   onNavigateFolder,
@@ -130,41 +107,11 @@ export function MediaAssetCard({
   onDeleteRequest,
   onDragStartMedia,
 }: Readonly<MediaAssetCardProps>) {
-  const [isHoverPlaying, setIsHoverPlaying] = useState(initialHoverPlaying);
-  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const shiftKeyRef = useRef(false);
 
   const isVideo = item.mediaType === 'video';
   const previewSrc = item.thumbnailUrl || (!isVideo ? item.url : null);
   const hasCaption = Boolean(item.captionText && item.captionText.trim().length > 0);
-
-  useEffect(() => {
-    return () => {
-      if (hoverTimerRef.current) {
-        clearTimeout(hoverTimerRef.current);
-        hoverTimerRef.current = null;
-      }
-    };
-  }, []);
-
-  const handleMouseEnter = () => {
-    if (!isVideo || !item.url) return;
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    if (hoverTimerRef.current) {
-      clearTimeout(hoverTimerRef.current);
-    }
-    hoverTimerRef.current = setTimeout(() => {
-      setIsHoverPlaying(true);
-    }, HOVER_VIDEO_PREVIEW_DELAY_MS);
-  };
-
-  const handleMouseLeave = () => {
-    if (hoverTimerRef.current) {
-      clearTimeout(hoverTimerRef.current);
-      hoverTimerRef.current = null;
-    }
-    setIsHoverPlaying(false);
-  };
 
   return (
     <div
@@ -177,8 +124,6 @@ export function MediaAssetCard({
         );
         onDragStartMedia?.(e, item);
       }}
-      onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
       className="group relative flex select-none flex-col gap-1"
     >
       {/* Rounded Thumbnail Tile (NO outer card panel box) */}
@@ -199,7 +144,6 @@ export function MediaAssetCard({
           <MediaThumbnail
             item={item}
             isVideo={isVideo}
-            isHoverPlaying={isHoverPlaying}
             previewSrc={previewSrc}
           />
         </button>

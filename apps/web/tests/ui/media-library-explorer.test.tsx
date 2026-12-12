@@ -4,18 +4,15 @@
  * Nested Media Library Explorer, Recursive Folders, Bounded Multi-File/Folder Upload,
  * Direct Inline & Modal Caption Editing, Batch Selection Bar, Global Search Across
  * Nested Folders, Infinite Scroll Pagination, URL ?folder=<id> Sync, Shift+Click Range
- * Selection, 300ms Hover Video Preview, and Pre-Upload Duplicate Detection Modal.
+ * Selection, 300ms Hover Video Preview (removed by spec 320 — tiles show
+ * thumbnails only, never a video), and Pre-Upload Duplicate Detection Modal.
  */
 
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import type { MediaFolder, MediaItemResponse } from '@fbuploadpro/contracts';
 import { formatBytes, deriveDefaultCaption } from '@/lib/upload-queue-helpers';
-import {
-  MediaAssetCard,
-  HOVER_VIDEO_PREVIEW_DELAY_MS,
-  formatDuration,
-} from '@/components/media/media-asset-card';
+import { MediaAssetCard, formatDuration } from '@/components/media/media-asset-card';
 import { MediaTableRow } from '@/components/media/media-table-row';
 import { BatchActionBar } from '@/components/media/batch-action-bar';
 import { MediaImportModal } from '@/components/media/media-import-modal';
@@ -201,14 +198,11 @@ describe('Spec 029: MediaAssetCard & MediaPreviewModal (US2, US6)', () => {
     expect(hasText('Schedule')).toBe(false);
   });
 
-  it('enforces 300ms hover video preview delay and renders muted inline <video> preview when hovered', () => {
-    expect(HOVER_VIDEO_PREVIEW_DELAY_MS).toBe(300);
-
+  it('never renders a <video> on a video tile — thumbnail only, no hover playback (spec 320)', () => {
     const videoItem = SAMPLE_MEDIA_ITEMS[0]!;
-    const { hasAttribute } = render(
+    const { hasAttribute, hasTag, findTags } = render(
       <MediaAssetCard
         item={videoItem}
-        initialHoverPlaying={true}
         folderPathLabel="Campaign A / Reels"
         onNavigateFolder={vi.fn()}
       />
@@ -217,9 +211,16 @@ describe('Spec 029: MediaAssetCard & MediaPreviewModal (US2, US6)', () => {
     expect(hasAttribute('data-testid', `media-thumbnail-surface-${videoItem.id}`)).toBe(
       true
     );
+    // No video element anywhere on the tile, and no hover-preview hook left.
+    expect(hasTag('video')).toBe(false);
+    expect(findTags('video').length).toBe(0);
     expect(hasAttribute('data-testid', `hover-video-preview-${videoItem.id}`)).toBe(
-      true
+      false
     );
+    // The still thumbnail is still shown.
+    const images = findTags('img');
+    expect(images.length).toBeGreaterThan(0);
+    expect(images[0]?.attributes.src).toContain('m1.webp');
     expect(hasAttribute('data-testid', `media-folder-path-${videoItem.id}`)).toBe(true);
   });
 
