@@ -63,35 +63,76 @@ vi.mock('next/navigation', () => ({
 // picker is covered by its own suite; here only the dialogue's
 // reaction to an attached image matters (toggle appears, flag
 // travels to the enqueue body, media removal clears it).
+const mockPhoto = (n: number, extra: Record<string, unknown> = {}) => ({
+  id: `11111111-1111-4111-a111-11111111111${n}`,
+  name: `photo-${n}.jpg`,
+  mediaType: 'image',
+  aspectRatio: 'unknown',
+  thumbnailUrl: null,
+  url: `https://media.test/photo-${n}.jpg`,
+  width: null,
+  height: null,
+  captionText: null,
+  durationSeconds: null,
+  ...extra,
+});
+
 vi.mock('@/components/pages/dedicated/create-posts/media-library-picker', () => ({
   MediaLibraryPicker: ({
     open,
     onSingleAttach,
+    carouselAttach,
+    bulkCarousel,
   }: {
     open: boolean;
     onSingleAttach: (media: Record<string, unknown>) => void;
+    carouselAttach?: {
+      onAttach: (media: Record<string, unknown>[]) => void;
+    };
+    bulkCarousel?: {
+      onCarouselAttach: (media: Record<string, unknown>[]) => void;
+    };
   }) =>
     open ? (
-      <button
-        type="button"
-        data-testid="mock-picker-attach-image"
-        onClick={() =>
-          onSingleAttach({
-            id: '11111111-1111-4111-a111-111111111111',
-            name: 'photo.jpg',
-            mediaType: 'image',
-            aspectRatio: 'unknown',
-            thumbnailUrl: null,
-            url: 'https://media.test/photo.jpg',
-            width: null,
-            height: null,
-            captionText: null,
-            durationSeconds: null,
-          })
-        }
-      >
-        Attach image
-      </button>
+      <div>
+        <button
+          type="button"
+          data-testid="mock-picker-attach-image"
+          onClick={() => onSingleAttach(mockPhoto(1, { name: 'photo.jpg' }))}
+        >
+          Attach image
+        </button>
+        {/* Spec 323: ordered attach of three photos, mixed sources. */}
+        <button
+          type="button"
+          data-testid="mock-picker-attach-carousel"
+          onClick={() =>
+            carouselAttach?.onAttach([
+              mockPhoto(1, { captionText: 'Saved caption' }),
+              mockPhoto(2, {
+                source: 'staged',
+                storageKey: 'post-staging/test/photo-2.jpg',
+                fileSize: 4321,
+              }),
+              mockPhoto(3),
+            ])
+          }
+        >
+          Attach carousel
+        </button>
+        <button
+          type="button"
+          data-testid="mock-picker-bulk-carousel"
+          onClick={() =>
+            bulkCarousel?.onCarouselAttach([
+              mockPhoto(1, { captionText: 'Bulk caption' }),
+              mockPhoto(2),
+            ])
+          }
+        >
+          Bulk carousel
+        </button>
+      </div>
     ) : null,
 }));
 
@@ -699,5 +740,174 @@ describe('CreatePostsDialog AI content label (spec 293)', () => {
     expect(apiPost).toHaveBeenCalledTimes(1);
     expect(enqueueBodies()[0].kind).toBe('text');
     expect('platformOptions' in enqueueBodies()[0]).toBe(false);
+  });
+});
+
+describe('CreatePostsDialog carousel posts (spec 323)', () => {
+  function enqueueBodies() {
+    return apiPost.mock.calls.map(
+      (call) => call[1] as Record<string, unknown>
+    );
+  }
+
+  async function queueOnce() {
+    fireEvent.click(queueButton());
+    await waitFor(() => {
+      expect(apiPost).toHaveBeenCalled();
+    });
+  }
+
+  function attachCarousel() {
+    fireEvent.click(
+      screen.getAllByTestId('create-posts-block-attach-btn')[0]
+    );
+    fireEvent.click(screen.getByTestId('mock-picker-attach-carousel'));
+  }
+
+  it('queues a carousel with ordered carouselMedia and no single-media fields', async () => {
+    renderDialog();
+    attachCarousel();
+
+    // One block, carousel label, strip count, caption prefilled
+    // from the first photo's saved caption.
+    expect(screen.getAllByTestId('create-posts-block-type')[0].textContent).toBe(
+      'Carousel post'
+    );
+    expect(
+      screen.getByTestId('create-posts-block-photo-count').textContent
+    ).toContain('3 / 10');
+    expect(textareas()[0].value).toBe('Saved caption');
+    expect(queueButton().textContent).toBe('Add all to Queue (1 post)');
+
+    // AI label + first comment ride along exactly like image posts.
+    fireEvent.click(screen.getByTestId('create-posts-block-ai-label-switch'));
+    fireEvent.change(
+      screen.getByTestId('create-posts-composer-first-comment'),
+      { target: { value: 'First!' } }
+    );
+
+    await queueOnce();
+    expect(apiPost).toHaveBeenCalledTimes(1);
+    const body = enqueueBodies()[0];
+    expect(body.kind).toBe('carousel');
+    expect(body.caption).toBe('Saved caption');
+    expect(body.firstComment).toBe('First!');
+    expect(body.platformOptions).toEqual({ isAiGenerated: true });
+    expect(body.carouselMedia).toEqual([
+      {
+        source: 'library',
+        mediaItemId: '11111111-1111-4111-a111-111111111111',
+      },
+      {
+        source: 'staged',
+        storageKey: 'post-staging/test/photo-2.jpg',
+        fileSize: 4321,
+        aspectRatio: 'unknown',
+      },
+      {
+        source: 'library',
+        mediaItemId: '11111111-1111-4111-a111-111111111113',
+      },
+    ]);
+    expect('mediaItemIds' in body).toBe(false);
+    expect('stagedMedia' in body).toBe(false);
+  });
+
+  it('appending photos to a single-photo block makes it a carousel', () => {
+    renderDialog();
+    typePost('hello');
+    fireEvent.click(
+      screen.getAllByTestId('create-posts-block-attach-btn')[0]
+    );
+    fireEvent.click(screen.getByTestId('mock-picker-attach-image'));
+    expect(screen.getAllByTestId('create-posts-block-type')[0].textContent).toBe(
+      'Image post with caption'
+    );
+
+    fireEvent.click(screen.getByTestId('create-posts-block-add-photos-btn'));
+    fireEvent.click(screen.getByTestId('mock-picker-attach-carousel'));
+
+    expect(screen.getAllByTestId('create-posts-block-type')[0].textContent).toBe(
+      'Carousel post'
+    );
+    expect(
+      screen.getByTestId('create-posts-block-photo-count').textContent
+    ).toContain('4 / 10');
+    // Typed caption is never overwritten by an attach prefill.
+    expect(textareas()[0].value).toBe('hello');
+  });
+
+  it('removing photos flips carousel → image → text, caption kept, AI label clears at zero', () => {
+    renderDialog();
+    attachCarousel();
+    fireEvent.click(screen.getByTestId('create-posts-block-ai-label-switch'));
+    expect(
+      screen.getByTestId('create-posts-block-ai-label-switch').getAttribute(
+        'aria-checked'
+      )
+    ).toBe('true');
+
+    fireEvent.click(screen.getByLabelText('Remove photo 3'));
+    fireEvent.click(screen.getByLabelText('Remove photo 2'));
+    expect(screen.getAllByTestId('create-posts-block-type')[0].textContent).toBe(
+      'Image post with caption'
+    );
+    // Still media attached: the AI label stays.
+    expect(
+      screen.getByTestId('create-posts-block-ai-label-switch')
+    ).not.toBeNull();
+
+    fireEvent.click(
+      screen.getByTestId('create-posts-block-remove-media-btn')
+    );
+    expect(screen.getAllByTestId('create-posts-block-type')[0].textContent).toBe(
+      'Text post'
+    );
+    expect(textareas()[0].value).toBe('Saved caption');
+    expect(
+      screen.queryByTestId('create-posts-block-ai-label-switch')
+    ).toBeNull();
+  });
+
+  it('bulk carousel creates ONE block with the first photo caption', async () => {
+    renderDialog();
+    fireEvent.click(screen.getByTestId('create-posts-bulk-post-btn'));
+    fireEvent.click(screen.getByTestId('mock-picker-bulk-carousel'));
+
+    expect(screen.getAllByTestId('create-posts-block-type')[0].textContent).toBe(
+      'Carousel post'
+    );
+    expect(textareas()[0].value).toBe('Bulk caption');
+    expect(queueButton().textContent).toBe('Add all to Queue (1 post)');
+
+    await queueOnce();
+    expect(apiPost).toHaveBeenCalledTimes(1);
+    expect(enqueueBodies()[0].kind).toBe('carousel');
+  });
+
+  it('refuses queueing when no posting time allows carousels, naming the format', async () => {
+    apiGet.mockResolvedValue({
+      slots: [{ id: 'slot-1', isActive: true, allowedFormats: ['image'] }],
+    });
+    renderDialog();
+    attachCarousel();
+    fireEvent.click(queueButton());
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalled();
+    });
+    expect(apiPost).not.toHaveBeenCalled();
+    expect(String(toastError.mock.calls[0][0])).toContain(
+      'Post 1 (carousel post) has no posting time that allows it yet'
+    );
+  });
+
+  it('queues when a posting time allows carousels', async () => {
+    apiGet.mockResolvedValue({
+      slots: [{ id: 'slot-1', isActive: true, allowedFormats: ['carousel'] }],
+    });
+    renderDialog();
+    attachCarousel();
+    await queueOnce();
+    expect(enqueueBodies()[0].kind).toBe('carousel');
   });
 });

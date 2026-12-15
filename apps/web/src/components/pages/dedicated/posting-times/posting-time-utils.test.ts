@@ -47,7 +47,7 @@ describe('getPostingTimeFormInitialState', () => {
     const state = getPostingTimeFormInitialState(
       makeSlot({ slotTime: '09:00', allowedFormats: null })
     );
-    expect(state.selectedFormats).toEqual(['reel', 'image', 'video', 'story', 'text']);
+    expect(state.selectedFormats).toEqual(['reel', 'image', 'carousel', 'video', 'story', 'text']);
   });
 
   it('initializes Edit from the slot being edited', () => {

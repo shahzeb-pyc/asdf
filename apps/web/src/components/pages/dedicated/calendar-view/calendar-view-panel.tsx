@@ -83,7 +83,10 @@ function errorMessage(error: unknown, fallback: string): string {
 }
 
 function typeIcon(postFormat: string): React.ReactNode {
-  if (postFormat === 'image') return <ImageIcon aria-hidden className="size-3 shrink-0" />;
+  // Spec 323: a carousel is photo-family, so it takes the image icon;
+  // the ×N badge beside the caption carries the photo count.
+  if (postFormat === 'image' || postFormat === 'carousel')
+    return <ImageIcon aria-hidden className="size-3 shrink-0" />;
   if (postFormat === 'video' || postFormat === 'reel')
     return <VideoIcon aria-hidden className="size-3 shrink-0" />;
   return <TypeIcon aria-hidden className="size-3 shrink-0" />;
@@ -471,6 +474,17 @@ export function CalendarViewPanel({
                                   )}
                                 </span>
                               </span>
+                              {entry.item.postFormat === 'carousel' &&
+                              entry.item.mediaCount !== undefined &&
+                              entry.item.mediaCount > 1 ? (
+                                <span
+                                  data-testid="calendar-entry-media-count-badge"
+                                  aria-label={`Carousel, ${entry.item.mediaCount} photos`}
+                                  className="shrink-0 rounded-full bg-link/10 px-1.5 py-px font-bold text-link tabular-nums"
+                                >
+                                  ×{entry.item.mediaCount}
+                                </span>
+                              ) : null}
                             </>
                           );
                           // Published, publishing, and cancelled

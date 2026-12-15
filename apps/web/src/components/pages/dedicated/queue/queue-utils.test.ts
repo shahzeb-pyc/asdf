@@ -12,6 +12,7 @@ describe('formatQueuePostType', () => {
     expect(formatQueuePostType('reel')).toBe('Reel');
     expect(formatQueuePostType('video')).toBe('Video');
     expect(formatQueuePostType('story')).toBe('Story');
+    expect(formatQueuePostType('carousel')).toBe('Carousel');
     expect(formatQueuePostType('unknown-format')).toBe('Post');
   });
 });

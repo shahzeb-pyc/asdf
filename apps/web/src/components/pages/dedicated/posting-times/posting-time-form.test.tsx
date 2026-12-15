@@ -42,7 +42,7 @@ describe('PostingTimeForm', () => {
     expect((screen.getByTestId('posting-time-input') as HTMLInputElement).value).toBe('09:00');
     // Publisher-driven rule: a posting time must have at least one
     // format picked by the user — Add pre-selects nothing.
-    for (const format of ['reel', 'image', 'video', 'story', 'text']) {
+    for (const format of ['reel', 'image', 'carousel', 'video', 'story', 'text']) {
       expect(screen.getByTestId(`modal-format-toggle-${format}`)).toHaveAttribute(
         'aria-pressed',
         'false'

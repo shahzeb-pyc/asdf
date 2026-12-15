@@ -184,6 +184,19 @@ export function QueueRow({
             )}
           </span>
         )}
+        {/* Spec 323: a carousel shows its first photo (the queue
+            row's primary media) with a ×N badge for the full count. */}
+        {item.postFormat === 'carousel' &&
+        item.mediaCount !== undefined &&
+        item.mediaCount > 1 ? (
+          <span
+            data-testid="queue-row-media-count-badge"
+            aria-label={`${item.mediaCount} photos`}
+            className="absolute right-1 bottom-1 rounded-full bg-black/80 px-1.5 py-px text-metadata font-bold text-primary tabular-nums"
+          >
+            ×{item.mediaCount}
+          </span>
+        ) : null}
       </div>
 
       {/* Middle: type tag, caption, status, unmatched flag. */}
