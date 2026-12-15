@@ -759,8 +759,8 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
       const slots = CAROUSEL_MAX_PHOTOS - carouselPhotos.length;
       const accepted = images.slice(0, Math.max(0, slots));
       const overflow = images.length - accepted.length;
-      const prepared = await Promise.all(
-        accepted.map(async (media): Promise<CarouselPhoto | null> => {
+      const settled = await Promise.allSettled(
+        accepted.map(async (media): Promise<CarouselPhoto> => {
           if (media.source === 'staged' && media.storageKey) {
             postOwnedKeysRef.current.add(media.storageKey);
             return {
@@ -779,38 +779,36 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
               fileSize: media.fileSize ?? null,
             };
           }
-          try {
-            const copied = await api.post(
-              buildTenantApiPath(
-                subdomain,
-                '/publishing/publish-now/copy-library-media'
-              ),
-              { mediaId: media.id },
-              { schema: PublishNowCopyLibraryMediaResponseSchema }
-            );
-            postOwnedKeysRef.current.add(copied.storageKey);
-            return {
-              localId: crypto.randomUUID(),
-              name: media.name,
-              mediaType: media.mediaType,
-              aspectRatio: media.aspectRatio,
-              thumbnailUrl: copied.thumbnailUrl ?? media.thumbnailUrl,
-              url: copied.url,
-              width: media.width ?? null,
-              height: media.height ?? null,
-              captionText: media.captionText,
-              origin: 'library',
-              postOwnedKey: copied.storageKey,
-              tempKey: null,
-              fileSize: media.fileSize ?? null,
-            };
-          } catch {
-            return null;
-          }
+          const copied = await api.post(
+            buildTenantApiPath(
+              subdomain,
+              '/publishing/publish-now/copy-library-media'
+            ),
+            { mediaId: media.id },
+            { schema: PublishNowCopyLibraryMediaResponseSchema }
+          );
+          postOwnedKeysRef.current.add(copied.storageKey);
+          return {
+            localId: crypto.randomUUID(),
+            name: media.name,
+            mediaType: media.mediaType,
+            aspectRatio: media.aspectRatio,
+            thumbnailUrl: copied.thumbnailUrl ?? media.thumbnailUrl,
+            url: copied.url,
+            width: media.width ?? null,
+            height: media.height ?? null,
+            captionText: media.captionText,
+            origin: 'library',
+            postOwnedKey: copied.storageKey,
+            tempKey: null,
+            fileSize: media.fileSize ?? null,
+          };
         })
       );
-      const added = prepared.filter(
-        (photo): photo is CarouselPhoto => photo !== null
+      // Copy failures surface as a message below (copyFailures),
+      // never silently: the photo simply is not added.
+      const added = settled.flatMap((result) =>
+        result.status === 'fulfilled' ? [result.value] : []
       );
       const copyFailures = accepted.length - added.length;
       if (added.length > 0) {
