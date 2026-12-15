@@ -129,6 +129,14 @@ IDLE_WAIT_MAX_SECONDS = _bounded_int(
     "ADU_DOWNLOADER_IDLE_WAIT_MAX_SECONDS", "300", minimum=60, maximum=600
 )
 MAX_CONCURRENT = _bounded_int("ADU_DOWNLOADER_CONCURRENCY", "30", minimum=1, maximum=200)
+# Spec 327 — share of claims reserved for non-TikTok sources
+# (YouTube/Instagram/Facebook) while they are hungry, so a TikTok
+# backlog can never starve them out of the claim loop. Default 25
+# (1 in 4 claims); bounded 1–90 so neither side can be configured
+# into starvation. See claim_fairness.py for the deficit accounting.
+NON_TIKTOK_CLAIM_SHARE_PERCENT = _bounded_int(
+    "ADU_DOWNLOADER_NON_TIKTOK_CLAIM_SHARE_PERCENT", "25", minimum=1, maximum=90
+)
 # Per-claim download attempts before mark_adu_reel_download_failed (separate from DB download_retries).
 DOWNLOAD_ATTEMPT_RETRIES = _bounded_int("ADU_DOWNLOADER_ATTEMPT_RETRIES", "4", minimum=1, maximum=20)
 DOWNLOAD_MAX_BYTES = _bounded_int("ADU_DOWNLOAD_MAX_BYTES", "1073741824", minimum=1)
