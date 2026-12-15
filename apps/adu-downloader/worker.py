@@ -14,6 +14,7 @@ from config import (
     IDLE_WAIT_SECONDS,
     IN_FLIGHT_POLL_SECONDS,
     MAX_CONCURRENT,
+    NON_TIKTOK_CLAIM_SHARE_PERCENT,
     R2_UPLOAD_CHUNK_BYTES,
     RESOLVE_BACKOFF_SECONDS,
     RESOLVE_MIN_INTERVAL_SECONDS,
@@ -21,6 +22,7 @@ from config import (
     TIKTOK_RESOLVE_PROXY_POOL,
     public_url_for_key,
 )
+from claim_fairness import ClaimFairnessPlanner, platform_breakdown
 from idle_backoff import next_idle_wait_seconds
 from caption_utils import normalize_reel_caption
 from db import (
@@ -438,8 +440,50 @@ def _wait_for_in_flight(in_flight: set, timeout_seconds: int) -> None:
         pass
 
 
+def _log_claim_outcome(outcome) -> None:
+    """One claim_ok per side actually called (even when it claimed
+    zero, so a called-but-empty RPC is distinguishable from a side
+    that was never called), one loud claim_error per failed side.
+    Both events carry the reserve and free_slots so the non-TikTok
+    share is observable from the logs alone (spec 327)."""
+    for side in (outcome.non_tiktok, outcome.tiktok):
+        if side.error is not None:
+            log.error(
+                json.dumps(
+                    {
+                        "event": "claim_error",
+                        "platform": side.platform,
+                        "requested": side.requested,
+                        "reserved": outcome.reserved,
+                        "free_slots": outcome.free_slots,
+                        "duration_seconds": round(side.duration_seconds, 3),
+                        "message": str(side.error)[:500],
+                    }
+                )
+            )
+        elif side.requested > 0:
+            event = {
+                "event": "claim_ok",
+                "platform": side.platform,
+                "count": side.count,
+                "requested": side.requested,
+                "reserved": outcome.reserved,
+                "free_slots": outcome.free_slots,
+                "duration_seconds": round(side.duration_seconds, 3),
+            }
+            if side.platform == "non_tiktok":
+                event["platform_breakdown"] = platform_breakdown(side.rows)
+            log.info(json.dumps(event))
+
+
 def run_loop() -> None:
     tiktok_deps = _build_tiktok_deps()
+    # Spec 327: deficit state lives across loops, so the planner is
+    # created once here, not per iteration.
+    claim_planner = ClaimFairnessPlanner(
+        share_percent=NON_TIKTOK_CLAIM_SHARE_PERCENT,
+        max_concurrent=MAX_CONCURRENT,
+    )
     with ThreadPoolExecutor(max_workers=MAX_CONCURRENT) as pool:
         in_flight: set = set()
         # Spec 212: consecutive loops that claimed nothing. The idle
@@ -462,23 +506,26 @@ def run_loop() -> None:
                 free_slots = MAX_CONCURRENT - len(in_flight)
                 claimed = []
                 if free_slots > 0:
-                    # TikTok first (the VPS is the only TikTok claimant
-                    # now), then everything else for the slots still free
-                    # — every slot is used every loop, and the non-TikTok
-                    # path can never be starved by a TikTok claim that
-                    # returns zero rows.
-                    if tiktok_deps is not None:
-                        result = claim_tiktok_buffer_downloads(free_slots)
-                        claimed = result.data or []
-                        if claimed:
-                            log.info(json.dumps({"event": "claim_ok", "platform": "tiktok", "count": len(claimed), "free_slots": free_slots}))
-                    remaining = free_slots - len(claimed)
-                    if remaining > 0:
-                        result = claim_buffer_downloads(remaining)
-                        rest = result.data or []
-                        if rest:
-                            log.info(json.dumps({"event": "claim_ok", "count": len(rest), "free_slots": remaining}))
-                        claimed = claimed + rest
+                    # Spec 327 claim fairness: non-TikTok claims its
+                    # reserved share first, TikTok takes the rest, and
+                    # a same-loop top-up fills any slot TikTok could
+                    # not use — a TikTok backlog can no longer starve
+                    # YouTube/Instagram/Facebook, and no slot idles
+                    # while either side is hungry. Claim errors are
+                    # isolated per side inside the planner, so one
+                    # failing RPC never blocks the other side.
+                    outcome = claim_planner.claim(
+                        free_slots,
+                        claim_non_tiktok=lambda limit: (
+                            claim_buffer_downloads(limit).data or []
+                        ),
+                        claim_tiktok=lambda limit: (
+                            claim_tiktok_buffer_downloads(limit).data or []
+                        ),
+                        tiktok_enabled=tiktok_deps is not None,
+                    )
+                    _log_claim_outcome(outcome)
+                    claimed = outcome.rows
                     if not claimed and not in_flight:
                         log.info(json.dumps({"event": "claim_empty"}))
 
@@ -520,6 +567,7 @@ def main() -> None:
                 "idle_wait_max_seconds": IDLE_WAIT_MAX_SECONDS,
                 "in_flight_poll_seconds": IN_FLIGHT_POLL_SECONDS,
                 "concurrency": MAX_CONCURRENT,
+                "non_tiktok_claim_share_percent": NON_TIKTOK_CLAIM_SHARE_PERCENT,
                 "stale_minutes": STALE_MINUTES,
                 "download_attempt_retries": DOWNLOAD_ATTEMPT_RETRIES,
                 "aria2_max_connection": ARIA2_MAX_CONNECTION,

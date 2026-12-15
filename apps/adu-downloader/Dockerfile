@@ -34,7 +34,7 @@ RUN pip install --no-cache-dir --only-binary :all: \
 # also copy .env files, caches and logs into the image. The .dockerignore
 # exclusion of .env* is kept as a second layer, but the explicit list is
 # what guarantees nothing sensitive is copied.
-COPY worker.py entrypoint.sh config.py db.py caption_utils.py local_cache.py logging_setup.py media_download.py r2_upload.py sources.py start.sh .
+COPY worker.py entrypoint.sh claim_fairness.py config.py db.py caption_utils.py idle_backoff.py local_cache.py logging_setup.py media_download.py r2_upload.py resolve_pacing.py sources.py tiktok_download.py tiktok_resolve.py video_download_api.py start.sh .
 
 # Ensure entrypoint script is executable
 RUN chmod +x /app/entrypoint.sh
