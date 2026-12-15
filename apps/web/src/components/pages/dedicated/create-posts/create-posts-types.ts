@@ -92,14 +92,15 @@ export function deriveScheduleBlockType(
 ): ScheduleDerivedType {
   const photos = block.mediaItems.filter((item) => item.mediaType === 'image');
   if (photos.length >= CAROUSEL_MIN_PHOTOS) return 'carousel';
-  const media = block.mediaItems[0] ?? null;
+  const media = block.mediaItems[0];
+  if (!media) return 'text';
   return deriveComposerPostType({
     text: block.text,
-    mediaType: media?.mediaType ?? null,
-    aspectRatio: media?.aspectRatio ?? null,
-    width: media?.width ?? null,
-    height: media?.height ?? null,
-    durationSeconds: media?.durationSeconds ?? null,
+    mediaType: media.mediaType,
+    aspectRatio: media.aspectRatio,
+    width: media.width ?? null,
+    height: media.height ?? null,
+    durationSeconds: media.durationSeconds ?? null,
   });
 }
 

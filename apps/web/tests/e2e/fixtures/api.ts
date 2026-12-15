@@ -290,7 +290,7 @@ export async function installApiFixtures(
         slotTime,
         timezone: 'UTC',
         isActive: true,
-        allowedFormats: ['text', 'image', 'video', 'reel', 'story'],
+        allowedFormats: ['text', 'image', 'carousel', 'video', 'reel', 'story'],
         createdAt: '2026-10-01T00:00:00.000Z',
         updatedAt: '2026-10-01T00:00:00.000Z',
       })),
@@ -411,6 +411,19 @@ export async function installApiFixtures(
       typeof body.platformFormat === 'string' ? body.platformFormat : null;
     const scheduledTime =
       typeof body.scheduledAt === 'string' ? body.scheduledAt : '2026-12-01T09:00:00.000Z';
+    // Spec 323: a carousel enqueue carries its ordered photo list;
+    // the queue item mirrors the real API — postFormat 'carousel',
+    // mediaCount = photo count, primary media = first photo.
+    const carouselMedia = Array.isArray(body.carouselMedia)
+      ? (body.carouselMedia as Array<Record<string, unknown>>)
+      : null;
+    const firstCarouselId =
+      carouselMedia && typeof carouselMedia[0]?.mediaItemId === 'string'
+        ? (carouselMedia[0].mediaItemId as string)
+        : null;
+    const firstCarouselItem = firstCarouselId
+      ? state.media.find((m) => m.id === firstCarouselId)
+      : undefined;
     const item = queueItemFixture({
       caption: typeof body.caption === 'string' ? body.caption : '',
       postFormat: platformFormat ?? kind,
@@ -418,7 +431,22 @@ export async function installApiFixtures(
       mediaId:
         Array.isArray(body.mediaItemIds) && typeof body.mediaItemIds[0] === 'string'
           ? body.mediaItemIds[0]
-          : null,
+          : firstCarouselId,
+      ...(carouselMedia
+        ? {
+            mediaCount: carouselMedia.length,
+            media: firstCarouselItem
+              ? {
+                  name: firstCarouselItem.name,
+                  mediaType: 'image',
+                  thumbnailUrl: firstCarouselItem.thumbnailUrl ?? null,
+                  url: firstCarouselItem.url,
+                  aspectRatio: firstCarouselItem.aspectRatio ?? '1:1',
+                  durationSeconds: null,
+                }
+              : null,
+          }
+        : {}),
     });
     state.queue = [item, ...state.queue];
     return json(

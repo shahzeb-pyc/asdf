@@ -387,6 +387,7 @@ export function MediaLibraryPicker({
 
   // ---- Spec 323 carousel modes (opt-in; see props) ----
   const isAttach = carouselAttach !== undefined;
+  const existingPhotoCount = carouselAttach?.existingPhotoCount ?? 0;
   const isBulkCarouselMode =
     bulkCarousel !== undefined && mode === 'multi' && bulkMode === 'carousel';
   // Ordered modes: selection order is publish order and the
@@ -425,7 +426,7 @@ export function MediaLibraryPicker({
         }
         return null;
       }
-      if (!isAttach || !carouselAttach) return null;
+      if (!carouselAttach) return null;
       const existing = carouselAttach.existingPhotoCount;
       if (mediaType === 'video') {
         if (existing > 0) {
@@ -448,7 +449,6 @@ export function MediaLibraryPicker({
     },
     [
       isBulkCarouselMode,
-      isAttach,
       carouselAttach,
       selectedPhotoCount,
       hasSelectedPhoto,
@@ -505,8 +505,8 @@ export function MediaLibraryPicker({
   // must never leak into another (attaching to block B), bulk
   // always starts on "Each file becomes its own post", and an
   // explicit starting tab wins for this open.
-  const openKind = isAttach
-    ? `attach:${carouselAttach?.targetId ?? ''}`
+  const openKind = carouselAttach
+    ? `attach:${carouselAttach.targetId}`
     : bulkCarousel !== undefined && mode === 'multi'
       ? 'bulk'
       : mode;
@@ -1107,7 +1107,7 @@ export function MediaLibraryPicker({
           <DialogTitle>Choose media</DialogTitle>
           <DialogDescription>
             {isAttach
-              ? (carouselAttach?.existingPhotoCount ?? 0) > 0
+              ? existingPhotoCount > 0
                 ? 'Tick photos to add to this post — they publish after the photos already attached, in the order you pick them.'
                 : `Tick 1 video, or 1 to ${CAROUSEL_MAX_PHOTOS} photos for one post — photos publish in the order you pick them.`
               : isBulkCarouselMode
@@ -1535,7 +1535,7 @@ export function MediaLibraryPicker({
                       const orderNumber =
                         orderedMode && isSelected
                           ? (isAttach
-                              ? (carouselAttach?.existingPhotoCount ?? 0)
+                              ? existingPhotoCount
                               : 0) +
                             selectionIndex +
                             1
@@ -1917,7 +1917,7 @@ export function MediaLibraryPicker({
                         className="flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full bg-primary px-1.5 text-metadata font-bold text-on-primary tabular-nums"
                       >
                         {(isAttach
-                          ? (carouselAttach?.existingPhotoCount ?? 0)
+                          ? existingPhotoCount
                           : 0) +
                           selectedIds.indexOf(item.id) +
                           1}
@@ -1997,7 +1997,7 @@ export function MediaLibraryPicker({
                 {hasSelectedVideo
                   ? 'Attach video'
                   : orderedSelected.length > 1 ||
-                      (carouselAttach?.existingPhotoCount ?? 0) > 0
+                      existingPhotoCount > 0
                     ? 'Attach photos'
                     : 'Attach photo'}
               </Button>
