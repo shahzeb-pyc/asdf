@@ -1,5 +1,8 @@
 import {
+  CAROUSEL_MAX_PHOTOS,
+  CAROUSEL_MIN_PHOTOS,
   DatabaseDestinationRowSchema,
+  DatabaseQueueItemMediaRowSchema,
   DatabaseSocialAccountRowSchema,
   DatabaseUnifiedQueueItemRowSchema,
   decryptToken,
@@ -9,6 +12,7 @@ import {
   InternalError,
   ValidationError,
   type DatabaseDestinationRow,
+  type DatabaseQueueItemMediaRow,
   type DatabaseSocialAccountRow,
   type DatabaseUnifiedQueueItemRow,
   type Platform,
@@ -109,6 +113,20 @@ export interface RowQueryBuilder {
   select(columns: string): RowQueryBuilder;
   eq(column: string, value: unknown): RowQueryBuilder;
   maybeSingle(): Promise<{ data: unknown; error: unknown }>;
+  // Spec 323: bounded ordered list reads (carousel media). The
+  // real PostgrestFilterBuilder is thenable; awaiting the builder
+  // resolves { data, error } with data as the row array.
+  order(
+    column: string,
+    options?: { ascending?: boolean }
+  ): RowQueryBuilder;
+  limit(count: number): RowQueryBuilder;
+  then<TResult1 = { data: unknown; error: unknown }, TResult2 = never>(
+    onfulfilled?:
+      | ((value: { data: unknown; error: unknown }) => TResult1 | PromiseLike<TResult1>)
+      | null,
+    onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+  ): Promise<TResult1 | TResult2>;
   // Audit BG5: the stale page-token fallback persists a
   // re-discovered page token through the same supabase-style
   // chain the refresh job uses (update().eq() resolves to
@@ -224,6 +242,75 @@ async function loadQueueItemRow(
 ): Promise<DatabaseUnifiedQueueItemRow | null> {
   const raw = await loadRowById(db, 'queue_items', id);
   return raw ? validateLoadedRow(DatabaseUnifiedQueueItemRowSchema, 'queue_items', id, raw, env) : null;
+}
+
+/**
+ * Spec 323: loads a carousel item's ordered photo list from
+ * `queue_item_media` and attaches it as `carousel_media` — the
+ * list table is authoritative for what publishes, so the load is
+ * bounded (MAX+1 rows, enough to prove overflow), every row is
+ * boundary-validated, and the shape is checked exactly: 2–10
+ * photos, positions 0..n-1 with no gaps, all belonging to this
+ * item. Anything else throws loud (the message stays un-acked
+ * for queue retry, then DLQ) — a carousel NEVER silently
+ * degrades to the primary photo mirrored on the queue row.
+ * Non-carousel items return untouched, with no query.
+ */
+export async function attachCarouselMedia(
+  db: ConsumerDbClient,
+  item: DatabaseUnifiedQueueItemRow,
+  env: PostHogEnv
+): Promise<DatabaseUnifiedQueueItemRow> {
+  if (item.kind !== 'carousel') return item;
+  const { data, error } = await db
+    .from('queue_item_media')
+    .select('*')
+    .eq('queue_item_id', item.id)
+    .order('position', { ascending: true })
+    .limit(CAROUSEL_MAX_PHOTOS + 1);
+  if (error) {
+    throw error instanceof Error ? error : new Error(String(error));
+  }
+  const rawRows = Array.isArray(data) ? data : [];
+  const rows: DatabaseQueueItemMediaRow[] = rawRows.map((raw) =>
+    validateLoadedRow(
+      DatabaseQueueItemMediaRowSchema,
+      'queue_item_media',
+      item.id,
+      raw as Record<string, unknown>,
+      env
+    )
+  );
+  const fail = (reason: string): never => {
+    const validationError = new ValidationError(
+      `Carousel queue item ${item.id} media list is invalid: ${reason}`,
+      { queueItemId: item.id, photoCount: rows.length }
+    );
+    captureWorkerError(env, validationError, {
+      site: 'consumers',
+      kind: 'carousel_media_invalid',
+      queueItemId: item.id,
+    });
+    markCaptured(validationError);
+    throw validationError;
+  };
+  if (rows.length < CAROUSEL_MIN_PHOTOS || rows.length > CAROUSEL_MAX_PHOTOS) {
+    fail(
+      `${rows.length} photos stored, expected ${CAROUSEL_MIN_PHOTOS}–${CAROUSEL_MAX_PHOTOS}`
+    );
+  }
+  rows.forEach((row, index) => {
+    if (row.queue_item_id !== item.id) {
+      fail(`photo at position ${row.position} belongs to another item`);
+    }
+    if (row.position !== index) {
+      fail(`positions must run 0..${rows.length - 1} with no gaps (found ${row.position} at index ${index})`);
+    }
+    if (!row.media_url) {
+      fail(`photo at position ${row.position} has no media_url`);
+    }
+  });
+  return { ...item, carousel_media: rows };
 }
 
 async function loadDestinationRow(
@@ -843,9 +930,16 @@ async function processPublishMessage(
   // retry below re-publishes this same effective item, never a second
   // transform. A settings-read failure never blocks the post (the
   // loader logs loudly and returns the stored item).
-  let publishItem = item;
+  // Spec 323: a carousel's photo list loads here (claim RPCs
+  // return ids only) and rides the item into the publisher; the
+  // BG5 retry below re-publishes this same effective item.
+  let publishItem = await attachCarouselMedia(deps.db, item, deps.env ?? {});
   if (item.platform === 'facebook') {
-    publishItem = await withPostingDefaults(deps.db, item, destination.workspace_id);
+    publishItem = await withPostingDefaults(
+      deps.db,
+      publishItem,
+      destination.workspace_id
+    );
   }
   let outcome = await publisher.publish(publishItem, destination, tokens);
 

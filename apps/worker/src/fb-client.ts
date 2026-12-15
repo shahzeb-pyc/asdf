@@ -1,5 +1,8 @@
 import {
   evaluateGraphApiError,
+  FacebookMultiPhotoError,
+  publishFacebookCarouselPost,
+  setFacebookAiGeneratedLabel,
   type IFacebookPublishClient,
   type GraphRateLimitTelemetry,
   type PublishResult,
@@ -115,6 +118,8 @@ export type FacebookPublishPhase =
   | 'reel-upload-stream'
   | 'reel-finish'
   | 'video-story-upload-stream'
+  | 'carousel-photo-upload'
+  | 'carousel-feed-post'
   | 'ai-label';
 
 /** One upload attempt's outcome, for the both-attempts-failed diagnostic. */
@@ -982,38 +987,121 @@ export class FacebookPublishClient implements IFacebookPublishClient {
   }
 
   /**
+   * Spec 323: publishes a multi-photo (carousel) feed post from
+   * stored post-owned photo URLs, through the shared contracts
+   * helper (`publishFacebookCarouselPost` — the same code Publish
+   * Now drives with photo bytes). Unpublished uploads retry
+   * transient failures inside the helper; a photo that still
+   * fails is dropped and named in `failedPhotoIndexes`; auth /
+   * rate-limit / policy failures abort and throw; the feed post
+   * is the single-attempt commit point. Helper errors are
+   * re-thrown as `FacebookGraphError` so classification and the
+   * stored diagnostic keep the one shape every other format
+   * produces.
+   */
+  async publishCarousel(params: {
+    pageId: string;
+    accessToken: string;
+    caption: string;
+    photoUrls: string[];
+  }): Promise<{
+    postId: string;
+    publishedPhotoCount: number;
+    failedPhotoIndexes: number[];
+    telemetry?: GraphRateLimitTelemetry | undefined;
+  }> {
+    try {
+      return await publishFacebookCarouselPost(
+        {
+          pageId: params.pageId,
+          accessToken: params.accessToken,
+          caption: params.caption,
+          photos: params.photoUrls.map((url) => ({ kind: 'url' as const, url })),
+        },
+        { fetch: this.helperFetch(), baseUrl: this.baseUrl }
+      );
+    } catch (err) {
+      throw this.toGraphError(err);
+    }
+  }
+
+  /**
    * Spec 293: applies the AI-generated self-disclosure to an existing
    * Page post — `POST /{post-id}` with `is_ai_generated: true` on
    * Graph API v27.0 (the field exists only in v27, and only on edit).
-   * Retryable policy: this is a non-creating edit, so replaying it
-   * cannot create a post, and re-applying `true` is a no-op on
-   * Facebook. A permanent failure throws `FacebookGraphError` and the
-   * caller decides — the publisher records it as published-with-warning.
+   * Delegates to the shared contracts helper (one implementation,
+   * spec 323 §6); this client supplies its fetch (per-attempt
+   * timeout applied) and rewrites the helper's v27 URL onto this
+   * client's v27 base, so an injected mock base keeps working.
+   * Retryable policy inside the helper: a non-creating edit, so
+   * replaying it cannot create a post. A permanent failure throws
+   * `FacebookGraphError` (phase 'ai-label') and the caller decides —
+   * the publisher records it as published-with-warning.
    */
   async setAiGenerated(params: {
     postId: string;
     accessToken: string;
   }): Promise<void> {
-    const { postId, accessToken } = params;
-    const url = `${this.v27BaseUrl}/${encodeURIComponent(postId)}`;
-
-    const res = await this.fetchWithRetry(url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ is_ai_generated: true }),
-    }, this.graphRetryable());
-
-    const { data, rawBody } = await this.parseJsonResponseWithRaw(res);
-    if (!res.ok || data.error) {
-      throw this.createGraphError(res, data, {
-        phase: 'ai-label',
-        httpStatus: res.status,
-        rawBody,
-      });
+    const v27Prefix = 'https://graph.facebook.com/v27.0';
+    const fetchFn: typeof fetch = (input, init) => {
+      const url = String(input);
+      const rewritten = url.startsWith(v27Prefix)
+        ? `${this.v27BaseUrl}${url.slice(v27Prefix.length)}`
+        : url;
+      return this.fetchFn(rewritten, this.withTimeout(init, this.graphTimeoutMs));
+    };
+    try {
+      await setFacebookAiGeneratedLabel(
+        { postId: params.postId, accessToken: params.accessToken },
+        { fetch: fetchFn }
+      );
+    } catch (err) {
+      throw this.toGraphError(err);
     }
+  }
+
+  /** Fetch for the shared contracts helpers: this client's fetch
+   * with the per-attempt Graph timeout applied. */
+  private helperFetch(): typeof fetch {
+    return (input, init) =>
+      this.fetchFn(input, this.withTimeout(init, this.graphTimeoutMs));
+  }
+
+  /**
+   * Converts a shared-helper error into this client's
+   * `FacebookGraphError` (same code/subcode/message/telemetry/
+   * diagnostic), so publisher classification sees one error
+   * shape. Non-helper errors (network failures) pass through.
+   */
+  private toGraphError(err: unknown): unknown {
+    if (!(err instanceof FacebookMultiPhotoError)) return err;
+    const phase = err.diagnostic?.phase;
+    return new FacebookGraphError(
+      err.message,
+      {
+        message: err.message,
+        ...(err.errorType !== undefined ? { type: err.errorType } : {}),
+        ...(err.code !== undefined ? { code: err.code } : {}),
+        ...(err.errorSubcode !== undefined
+          ? { error_subcode: err.errorSubcode }
+          : {}),
+        ...(err.fbtraceId !== undefined ? { fbtrace_id: err.fbtraceId } : {}),
+      },
+      err.telemetry,
+      phase === 'carousel-photo-upload' ||
+        phase === 'carousel-feed-post' ||
+        phase === 'ai-label'
+        ? {
+            phase,
+            ...(err.diagnostic?.httpStatus !== undefined
+              ? { httpStatus: err.diagnostic.httpStatus }
+              : {}),
+            ...(err.diagnostic?.rawBody !== undefined
+              ? { rawBody: err.diagnostic.rawBody }
+              : {}),
+          }
+        : undefined
+    );
   }
 
   /**
