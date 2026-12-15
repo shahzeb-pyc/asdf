@@ -350,7 +350,7 @@ async function graphCall(
   let data: Record<string, unknown> = {};
   if (rawText) {
     try {
-      data = (JSON.parse(rawText) as Record<string, unknown>) ?? {};
+      data = JSON.parse(rawText) as Record<string, unknown>;
     } catch {
       data = {};
     }
