@@ -53,7 +53,7 @@ export const CreateQueueSlotRequestSchema = z.object({
   allowedFormats: z
     .array(PostFormatSchema)
     .min(1)
-    .default(['text', 'image', 'reel', 'video', 'story'])
+    .default(['text', 'image', 'reel', 'video', 'story', 'carousel'])
     .optional(),
 });
 
@@ -100,7 +100,7 @@ export const PageQueueSlotSchema = z.object({
   isActive: z.boolean(),
   allowedFormats: z
     .array(PostFormatSchema)
-    .default(['text', 'image', 'reel', 'video', 'story']),
+    .default(['text', 'image', 'reel', 'video', 'story', 'carousel']),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
 });
@@ -226,6 +226,13 @@ export const QueueItemSchema = z.object({
   slotId: z.string().uuid().nullable(),
   mediaId: z.string().uuid().nullable(),
   postFormat: PostFormatSchema.default('reel'),
+  /**
+   * Spec 323: how many media files the post carries — the ordered
+   * photo count for a carousel, 1 for a single-media post, 0 for
+   * text. The queue list always populates it; optional so older
+   * payloads still parse.
+   */
+  mediaCount: z.number().int().nonnegative().optional(),
   linkUrl: z.string().nullable().optional(),
   // Nullable under publisher-driven scheduling: Facebook queued
   // posts store no time (the posting times are the schedule).

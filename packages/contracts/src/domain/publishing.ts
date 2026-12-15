@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const PostFormatValues = ['text', 'image', 'reel', 'video', 'story'] as const;
+export const PostFormatValues = ['text', 'image', 'reel', 'video', 'story', 'carousel'] as const;
 export const PostFormatSchema = z.enum(PostFormatValues);
 export type PostFormat = z.infer<typeof PostFormatSchema>;
 
@@ -87,6 +87,19 @@ function validateImagePost(media?: MediaEligibilityInput | null): FormatValidati
   return { valid: true };
 }
 
+function validateCarouselPost(media?: MediaEligibilityInput | null): FormatValidationResult {
+  // Per-photo image rules (spec 323): every carousel photo is an
+  // image, checked one by one at enqueue. No extra size/aspect
+  // cap is invented here — image posts carry none either.
+  if (!media) {
+    return { valid: false, error: 'Carousel posts require attached photos.' };
+  }
+  if (media.mediaType !== 'image') {
+    return { valid: false, error: 'Carousel photos must be images, not videos.' };
+  }
+  return { valid: true };
+}
+
 function validateReelPost(media?: MediaEligibilityInput | null): FormatValidationResult {
   if (!media) {
     return { valid: false, error: 'Reels require an attached video file.' };
@@ -140,7 +153,7 @@ function validateStoryPost(
 
 /**
  * Validates whether the supplied post parameters and media attributes satisfy the constraints
- * of the chosen Facebook publishing format ('text', 'image', 'reel', 'video', 'story').
+ * of the chosen Facebook publishing format ('text', 'image', 'reel', 'video', 'story', 'carousel').
  */
 export function validatePostFormatEligibility(input: ValidatePostFormatInput): FormatValidationResult {
   const { postFormat, caption, firstComment, linkUrl, media } = input;
@@ -156,6 +169,8 @@ export function validatePostFormatEligibility(input: ValidatePostFormatInput): F
       return validateVideoPost(media);
     case 'story':
       return validateStoryPost(media, firstComment);
+    case 'carousel':
+      return validateCarouselPost(media);
     default:
       return { valid: false, error: `Unsupported post format: ${String(postFormat)}` };
   }
@@ -167,9 +182,9 @@ export function validatePostFormatEligibility(input: ValidatePostFormatInput): F
 export function getEligiblePostFormatsForMedia(media: MediaEligibilityInput): PostFormat[] {
   if (media.mediaType === 'image') {
     if (media.fileSize !== null && media.fileSize !== undefined && media.fileSize > 10 * 1024 * 1024) {
-      return ['image'];
+      return ['image', 'carousel'];
     }
-    return ['image', 'story'];
+    return ['image', 'story', 'carousel'];
   }
 
   const formats: PostFormat[] = [];
