@@ -638,7 +638,7 @@ describe('Multi-Tenant Publishing Security & Isolation Audit (T144)', () => {
             expect(params?.[0]).toBe('ws_b');
             expect(params?.[1]).toBe(userA.pageId);
           }
-          if (sql.includes('COUNT(*)')) {
+          if (sql.includes('COUNT(*) AS total')) {
             return Promise.resolve([{ total: 0 }]);
           }
           return Promise.resolve([]);
@@ -668,7 +668,7 @@ describe('Multi-Tenant Publishing Security & Isolation Audit (T144)', () => {
             expect(params?.[0]).toBe('ws_b');
           }
 
-          if (sql.includes('COUNT(*)')) {
+          if (sql.includes('COUNT(*) AS total')) {
             return Promise.resolve([{ total: 1 }]);
           }
           if (sql.includes('GROUP BY')) {

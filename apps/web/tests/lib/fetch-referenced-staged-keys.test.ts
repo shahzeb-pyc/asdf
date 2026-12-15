@@ -64,9 +64,9 @@ class FakeLegacyDb {
 }
 
 /** Supabase fake with the same filtering semantics, chainable. */
-function makeSupabase(rows: StagedRow[]) {
+function makeSupabase(rows: StagedRow[], mediaRows: StagedRow[] = []) {
   const seenInFilters: Array<[string, unknown[]]> = [];
-  const builder = () => {
+  const builder = (tableRows: StagedRow[]) => {
     const state: {
       eqFilters: Array<[string, unknown]>;
       likeFilters: Array<[string, string]>;
@@ -100,9 +100,9 @@ function makeSupabase(rows: StagedRow[]) {
       },
     };
     (chain as { then: unknown }).then = (onFulfilled: (value: unknown) => unknown) => {
-      let page = [...rows];
+      let page = [...tableRows];
       for (const [column, value] of state.eqFilters) {
-        if (column === 'workspace_id') {
+        if (column === 'workspace_id' || column === 'queue_items.workspace_id') {
           page = page.filter((r) => r.workspace_id === value);
         }
       }
@@ -113,7 +113,7 @@ function makeSupabase(rows: StagedRow[]) {
         }
       }
       for (const [column, values] of state.inFilters) {
-        if (column === 'status') {
+        if (column === 'status' || column === 'queue_items.status') {
           page = page.filter((r) => (values as unknown[]).includes(r.status));
         }
       }
@@ -130,7 +130,11 @@ function makeSupabase(rows: StagedRow[]) {
     return chain;
   };
   return {
-    supabase: { from: vi.fn(() => builder()) },
+    supabase: {
+      from: vi.fn((table: string) =>
+        builder(table === 'queue_item_media' ? mediaRows : rows)
+      ),
+    },
     seenInFilters,
   };
 }
@@ -181,8 +185,10 @@ describe('fetchReferencedStagedKeys keep set (PR #74 send-back 2)', () => {
     expect(keys.has(stagedKey(9000))).toBe(false);
     expect(keys.has(stagedKey(9001))).toBe(false);
     expect(keys.has(`users/${userId}/media/library.jpg`)).toBe(false);
-    // Only live statuses are ever requested.
-    expect(db.seenStatuses).toHaveLength(3);
+    // Only live statuses are ever requested — 3 keyset pages of
+    // queue_items plus 3 of the spec 323 carousel-media join
+    // (the fake serves both from the same rows).
+    expect(db.seenStatuses).toHaveLength(6);
     for (const statuses of db.seenStatuses) {
       expect(statuses).toEqual([...LIVE_QUEUE_STATUSES_FOR_SWEEP]);
     }
@@ -220,6 +226,33 @@ describe('fetchReferencedStagedKeys keep set (PR #74 send-back 2)', () => {
           JSON.stringify(values) === JSON.stringify([...LIVE_QUEUE_STATUSES_FOR_SWEEP])
       )
     ).toBe(true);
+  });
+
+  it('keeps live carousel photo keys from queue_item_media (spec 323)', async () => {
+    // Photos 2..n of a queued carousel exist only as
+    // queue_item_media rows — the sweep must keep them too.
+    const mediaRows: StagedRow[] = [
+      {
+        id: stagedId(1),
+        workspace_id: workspaceId,
+        media_storage_key: stagedKey(1),
+        status: 'queued',
+      },
+      {
+        id: stagedId(2),
+        workspace_id: workspaceId,
+        media_storage_key: stagedKey(2),
+        status: 'published',
+      },
+    ];
+    const { supabase } = makeSupabase([], mediaRows);
+    const keys = await fetchReferencedStagedKeys(
+      supabase as never,
+      workspaceId,
+      userId
+    );
+    expect(keys.has(stagedKey(1))).toBe(true);
+    expect(keys.has(stagedKey(2))).toBe(false);
   });
 
   it('a queued staged key older than 24h is never swept when the keep set is large', async () => {
