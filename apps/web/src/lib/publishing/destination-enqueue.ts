@@ -44,6 +44,8 @@ export interface OwnedMediaRow {
   file_size?: number | null;
   duration_seconds?: number | null;
   aspect_ratio?: string | null;
+  /** Spec 323: carousel rows keep the library thumbnail per photo. */
+  thumbnail_url?: string | null;
 }
 
 export interface DestinationSlotRow {
@@ -249,7 +251,7 @@ export async function fetchOwnedMedia(
   if (mediaIds.length === 0) return [];
   if (isLegacyClient(client)) {
     const rows = (await (client as DatabaseClient).query(
-      `SELECT id, media_type, url, storage_key, file_size, duration_seconds, aspect_ratio
+      `SELECT id, media_type, url, storage_key, file_size, duration_seconds, aspect_ratio, thumbnail_url
        FROM media_items
        WHERE user_id = $1 AND id = ANY($2::uuid[])`,
       [userId, mediaIds]
@@ -261,7 +263,7 @@ export async function fetchOwnedMedia(
   if (!supabase) return [];
   const { data, error } = await supabase
     .from('media_items')
-    .select('id, media_type, url, storage_key, file_size, duration_seconds, aspect_ratio')
+    .select('id, media_type, url, storage_key, file_size, duration_seconds, aspect_ratio, thumbnail_url')
     .eq('user_id', userId)
     .in('id', mediaIds);
   if (error || !data) return [];
@@ -322,6 +324,37 @@ export async function fetchReferencedStagedKeys(
       if (rows.length < REFERENCED_STAGED_KEYS_PAGE) break;
       lastId = rows[rows.length - 1].id;
     }
+    // Spec 323: carousel staged photos live in queue_item_media —
+    // only position 0 mirrors onto queue_items.media_storage_key,
+    // so without this the sweep would delete photos 2..n of a
+    // still-queued carousel once they aged past retention.
+    try {
+      let lastMediaId = NIL_UUID;
+      for (;;) {
+        const rows = (await (client as DatabaseClient).query(
+          `SELECT qim.id, qim.media_storage_key
+           FROM queue_item_media qim
+           JOIN queue_items qi ON qi.id = qim.queue_item_id
+           WHERE qi.workspace_id = $1 AND qim.media_storage_key LIKE $2
+             AND qi.status = ANY($3::text[]) AND qim.id > $4
+           ORDER BY qim.id ASC
+           LIMIT ${REFERENCED_STAGED_KEYS_PAGE}`,
+          [workspaceId, `${prefix}%`, [...LIVE_QUEUE_STATUSES_FOR_SWEEP], lastMediaId]
+        )) as Array<{ id: string; media_storage_key?: string | null }>;
+        for (const r of rows) {
+          if (typeof r.media_storage_key === 'string' && r.media_storage_key.length > 0) {
+            keys.add(r.media_storage_key);
+          }
+        }
+        if (rows.length < REFERENCED_STAGED_KEYS_PAGE) break;
+        lastMediaId = rows[rows.length - 1].id;
+      }
+    } catch (err) {
+      // Pre-migration databases have no queue_item_media table —
+      // and therefore no carousel rows to keep. Anything else is
+      // a real failure: fail closed like the primary scan.
+      if (!isMissingQueueItemMediaTable(err)) throw err;
+    }
     return keys;
   }
 
@@ -360,7 +393,53 @@ export async function fetchReferencedStagedKeys(
     if (page.length < REFERENCED_STAGED_KEYS_PAGE) break;
     lastId = page[page.length - 1].id;
   }
+  // Spec 323: carousel staged photos (see the legacy branch).
+  {
+    let lastMediaId = NIL_UUID;
+    for (;;) {
+      const { data, error } = await supabase
+        .from('queue_item_media')
+        .select('id, media_storage_key, queue_items!inner(workspace_id, status)')
+        .eq('queue_items.workspace_id', workspaceId)
+        .like('media_storage_key', `${prefix}%`)
+        .in('queue_items.status', [...LIVE_QUEUE_STATUSES_FOR_SWEEP])
+        .gt('id', lastMediaId)
+        .order('id', { ascending: true })
+        .limit(REFERENCED_STAGED_KEYS_PAGE);
+      if (error) {
+        // Pre-migration: no table, no carousel rows to keep.
+        if (isMissingQueueItemMediaTable(error)) break;
+        throw new Error(
+          `Failed to fetch referenced carousel staged keys: ${error.message}`
+        );
+      }
+      const page = data as Array<{
+        id: string;
+        media_storage_key?: string | null;
+      }>;
+      for (const r of page) {
+        if (typeof r.media_storage_key === 'string' && r.media_storage_key.length > 0) {
+          keys.add(r.media_storage_key);
+        }
+      }
+      if (page.length < REFERENCED_STAGED_KEYS_PAGE) break;
+      lastMediaId = page[page.length - 1].id;
+    }
+  }
   return keys;
+}
+
+/** True only for a missing queue_item_media table (pre-migration). */
+function isMissingQueueItemMediaTable(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  const message = String(
+    (error as { message?: unknown } | null)?.message ?? error ?? ''
+  );
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    message.includes('queue_item_media')
+  );
 }
 
 /** All of a destination's unified posting slots, earliest first. */
@@ -621,5 +700,134 @@ export async function findQueueItemByIdempotencyKey(
     throw error;
   }
   if (!data) return null;
+  return data as InsertedQueueItemRow;
+}
+
+/** One resolved carousel photo, ready to store (post-owned). */
+export interface CarouselQueueMediaRow {
+  mediaUrl: string;
+  mediaStorageKey: string | null;
+  thumbnailUrl: string | null;
+}
+
+/**
+ * Inserts one Facebook carousel queue item plus its ordered photo
+ * list ATOMICALLY (spec 323 §3): the Supabase path calls the
+ * `enqueue_carousel_queue_item` RPC (one transaction, queue_seq
+ * next, primary media mirroring photo 0); the legacy SQL path is
+ * a single CTE statement with the same semantics. A claim can
+ * therefore never observe a carousel without its photos. Returns
+ * null on failure (logged loud) — the route cleans up copied
+ * bytes and releases the idempotency claim, exactly as a failed
+ * single-media insert.
+ */
+export async function insertCarouselDestinationQueueItem(
+  client: ConnectDbClient,
+  item: NewDestinationQueueItem & { carouselMedia: CarouselQueueMediaRow[] }
+): Promise<InsertedQueueItemRow | null> {
+  const mediaJson = item.carouselMedia.map((photo) => ({
+    media_url: photo.mediaUrl,
+    media_storage_key: photo.mediaStorageKey,
+    thumbnail_url: photo.thumbnailUrl,
+  }));
+
+  if (isLegacyClient(client)) {
+    const insertCte = (withIdempotencyKey: boolean) => `
+      WITH new_item AS (
+        INSERT INTO queue_items (
+          workspace_id, destination_id, platform, kind, platform_format,
+          caption, title, first_comment, media_item_id, media_url,
+          media_storage_key, link_url, platform_options, scheduled_time,
+          slot_id, queue_seq, status, retry_count, max_retries${
+            withIdempotencyKey ? ', idempotency_key' : ''
+          }
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+          (SELECT COALESCE(MAX(queue_seq), 0) + 1 FROM queue_items WHERE destination_id = $2),
+          'queued', 0, 3${withIdempotencyKey ? ', $16' : ''})
+        RETURNING ${RETURNING_COLUMNS}
+      ), new_media AS (
+        INSERT INTO queue_item_media (
+          queue_item_id, position, media_url, media_storage_key, thumbnail_url
+        )
+        SELECT new_item.id,
+               (entry.ordinality - 1)::int,
+               entry.value->>'media_url',
+               NULLIF(entry.value->>'media_storage_key', ''),
+               NULLIF(entry.value->>'thumbnail_url', '')
+        FROM new_item,
+             jsonb_array_elements($${withIdempotencyKey ? 17 : 16}::jsonb)
+               WITH ORDINALITY AS entry(value, ordinality)
+        RETURNING id
+      )
+      SELECT ${RETURNING_COLUMNS} FROM new_item`;
+    const baseParams: unknown[] = [
+      item.workspaceId,
+      item.destinationId,
+      item.platform,
+      item.kind,
+      item.platformFormat,
+      item.caption,
+      item.title,
+      item.firstComment,
+      item.mediaItemId,
+      item.mediaUrl,
+      item.mediaStorageKey,
+      item.linkUrl,
+      JSON.stringify(item.platformOptions),
+      item.scheduledTime,
+      item.slotId,
+    ];
+    try {
+      const rows = (await (client as DatabaseClient).query(insertCte(true), [
+        ...baseParams,
+        item.idempotencyKey ?? null,
+        JSON.stringify(mediaJson),
+      ])) as InsertedQueueItemRow[];
+      return rows?.[0] ?? null;
+    } catch (err) {
+      // Pre-migration databases have no idempotency_key column:
+      // fall back to the old insert shape (same rule as the
+      // single-media insert). Any other failure is real.
+      if (
+        !String(err instanceof Error ? err.message : err).includes(
+          'idempotency_key'
+        )
+      ) {
+        console.error('Failed to insert carousel queue item:', err);
+        return null;
+      }
+      try {
+        const rows = (await (client as DatabaseClient).query(
+          insertCte(false),
+          [...baseParams, JSON.stringify(mediaJson)]
+        )) as InsertedQueueItemRow[];
+        return rows?.[0] ?? null;
+      } catch (fallbackErr) {
+        console.error('Failed to insert carousel queue item:', fallbackErr);
+        return null;
+      }
+    }
+  }
+
+  const supabase = getRouteSupabase(client as SupabaseClient);
+  if (!supabase) return null;
+  const { data, error } = await supabase.rpc('enqueue_carousel_queue_item', {
+    p_workspace_id: item.workspaceId,
+    p_destination_id: item.destinationId,
+    p_platform: item.platform,
+    p_caption: item.caption,
+    p_title: item.title,
+    p_first_comment: item.firstComment,
+    p_link_url: item.linkUrl,
+    p_platform_options: item.platformOptions,
+    p_scheduled_time: item.scheduledTime,
+    p_slot_id: item.slotId,
+    p_idempotency_key: item.idempotencyKey ?? null,
+    p_media: mediaJson,
+  });
+  if (error || !data) {
+    console.error('Failed to insert carousel queue item via RPC:', error);
+    return null;
+  }
   return data as InsertedQueueItemRow;
 }

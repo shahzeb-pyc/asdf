@@ -69,6 +69,13 @@ interface QueueListRow {
    * column onto it at the call site.
    */
   queue_media_url?: string | null;
+  /**
+   * Spec 323: ordered photo count for carousel items, counted
+   * from queue_item_media (legacy branch: SQL subquery; Supabase
+   * branch: one bounded follow-up query for the page's carousel
+   * items). Absent for other kinds — mediaCount derives 1/0.
+   */
+  carousel_media_count?: number | string | null;
 }
 
 interface QueueListSupabaseRow extends Omit<QueueListRow, 'media_name' | 'media_type' | 'media_thumbnail_url' | 'media_url' | 'media_aspect_ratio' | 'media_duration_seconds'> {
@@ -141,6 +148,12 @@ function mapQueueRow(
     slotId: row.slot_id ?? null,
     mediaId: row.media_item_id ?? null,
     postFormat: unifiedQueueRowToPostFormat(row.kind, row.platform_format),
+    mediaCount:
+      row.kind === 'carousel'
+        ? Number(row.carousel_media_count ?? 0)
+        : mediaName || fallbackMedia || row.media_item_id || flat.queue_media_url
+          ? 1
+          : 0,
     linkUrl: row.link_url ?? null,
     scheduledTime: row.scheduled_time ? new Date(row.scheduled_time).toISOString() : null,
     caption: row.caption ?? '',
@@ -284,7 +297,9 @@ export async function listQueueItems(
         m.url AS media_url,
         m.aspect_ratio AS media_aspect_ratio,
         m.duration_seconds AS media_duration_seconds,
-        qi.media_url AS queue_media_url
+        qi.media_url AS queue_media_url,
+        (SELECT COUNT(*) FROM queue_item_media qim
+         WHERE qim.queue_item_id = qi.id) AS carousel_media_count
       FROM queue_items qi
       LEFT JOIN media_items m ON qi.media_item_id = m.id AND m.user_id = $${params.length + 3}
       WHERE ${whereClause}
@@ -441,11 +456,45 @@ export async function listQueueItems(
   // the unified table has no published-at column; a published row's
   // updated_at is its settle time (the destination queue lib's rule).
   const typedRows = (rows || []) as unknown as QueueListSupabaseRow[];
+
+  // Spec 323: mediaCount for the page's carousel items — ONE
+  // bounded query (carousel items on this page × at most 10
+  // photos each), never N+1 and never an unbounded select. A
+  // failure fails the list loud rather than rendering a wrong
+  // ×N badge.
+  const carouselIds = typedRows
+    .filter((row) => row.kind === 'carousel')
+    .map((row) => row.id);
+  const carouselCounts = new Map<string, number>();
+  if (carouselIds.length > 0) {
+    const { data: mediaRows, error: mediaError } = await supabase
+      .from('queue_item_media')
+      .select('queue_item_id')
+      .in('queue_item_id', carouselIds)
+      .limit(carouselIds.length * 10);
+    if (mediaError) {
+      logServerError('[publishing/queue] carousel media count failed', mediaError, {
+        source: 'publishing-queue-list',
+        subdomain,
+      });
+      throw httpError(500, 'Failed to list queue items');
+    }
+    for (const mediaRow of (mediaRows || []) as Array<{
+      queue_item_id: string;
+    }>) {
+      carouselCounts.set(
+        mediaRow.queue_item_id,
+        (carouselCounts.get(mediaRow.queue_item_id) ?? 0) + 1
+      );
+    }
+  }
+
   const items = typedRows.map((row) =>
     mapQueueRow(
       {
         ...row,
         queue_media_url: row.media_url ?? null,
+        carousel_media_count: carouselCounts.get(row.id) ?? null,
         published_at: row.status === 'published' ? row.updated_at : null,
       },
       ownerId,

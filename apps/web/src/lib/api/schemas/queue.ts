@@ -15,7 +15,7 @@ import { z } from 'zod';
  * is rendered (thumbnail, name, duration), so it is strict.
  */
 
-export const PostFormatSchema = z.enum(['text', 'image', 'reel', 'video', 'story']);
+export const PostFormatSchema = z.enum(['text', 'image', 'reel', 'video', 'story', 'carousel']);
 export type PostFormat = z.infer<typeof PostFormatSchema>;
 
 export const QueueItemStatusSchema = z.enum([
@@ -45,6 +45,12 @@ export const QueueItemSchema = z.object({
   slotId: z.string().uuid().nullable(),
   mediaId: z.string().uuid().nullable(),
   postFormat: PostFormatSchema,
+  /**
+   * Spec 323: media files the post carries — ordered photo count
+   * for a carousel, 1 for single-media, 0 for text. The queue
+   * list always populates it; optional for older payloads.
+   */
+  mediaCount: z.number().int().nonnegative().optional(),
   linkUrl: z.string().nullable().optional(),
   // Nullable under publisher-driven scheduling: Facebook queued
   // posts store no time (the posting times are the schedule).
