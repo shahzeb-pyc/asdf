@@ -734,7 +734,7 @@ export async function handleDestinationEnqueue(
   let resolvedStorage: IStorageServiceWithCopy | null = null;
   if (destination.platform === 'facebook' && carouselPlan !== null) {
     // Copy library photos to post-owned keys, adopt staged keys
-    // as-is, in publish order. All-or-nothing: any copy failure
+    // as-is, in publish order. All-or-nothing — a copy failure
     // removes the copies already made and fails loud with no row
     // written — a carousel never queues with a photo missing.
     resolvedStorage = storageService ?? getStorageService();
