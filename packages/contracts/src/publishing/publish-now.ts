@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {
+  CAROUSEL_MAX_PHOTOS,
+  CAROUSEL_MIN_PHOTOS,
+} from './facebook-multi-photo.js';
 
 // ==========================================
 // Publish Now (direct, multi-page publish)
@@ -102,12 +106,72 @@ export type PublishNowMedia = z.infer<typeof PublishNowMediaSchema>;
 export const PublishNowRequestSchema = z
   .object({
     caption: z.string().max(63206),
-    postType: z.enum(['text', 'image', 'video', 'reel']),
+    postType: z.enum(['text', 'image', 'video', 'reel', 'carousel']),
     firstComment: z.string().max(8000).optional(),
+    /**
+     * AI-generated self-disclosure (spec 328): Image and Carousel
+     * only, off unless explicitly true. Applied after the post
+     * publishes; a label failure is a result warning, never a
+     * failed post and never a republication.
+     */
+    aiGeneratedLabel: z.boolean().optional(),
     targets: z.array(PublishNowTargetSchema).min(1).max(50),
     media: PublishNowMediaSchema.nullable(),
+    /**
+     * Carousel photos (spec 328), in shown/publish order. A
+     * sibling of `media`, never a change to the shared media item
+     * shape (Instagram Publish Now shares that schema).
+     */
+    mediaList: z
+      .array(PublishNowMediaSchema)
+      .min(CAROUSEL_MIN_PHOTOS)
+      .max(CAROUSEL_MAX_PHOTOS)
+      .optional(),
   })
   .superRefine((data, ctx) => {
+    // Spec 328 carousel shape, fail loud: a carousel carries its
+    // photos in mediaList (all images, no single media), and no
+    // other type may carry mediaList (it would be silently dropped
+    // by that type's publish branch).
+    if (data.postType === 'carousel') {
+      if (!data.mediaList) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'A carousel post needs 2 to 10 photos.',
+          path: ['mediaList'],
+        });
+      } else if (data.mediaList.some((item) => item.mediaType !== 'image')) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'A carousel post can only carry photos.',
+          path: ['mediaList'],
+        });
+      }
+      if (data.media) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'A carousel post carries its photos as a list, not single media.',
+          path: ['media'],
+        });
+      }
+    } else if (data.mediaList) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Only a carousel post can carry a photo list.',
+        path: ['mediaList'],
+      });
+    }
+    if (
+      data.aiGeneratedLabel &&
+      data.postType !== 'image' &&
+      data.postType !== 'carousel'
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'The AI-generated label is only available for image and carousel posts.',
+        path: ['aiGeneratedLabel'],
+      });
+    }
     // Audit N7: the route never cross-checked mediaType against
     // postType — an image post carrying video media reached
     // publishPhotoWithBytes and failed with a generic media-fetch
@@ -191,6 +255,22 @@ export const PublishNowResultSchema = z.object({
    */
   firstCommentFailed: z.boolean().optional().nullable(),
   firstCommentReason: z.string().max(500).optional().nullable(),
+  /**
+   * Carousel photo counts (spec 328): requested vs actually
+   * published. A published row with published < requested is a
+   * partial publish — still published, warned in the UI
+   * ("Published with 7 of 10 photos"), never retried as a failure.
+   * Null/absent on non-carousel rows.
+   */
+  publishedPhotoCount: z.number().int().min(0).max(10).optional().nullable(),
+  requestedPhotoCount: z.number().int().min(0).max(10).optional().nullable(),
+  /**
+   * AI-generated label outcome, mirroring firstCommentFailed: the
+   * post published, the label edit failed, reported as a warning.
+   * Never flips the row to failed, never causes republication.
+   */
+  aiLabelFailed: z.boolean().optional().nullable(),
+  aiLabelReason: z.string().max(500).optional().nullable(),
 });
 export type PublishNowResult = z.infer<typeof PublishNowResultSchema>;
 
@@ -306,6 +386,8 @@ const VALIDATION_FIELD_LABELS: Record<string, string> = {
   fbPageId: 'A selected page',
   pageName: 'A selected page',
   media: 'Media',
+  mediaList: 'Photos',
+  aiGeneratedLabel: 'AI-generated label',
   mediaId: 'Media',
   tempKey: 'Media',
   url: 'Media',
@@ -354,6 +436,9 @@ export function publishNowValidationMessage(error: z.ZodError): string {
     if (last === 'fileSize') {
       return 'This file is over the 500 MB limit.';
     }
+    if (last === 'mediaList') {
+      return 'A carousel post can carry at most 10 photos.';
+    }
     return `${label} is too long.`;
   }
   if (first.code === z.ZodIssueCode.too_small) {
@@ -362,6 +447,9 @@ export function publishNowValidationMessage(error: z.ZodError): string {
     }
     if (last === 'fileSize') {
       return 'The file appears to be empty. Please choose a different file.';
+    }
+    if (last === 'mediaList') {
+      return 'A carousel post needs at least 2 photos.';
     }
     if (first.type === 'array' || first.type === 'string') {
       return `${label} is missing.`;

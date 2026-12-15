@@ -6,9 +6,13 @@ import {
   fetchAllFacebookPages,
   getTokenEncryptionKey,
   isFacebookAccountRestricted,
+  publishFacebookCarouselPost,
   PublishNowRequestSchema,
   PublishNowResponseSchema,
   publishNowValidationMessage,
+  setFacebookAiGeneratedLabel,
+  type CarouselPhotoInput,
+  type PublishNowMedia,
   type PublishNowResult,
 } from '@fbuploadpro/contracts';
 import { getSupabaseAdminClient } from '@/lib/auth/clients';
@@ -371,13 +375,16 @@ async function mediaUrlReachable(mediaUrl: string): Promise<boolean> {
  * per-page Facebook rejection, and the publish call itself is
  * still exactly one attempt.
  */
-async function publishPhotoWithBytes(params: {
-  pageId: string;
-  pageToken: string;
-  caption: string;
-  mediaUrl: string;
-}): Promise<string> {
-  const { pageId, pageToken, caption, mediaUrl } = params;
+/**
+ * Fetch one photo's bytes server-side for a multipart upload.
+ * Throws a stepped media-fetch error: unreachable bytes, an empty
+ * body, or a photo over Facebook's 30 MB photo limit.
+ */
+async function fetchPhotoBytes(mediaUrl: string): Promise<{
+  bytes: Uint8Array;
+  contentType: string;
+  filename: string;
+}> {
   let mediaRes: Response;
   try {
     mediaRes = await fetch(mediaUrl, {
@@ -410,12 +417,30 @@ async function publishPhotoWithBytes(params: {
       'media-fetch'
     );
   }
-  const contentType =
-    mediaRes.headers.get('content-type') ?? 'image/jpeg';
-  const filename =
-    new URL(mediaUrl).pathname.split('/').filter(Boolean).pop() ?? 'photo.jpg';
+  if (buffer.byteLength > 30_000_000) {
+    throw steppedError(
+      'This photo is too large to upload. Choose a smaller photo and try again.',
+      'media-fetch'
+    );
+  }
+  return {
+    bytes: new Uint8Array(buffer),
+    contentType: mediaRes.headers.get('content-type') ?? 'image/jpeg',
+    filename:
+      new URL(mediaUrl).pathname.split('/').filter(Boolean).pop() ?? 'photo.jpg',
+  };
+}
+
+async function publishPhotoWithBytes(params: {
+  pageId: string;
+  pageToken: string;
+  caption: string;
+  mediaUrl: string;
+}): Promise<string> {
+  const { pageId, pageToken, caption, mediaUrl } = params;
+  const { bytes, contentType, filename } = await fetchPhotoBytes(mediaUrl);
   const form = new FormData();
-  form.append('source', new Blob([buffer], { type: contentType }), filename);
+  form.append('source', new Blob([bytes as BlobPart], { type: contentType }), filename);
   form.append('caption', caption);
   form.append('published', 'true');
   const response = await fetch(
@@ -454,14 +479,77 @@ async function publishPhotoWithBytes(params: {
   return postId;
 }
 
+/**
+ * Carousel publish for one page (spec 328): fetch every photo's
+ * bytes in parallel (same bytes-not-URL reasoning as the single
+ * photo path), then hand the survivors to the shared helper,
+ * which parallelizes the unpublished uploads and makes the single
+ * feed post. A photo whose bytes cannot be fetched (or is over
+ * 30 MB) is a failed photo for THIS page — the post still
+ * publishes with the rest, even one survivor. Zero survivors
+ * fails the page with the first photo's media-fetch reason.
+ */
+async function publishCarouselWithBytes(params: {
+  pageId: string;
+  pageToken: string;
+  caption: string;
+  mediaUrls: string[];
+}): Promise<{
+  postId: string;
+  publishedPhotoCount: number;
+  requestedPhotoCount: number;
+}> {
+  const fetched = await Promise.allSettled(
+    params.mediaUrls.map((mediaUrl) => fetchPhotoBytes(mediaUrl))
+  );
+  const photos: CarouselPhotoInput[] = [];
+  let firstFetchFailure: unknown = null;
+  for (const result of fetched) {
+    if (result.status === 'fulfilled') {
+      photos.push({
+        kind: 'bytes',
+        bytes: result.value.bytes,
+        contentType: result.value.contentType,
+      });
+    } else if (firstFetchFailure === null) {
+      firstFetchFailure = result.reason;
+    }
+  }
+  if (photos.length === 0) {
+    throw firstFetchFailure;
+  }
+  const published = await publishFacebookCarouselPost(
+    {
+      pageId: params.pageId,
+      accessToken: params.pageToken,
+      caption: params.caption,
+      photos,
+    },
+    { fetch: (input, init) => fetch(input, init), timeoutMs: GRAPH_TIMEOUT_MS }
+  );
+  return {
+    postId: published.postId,
+    publishedPhotoCount: published.publishedPhotoCount,
+    requestedPhotoCount: params.mediaUrls.length,
+  };
+}
+
+interface PublishToPageResult {
+  postId: string;
+  /** Carousel only (spec 328); null for every other type. */
+  publishedPhotoCount: number | null;
+  requestedPhotoCount: number | null;
+}
+
 async function publishToPage(params: {
   pageId: string;
   pageToken: string;
-  type: 'text' | 'image' | 'reel' | 'video';
+  type: 'text' | 'image' | 'reel' | 'video' | 'carousel';
   caption: string;
   mediaUrl: string | null;
-}): Promise<string> {
-  const { pageId, pageToken, type, caption, mediaUrl } = params;
+  mediaUrls: string[];
+}): Promise<PublishToPageResult> {
+  const { pageId, pageToken, type, caption, mediaUrl, mediaUrls } = params;
   const encodedPageId = encodeURIComponent(pageId);
   // `step` tracks the phase in progress so a failure that carries no
   // step of its own (a local throw, a fetch abort) is still reported
@@ -480,18 +568,26 @@ async function publishToPage(params: {
       if (typeof data.id !== 'string' || !data.id) {
         throw steppedError('The post could not be completed. Please try again.', step);
       }
-      return data.id;
+      return { postId: data.id, publishedPhotoCount: null, requestedPhotoCount: null };
+    }
+    if (type === 'carousel') {
+      step = 'photos';
+      if (mediaUrls.length === 0) {
+        throw steppedError('A carousel post needs 2 to 10 photos.', step);
+      }
+      return publishCarouselWithBytes({ pageId, pageToken, caption, mediaUrls });
     }
     if (type === 'image') {
       step = 'photos';
       if (!mediaUrl) throw steppedError('An image is required for an image post.', step);
       // Bytes, not a Facebook-fetched URL (see publishPhotoWithBytes).
-      return publishPhotoWithBytes({
+      const postId = await publishPhotoWithBytes({
         pageId,
         pageToken,
         caption,
         mediaUrl,
       });
+      return { postId, publishedPhotoCount: null, requestedPhotoCount: null };
     }
     if (type === 'video') {
       step = 'videos';
@@ -505,7 +601,7 @@ async function publishToPage(params: {
       if (typeof data.id !== 'string' || !data.id) {
         throw steppedError('The video post could not be completed. Please try again.', step);
       }
-      return data.id;
+      return { postId: data.id, publishedPhotoCount: null, requestedPhotoCount: null };
     }
     // Reel: 3-phase upload, same shape as the worker's fb-client.
     step = 'reel-start';
@@ -583,7 +679,7 @@ async function publishToPage(params: {
     if (typeof postId !== 'string' || !postId) {
       throw steppedError('The reel could not be completed. Please try again.', step);
     }
-    return postId;
+    return { postId, publishedPhotoCount: null, requestedPhotoCount: null };
   } catch (error) {
     // Attach the phase in progress only when the failure does not
     // already carry a step (Graph failures from graphPost do).
@@ -652,7 +748,8 @@ export async function POST(
       { status: 400 }
     );
   }
-  const { caption, postType, firstComment, targets, media } = parsed.data;
+  const { caption, postType, firstComment, aiGeneratedLabel, targets, media, mediaList } =
+    parsed.data;
 
   // Subscription gate, server-side, before any Facebook call:
   // Publish Now is unlimited (owner decision 2026-10-31): the
@@ -683,7 +780,13 @@ export async function POST(
       { status: 400 }
     );
   }
-  if (postType !== 'text' && !media) {
+  if (postType === 'carousel' && !mediaList) {
+    return NextResponse.json(
+      { error: 'INVALID_REQUEST', message: 'A carousel post needs 2 to 10 photos.' },
+      { status: 400 }
+    );
+  }
+  if (postType !== 'text' && postType !== 'carousel' && !media) {
     return NextResponse.json(
       { error: 'INVALID_REQUEST', message: 'This post type needs media.' },
       { status: 400 }
@@ -702,7 +805,7 @@ export async function POST(
     );
   }
 
-  // Resolve the media URL server-side — never from the client.
+  // Resolve media URLs server-side — never from the client.
   // Post-owned media (media/posting separation): the key must sit
   // under the caller's own post-owned prefixes (post-staging
   // device uploads, or a library file copied to post-media at pick
@@ -711,92 +814,136 @@ export async function POST(
   // file deleted after picking cannot affect a post composed from
   // its post-owned copy. Temp media (the direct device upload) is
   // unchanged: the URL must be the R2 public URL for a key under
-  // the caller's own temp prefix.
-  let mediaUrl: string | null = null;
-  let postOwnedKey: string | null = null;
-  if (media?.source === 'library') {
-    // The composer copies library picks to post-owned storage at
-    // pick time; a bare library reference reaching here is stale
-    // (e.g. an old client) and must fail loud, never publish
-    // library bytes directly.
-    return NextResponse.json(
-      {
-        error: 'INVALID_REQUEST',
-        message: 'This media was picked from the Media Library before the separation change. Please pick it again.',
-      },
-      { status: 400 }
-    );
-  } else if (media?.source === 'post-owned' && media.postOwnedKey) {
-    if (
-      !isPostOwnedStorageKey(session.userId, media.postOwnedKey) ||
-      media.postOwnedKey.includes('..')
-    ) {
-      return NextResponse.json(
+  // the caller's own temp prefix. Every carousel item goes through
+  // exactly this same per-media validation (spec 328).
+  type ResolvedMedia =
+    | { ok: true; url: string; postOwnedKey: string | null }
+    | { ok: false; response: NextResponse };
+  const resolveMediaItem = async (item: PublishNowMedia): Promise<ResolvedMedia> => {
+    if (item.source === 'library') {
+      // The composer copies library picks to post-owned storage at
+      // pick time; a bare library reference reaching here is stale
+      // (e.g. an old client) and must fail loud, never publish
+      // library bytes directly.
+      return {
+        ok: false,
+        response: NextResponse.json(
+          {
+            error: 'INVALID_REQUEST',
+            message: 'This media was picked from the Media Library before the separation change. Please pick it again.',
+          },
+          { status: 400 }
+        ),
+      };
+    }
+    if (item.source === 'post-owned' && item.postOwnedKey) {
+      if (
+        !isPostOwnedStorageKey(session.userId, item.postOwnedKey) ||
+        item.postOwnedKey.includes('..')
+      ) {
+        return {
+          ok: false,
+          response: NextResponse.json(
+            { error: 'INVALID_REQUEST', message: 'The attached media could not be verified. Please re-attach it.' },
+            { status: 400 }
+          ),
+        };
+      }
+      // The bytes must still exist: a post-owned key abandoned past
+      // its retention window is swept, so a stale draft must fail
+      // loudly here ("upload it again") instead of publishing a
+      // dead key.
+      const storage = getStorageService();
+      const found = await storage.listObjects({
+        prefix: item.postOwnedKey,
+        maxKeys: 1,
+      });
+      if (!found.some((entry) => entry.key === item.postOwnedKey)) {
+        return {
+          ok: false,
+          response: NextResponse.json(
+            {
+              error: 'INVALID_REQUEST',
+              message:
+                'This upload is no longer available — it may have been cleaned up. Please upload it again.',
+            },
+            { status: 400 }
+          ),
+        };
+      }
+      return {
+        ok: true,
+        url: storage.getPublicUrl(item.postOwnedKey),
+        postOwnedKey: item.postOwnedKey,
+      };
+    }
+    if (item.source === 'temp' && item.tempKey) {
+      // The shared public base (spec 281): the public URL is built
+      // from it, so the key is recovered by stripping it. Stored
+      // with a trailing slash in some environments — strip it so
+      // the prefix check below sees the bare base.
+      const publicBaseRaw = getPublicBaseUrl();
+      let publicBase: string | null = null;
+      if (publicBaseRaw) {
+        let stripped = publicBaseRaw;
+        while (stripped.endsWith('/')) {
+          stripped = stripped.slice(0, -1);
+        }
+        publicBase = stripped;
+      }
+      const expectedPrefix = `users/${session.userId}/publish-now-temp/`;
+      const keyFromUrl =
+        publicBase && item.url.startsWith(`${publicBase}/`)
+          ? item.url.slice(publicBase.length + 1)
+          : null;
+      // The URL the client sends back is the public URL getPublicUrl
+      // built at upload time, so its key arrives percent-encoded
+      // (spec 257) — compare against the encoded form of the claimed
+      // key, and also the raw form for an upload whose URL predates
+      // the encoding fix. Either form denotes the same key.
+      const keyMatchesUrl =
+        keyFromUrl !== null &&
+        (keyFromUrl === item.tempKey ||
+          keyFromUrl === encodeStorageKey(item.tempKey));
+      if (
+        !publicBase ||
+        !keyMatchesUrl ||
+        !item.tempKey.startsWith(expectedPrefix) ||
+        item.tempKey.includes('..')
+      ) {
+        return {
+          ok: false,
+          response: NextResponse.json(
+            { error: 'INVALID_REQUEST', message: 'The uploaded media could not be verified. Please try again.' },
+            { status: 400 }
+          ),
+        };
+      }
+      return { ok: true, url: item.url, postOwnedKey: null };
+    }
+    return {
+      ok: false,
+      response: NextResponse.json(
         { error: 'INVALID_REQUEST', message: 'The attached media could not be verified. Please re-attach it.' },
         { status: 400 }
-      );
+      ),
+    };
+  };
+
+  let mediaUrl: string | null = null;
+  const mediaUrls: string[] = [];
+  const postOwnedKeys = new Set<string>();
+  const mediaItems: PublishNowMedia[] =
+    postType === 'carousel' ? (mediaList ?? []) : media ? [media] : [];
+  for (const item of mediaItems) {
+    const resolved = await resolveMediaItem(item);
+    if (!resolved.ok) return resolved.response;
+    if (postType === 'carousel') {
+      mediaUrls.push(resolved.url);
+    } else {
+      mediaUrl = resolved.url;
     }
-    // The bytes must still exist: a post-owned key abandoned past
-    // its retention window is swept, so a stale draft must fail
-    // loudly here ("upload it again") instead of publishing a
-    // dead key.
-    const storage = getStorageService();
-    const found = await storage.listObjects({
-      prefix: media.postOwnedKey,
-      maxKeys: 1,
-    });
-    if (!found.some((entry) => entry.key === media.postOwnedKey)) {
-      return NextResponse.json(
-        {
-          error: 'INVALID_REQUEST',
-          message:
-            'This upload is no longer available — it may have been cleaned up. Please upload it again.',
-        },
-        { status: 400 }
-      );
-    }
-    postOwnedKey = media.postOwnedKey;
-    mediaUrl = storage.getPublicUrl(media.postOwnedKey);
-  } else if (media?.source === 'temp' && media.tempKey) {
-    // The shared public base (spec 281): the public URL is built
-    // from it, so the key is recovered by stripping it. Stored
-    // with a trailing slash in some environments — strip it so
-    // the prefix check below sees the bare base.
-    const publicBaseRaw = getPublicBaseUrl();
-    let publicBase: string | null = null;
-    if (publicBaseRaw) {
-      let stripped = publicBaseRaw;
-      while (stripped.endsWith('/')) {
-        stripped = stripped.slice(0, -1);
-      }
-      publicBase = stripped;
-    }
-    const expectedPrefix = `users/${session.userId}/publish-now-temp/`;
-    const keyFromUrl =
-      publicBase && media.url.startsWith(`${publicBase}/`)
-        ? media.url.slice(publicBase.length + 1)
-        : null;
-    // The URL the client sends back is the public URL getPublicUrl
-    // built at upload time, so its key arrives percent-encoded
-    // (spec 257) — compare against the encoded form of the claimed
-    // key, and also the raw form for an upload whose URL predates
-    // the encoding fix. Either form denotes the same key.
-    const keyMatchesUrl =
-      keyFromUrl !== null &&
-      (keyFromUrl === media.tempKey ||
-        keyFromUrl === encodeStorageKey(media.tempKey));
-    if (
-      !publicBase ||
-      !keyMatchesUrl ||
-      !media.tempKey.startsWith(expectedPrefix) ||
-      media.tempKey.includes('..')
-    ) {
-      return NextResponse.json(
-        { error: 'INVALID_REQUEST', message: 'The uploaded media could not be verified. Please try again.' },
-        { status: 400 }
-      );
-    }
-    mediaUrl = media.url;
+    if (resolved.postOwnedKey) postOwnedKeys.add(resolved.postOwnedKey);
   }
 
   // Feed videos are the one format where Facebook itself fetches
@@ -1043,13 +1190,36 @@ export async function POST(
           'precheck'
         );
       }
-      const postId = await publishToPage({
+      const publishedPost = await publishToPage({
         pageId: target.fbPageId,
         pageToken,
         type: postType,
         caption,
         mediaUrl,
+        mediaUrls,
       });
+      const postId = publishedPost.postId;
+      // AI-generated label (spec 328, image/carousel): applied
+      // after this page's post published. A label failure is a
+      // warning on the published row — never a failed row, and
+      // never retried as a publish (that could double-post).
+      let aiLabelFailed = false;
+      let aiLabelReason: string | null = null;
+      if (aiGeneratedLabel && (postType === 'image' || postType === 'carousel')) {
+        try {
+          await setFacebookAiGeneratedLabel(
+            { postId, accessToken: pageToken },
+            { fetch: (input, init) => fetch(input, init), timeoutMs: GRAPH_TIMEOUT_MS }
+          );
+        } catch (labelError) {
+          aiLabelFailed = true;
+          aiLabelReason = toGraphFailure(labelError).message.slice(0, 500);
+          logServerError('[publish-now] AI-generated label failed for a target', labelError, {
+            source: 'publish-now',
+            subdomain,
+          });
+        }
+      }
       // First comment: only after this page's post succeeded, and
       // a failure here is a warning, never a failed row — the post
       // published, and retry must never re-publish it to retry
@@ -1086,6 +1256,10 @@ export async function POST(
         fbtraceId: null,
         firstCommentFailed: firstCommentFailed || null,
         firstCommentReason,
+        publishedPhotoCount: publishedPost.publishedPhotoCount,
+        requestedPhotoCount: publishedPost.requestedPhotoCount,
+        aiLabelFailed: aiLabelFailed || null,
+        aiLabelReason,
       });
     } catch (error) {
       const failure = toGraphFailure(error);
@@ -1113,6 +1287,11 @@ export async function POST(
         fbtraceId: failure.fbtraceId ?? null,
         firstCommentFailed: null,
         firstCommentReason: null,
+        publishedPhotoCount: null,
+        requestedPhotoCount:
+          postType === 'carousel' ? mediaUrls.length : null,
+        aiLabelFailed: null,
+        aiLabelReason: null,
       });
     }
   }
@@ -1166,15 +1345,26 @@ export async function POST(
   // Post-owned retention: a fully successful run no longer needs
   // its bytes — Facebook holds the posts — so they are removed
   // best-effort (never failing the response). Any failed page
-  // keeps the bytes: "Retry failed only" reuses the same key, and
+  // keeps the bytes: "Retry failed only" reuses the same keys, and
   // the composer deletes it when the run ends (Done / close /
   // Start over). A failed run therefore never loses its media
   // to this cleanup.
-  if (postOwnedKey && results.length > 0 && publishedCount === results.length) {
-    await deletePostOwnedBytesBestEffort(
-      getStorageService(),
-      session.userId,
-      postOwnedKey
+  const hasPartialCarousel = results.some(
+    (result) =>
+      result.publishedPhotoCount != null &&
+      result.requestedPhotoCount != null &&
+      result.publishedPhotoCount < result.requestedPhotoCount
+  );
+  if (
+    postOwnedKeys.size > 0 &&
+    results.length > 0 &&
+    publishedCount === results.length &&
+    !hasPartialCarousel
+  ) {
+    await Promise.all(
+      [...postOwnedKeys].map((key) =>
+        deletePostOwnedBytesBestEffort(getStorageService(), session.userId, key)
+      )
     );
   }
 
