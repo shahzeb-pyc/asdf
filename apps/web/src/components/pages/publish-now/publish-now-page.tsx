@@ -892,8 +892,7 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
           return prev;
         }
         const next = [...prev];
-        const [moved] = next.splice(fromIndex, 1);
-        if (!moved) return prev;
+        const moved = next.splice(fromIndex, 1)[0] as CarouselPhoto;
         next.splice(toIndex, 0, moved);
         return next;
       });

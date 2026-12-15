@@ -1250,8 +1250,9 @@ describe('PublishNowPage carousel (spec 328)', () => {
     // Reorder: move one.jpg later; strip order follows.
     fireEvent.click(screen.getByRole('button', { name: 'Move one.jpg later' }));
     const strip = screen.getByTestId('carousel-photo-strip');
-    expect(strip.textContent?.indexOf('two.jpg')).toBeLessThan(
-      strip.textContent?.indexOf('one.jpg') ?? 0
+    const stripText = strip.textContent ?? '';
+    expect(stripText.indexOf('two.jpg')).toBeLessThan(
+      stripText.indexOf('one.jpg')
     );
     // Remove two photos: back below the minimum, publish disabled.
     fireEvent.click(screen.getByRole('button', { name: 'Remove two.jpg' }));

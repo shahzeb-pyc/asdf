@@ -335,7 +335,7 @@ beforeEach(() => {
       const photosMatch = url.match(/\/(\d+)\/photos$/);
       if (photosMatch) {
         const form = init?.body as FormData | undefined;
-        const source = form?.get?.('source') as Blob | null;
+        const source = (form?.get('source') ?? null) as Blob | null;
         const uploadedName = source ? await source.text() : '';
         if (photoUploadFailures.has(uploadedName)) {
           return graphResponse(false, 400, {
