@@ -49,6 +49,7 @@ describe('Add Page schedule helpers', () => {
     expect(createAddPagePostingTime().allowedFormats).toEqual([
       'reel',
       'image',
+      'carousel',
       'video',
       'story',
       'text',

@@ -793,7 +793,7 @@ describe('AddPageModal flow behaviour', () => {
         postingTimes: [
           {
             slotTime: '09:00',
-            allowedFormats: ['reel', 'image', 'video', 'story', 'text'],
+            allowedFormats: ['reel', 'image', 'carousel', 'video', 'story', 'text'],
           },
         ],
       })
