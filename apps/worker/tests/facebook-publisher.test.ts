@@ -242,7 +242,7 @@ describe('FacebookPublisher — per-format dispatch (parity with the old dispatc
     expect(mock.photoStoriesPublished).toHaveLength(1);
   });
 
-  it('carousel: the old format set had no carousel path — same unsupported-format outcome (retryable validation)', async () => {
+  it('carousel without its media list fails loud (spec 323) — never the primary photo alone', async () => {
     const mock = new MockFacebookPublishClient();
     const publisher = new FacebookPublisher(mock);
     const outcome = await publisher.publish(
@@ -253,7 +253,7 @@ describe('FacebookPublisher — per-format dispatch (parity with the old dispatc
     expect(outcome.status).toBe('retry');
     expect(outcome.retryDelaySeconds).toBe(300);
     expect(outcome.error?.kind).toBe('retryable');
-    expect(outcome.error?.message).toContain('Unsupported post format: carousel');
+    expect(outcome.error?.message).toContain('Refusing to publish from the primary photo alone');
   });
 
   it('missing media URL for an image post follows the old validation path (retryable, 300s at retry 0)', async () => {
