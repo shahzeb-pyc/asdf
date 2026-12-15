@@ -133,11 +133,12 @@ function extractError(err: unknown): ExtractedError {
   // and the 200 "api access blocked" rule.
   const evaluation = code !== undefined ? evaluateGraphApiError(code, subcode, rawMessage) : null;
 
-  // Spec 323: shared-helper errors (FacebookMultiPhotoError from
-  // contracts) carry telemetry + a phase diagnostic in the same
-  // shape FacebookGraphError does — read them defensively so a
-  // body-less carousel failure still settles with http_<status>
-  // and its diagnostic, never bare `unknown`.
+  // Plain-object errors may still carry telemetry + a phase
+  // diagnostic in the FacebookGraphError shape — read them
+  // defensively so a body-less failure still settles with
+  // http_<status> and its diagnostic, never bare `unknown`.
+  // (Carousel helper errors arrive already wrapped as
+  // FacebookGraphError by fb-client.)
   const rawDiagnostic = record.diagnostic as
     | Record<string, unknown>
     | undefined;

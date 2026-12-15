@@ -1,9 +1,13 @@
 /**
  * Spec 323: `FacebookPublishClient.publishCarousel` delegates to
- * the shared contracts helper with this client's fetch/base, and
- * `setAiGenerated` delegates to the shared AI-label helper while
- * keeping the v27 URL (including an injected mock base). All
- * Graph traffic is mocked through `fetchFn`.
+ * the shared contracts helper (owned by spec 328, PR #436) with
+ * this client's fetch — the helper hardcodes the production
+ * Graph bases, so the client rewrites them onto its injected
+ * base — and `setAiGenerated` delegates to the shared AI-label
+ * helper while keeping the v27 URL (including an injected mock
+ * base). Helper errors wrap into `FacebookGraphError` with the
+ * step as diagnostic phase. All Graph traffic is mocked through
+ * `fetchFn`.
  */
 import { describe, expect, it } from 'vitest';
 import { FacebookGraphError, FacebookPublishClient } from './fb-client.js';
@@ -134,8 +138,95 @@ describe('FacebookPublishClient.publishCarousel', () => {
     expect(error.errorSubcode).toBe(463);
     expect(error.isAuthError).toBe(true);
     expect(error.diagnostic?.phase).toBe('carousel-photo-upload');
-    // Abort: the second photo was never attempted.
-    expect(calls).toHaveLength(1);
+    expect(error.diagnostic?.httpStatus).toBe(400);
+    // Shared-helper semantics: uploads run in parallel, so both
+    // photos were attempted against the dead token; zero
+    // survivors means no feed post was created.
+    expect(calls).toHaveLength(2);
+    expect(calls.every((c) => c.url.endsWith('/photos'))).toBe(true);
+  });
+
+  it('feed rate-limit throws FacebookGraphError flagged rate-limit, single attempt', async () => {
+    const { client, calls } = makeClient((url, call) =>
+      url.endsWith('/feed')
+        ? jsonResponse({ error: { message: 'Rate limited', code: 613 } }, 400)
+        : jsonResponse({ id: `photo-${call}` })
+    );
+    const thrown = await client
+      .publishCarousel({
+        pageId: PAGE_ID,
+        accessToken: TOKEN,
+        caption: 'x',
+        photoUrls: ['https://cdn/a.jpg', 'https://cdn/b.jpg'],
+      })
+      .catch((err: unknown) => err);
+    expect(thrown).toBeInstanceOf(FacebookGraphError);
+    const error = thrown as FacebookGraphError;
+    expect(error.code).toBe(613);
+    expect(error.isRateLimit).toBe(true);
+    expect(error.isAuthError).toBe(false);
+    expect(error.diagnostic?.phase).toBe('carousel-feed-post');
+    // 2 uploads + exactly 1 feed attempt (never replayed).
+    expect(calls).toHaveLength(3);
+  });
+
+  it('feed duplicate (506) throws FacebookGraphError flagged permanent', async () => {
+    const { client, calls } = makeClient((url, call) =>
+      url.endsWith('/feed')
+        ? jsonResponse(
+            { error: { message: 'Duplicate post', code: 506 } },
+            400
+          )
+        : jsonResponse({ id: `photo-${call}` })
+    );
+    const thrown = await client
+      .publishCarousel({
+        pageId: PAGE_ID,
+        accessToken: TOKEN,
+        caption: 'x',
+        photoUrls: ['https://cdn/a.jpg', 'https://cdn/b.jpg'],
+      })
+      .catch((err: unknown) => err);
+    expect(thrown).toBeInstanceOf(FacebookGraphError);
+    const error = thrown as FacebookGraphError;
+    expect(error.code).toBe(506);
+    expect(error.isPermanentClientError).toBe(true);
+    expect(error.isRateLimit).toBe(false);
+    expect(error.diagnostic?.phase).toBe('carousel-feed-post');
+    expect(calls).toHaveLength(3);
+  });
+
+  it('shared-helper partial semantics: an auth-failing photo drops when others survive', async () => {
+    // Convergence note (spec 328 helper): unlike the retired
+    // spec-323 helper, a failed photo never aborts the publish —
+    // any survivor publishes and the failed index is reported for
+    // the published-with-warning settle. A dead token fails every
+    // upload, so the auth outcome above still holds in practice.
+    const { client } = makeClient((url, call) => {
+      if (url.endsWith('/feed')) return jsonResponse({ id: 'post-partial' });
+      if (call === 2) {
+        return jsonResponse(
+          {
+            error: {
+              message: 'Access token has expired.',
+              code: 190,
+              error_subcode: 463,
+            },
+          },
+          400
+        );
+      }
+      return jsonResponse({ id: `photo-${call}` });
+    });
+    const result = await client.publishCarousel({
+      pageId: PAGE_ID,
+      accessToken: TOKEN,
+      caption: 'x',
+      photoUrls: ['https://cdn/a.jpg', 'https://cdn/b.jpg', 'https://cdn/c.jpg'],
+    });
+    expect(result.postId).toBe('post-partial');
+    expect(result.publishedPhotoCount).toBe(2);
+    expect(result.failedPhotoIndexes).toEqual([1]);
   });
 
   it('honours an injected baseUrl for uploads and feed', async () => {

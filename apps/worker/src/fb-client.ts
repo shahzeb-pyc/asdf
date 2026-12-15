@@ -185,9 +185,14 @@ export class FacebookGraphError extends Error {
     this.telemetry = telemetry;
     this.diagnostic = diagnostic;
 
+    // The message is part of the classification (spec 155): the
+    // classifier's 368 suspension / developer-app and 200 "api
+    // access blocked" rows read it, exactly as the publisher's
+    // settle evaluation does — the flags derived here and the
+    // settle decision can never disagree.
     const evalResult =
       this.code !== undefined
-        ? evaluateGraphApiError(this.code, this.errorSubcode)
+        ? evaluateGraphApiError(this.code, this.errorSubcode, message)
         : null;
 
     // `isAuthError` means exactly "the token is dead — the account
@@ -990,13 +995,14 @@ export class FacebookPublishClient implements IFacebookPublishClient {
    * Spec 323: publishes a multi-photo (carousel) feed post from
    * stored post-owned photo URLs, through the shared contracts
    * helper (`publishFacebookCarouselPost` — the same code Publish
-   * Now drives with photo bytes). Unpublished uploads retry
-   * transient failures inside the helper; a photo that still
-   * fails is dropped and named in `failedPhotoIndexes`; auth /
-   * rate-limit / policy failures abort and throw; the feed post
-   * is the single-attempt commit point. Helper errors are
-   * re-thrown as `FacebookGraphError` so classification and the
-   * stored diagnostic keep the one shape every other format
+   * Now drives with photo bytes; one helper, owned by spec 328).
+   * Unpublished uploads run in parallel inside the helper and
+   * retry transient failures; a photo that still fails is
+   * dropped and named in `failedPhotoIndexes`, and the survivors
+   * publish (even one). The helper throws only when zero photos
+   * survive or the single-attempt feed post fails. Helper errors
+   * are re-thrown as `FacebookGraphError` so classification and
+   * the stored diagnostic keep the one shape every other format
    * produces.
    */
   async publishCarousel(params: {
@@ -1018,7 +1024,7 @@ export class FacebookPublishClient implements IFacebookPublishClient {
           caption: params.caption,
           photos: params.photoUrls.map((url) => ({ kind: 'url' as const, url })),
         },
-        { fetch: this.helperFetch(), baseUrl: this.baseUrl }
+        { fetch: this.helperFetch(), timeoutMs: this.graphTimeoutMs }
       );
     } catch (err) {
       throw this.toGraphError(err);
@@ -1030,11 +1036,11 @@ export class FacebookPublishClient implements IFacebookPublishClient {
    * Page post — `POST /{post-id}` with `is_ai_generated: true` on
    * Graph API v27.0 (the field exists only in v27, and only on edit).
    * Delegates to the shared contracts helper (one implementation,
-   * spec 323 §6); this client supplies its fetch (per-attempt
-   * timeout applied) and rewrites the helper's v27 URL onto this
-   * client's v27 base, so an injected mock base keeps working.
-   * Retryable policy inside the helper: a non-creating edit, so
-   * replaying it cannot create a post. A permanent failure throws
+   * owned by spec 328); this client supplies its fetch, which
+   * rewrites the helper's v27 URL onto this client's v27 base, so
+   * an injected mock base keeps working. Retryable policy inside
+   * the helper: a non-creating edit, so replaying it cannot
+   * create a post. A permanent failure throws
    * `FacebookGraphError` (phase 'ai-label') and the caller decides —
    * the publisher records it as published-with-warning.
    */
@@ -1042,65 +1048,74 @@ export class FacebookPublishClient implements IFacebookPublishClient {
     postId: string;
     accessToken: string;
   }): Promise<void> {
-    const v27Prefix = 'https://graph.facebook.com/v27.0';
-    const fetchFn: typeof fetch = (input, init) => {
-      const url = String(input);
-      const rewritten = url.startsWith(v27Prefix)
-        ? `${this.v27BaseUrl}${url.slice(v27Prefix.length)}`
-        : url;
-      return this.fetchFn(rewritten, this.withTimeout(init, this.graphTimeoutMs));
-    };
     try {
       await setFacebookAiGeneratedLabel(
         { postId: params.postId, accessToken: params.accessToken },
-        { fetch: fetchFn }
+        { fetch: this.helperFetch(), timeoutMs: this.graphTimeoutMs }
       );
     } catch (err) {
       throw this.toGraphError(err);
     }
   }
 
-  /** Fetch for the shared contracts helpers: this client's fetch
-   * with the per-attempt Graph timeout applied. */
+  /**
+   * Fetch for the shared contracts helper. The helper hardcodes
+   * the production Graph bases (it takes no baseUrl dep), so this
+   * wrapper rewrites its v26.0 URLs onto this client's `baseUrl`
+   * and its v27.0 URLs onto `v27BaseUrl` — in production those
+   * are the same URLs, and an injected mock base (tests) keeps
+   * working for carousel uploads, the feed post, and the AI
+   * label alike. The per-attempt timeout is the helper's own
+   * dep (`timeoutMs`, set to this client's Graph timeout at the
+   * call sites); `withTimeout` only fills a signal in if the
+   * helper ever stops supplying one.
+   */
   private helperFetch(): typeof fetch {
-    return (input, init) =>
-      this.fetchFn(input, this.withTimeout(init, this.graphTimeoutMs));
+    return (input, init) => {
+      const url = String(input);
+      const rewritten = url.startsWith(FB_GRAPH_API_BASE_URL)
+        ? `${this.baseUrl}${url.slice(FB_GRAPH_API_BASE_URL.length)}`
+        : url.startsWith(FB_GRAPH_API_V27_BASE_URL)
+          ? `${this.v27BaseUrl}${url.slice(FB_GRAPH_API_V27_BASE_URL.length)}`
+          : url;
+      return this.fetchFn(rewritten, this.withTimeout(init, this.graphTimeoutMs));
+    };
   }
 
   /**
    * Converts a shared-helper error into this client's
-   * `FacebookGraphError` (same code/subcode/message/telemetry/
-   * diagnostic), so publisher classification sees one error
-   * shape. Non-helper errors (network failures) pass through.
+   * `FacebookGraphError`, so publisher classification sees one
+   * error shape. The helper's `step` becomes the diagnostic
+   * phase (photos → carousel-photo-upload, feed →
+   * carousel-feed-post, ai-label → ai-label) with its HTTP
+   * status; code/subcode/fbtraceId carry over, and
+   * `FacebookGraphError` derives the auth/rate-limit/permanent
+   * flags via `evaluateGraphApiError(code, subcode, message)` —
+   * the same classifier the publisher settles with. The helper
+   * carries no rate-limit telemetry or raw body, so neither does
+   * the wrapped error. Non-helper errors pass through.
    */
   private toGraphError(err: unknown): unknown {
     if (!(err instanceof FacebookMultiPhotoError)) return err;
-    const phase = err.diagnostic?.phase;
+    const phase: FacebookPublishPhase =
+      err.step === 'photos'
+        ? 'carousel-photo-upload'
+        : err.step === 'feed'
+          ? 'carousel-feed-post'
+          : 'ai-label';
     return new FacebookGraphError(
       err.message,
       {
         message: err.message,
-        ...(err.errorType !== undefined ? { type: err.errorType } : {}),
         ...(err.code !== undefined ? { code: err.code } : {}),
-        ...(err.errorSubcode !== undefined
-          ? { error_subcode: err.errorSubcode }
-          : {}),
+        ...(err.subcode !== undefined ? { error_subcode: err.subcode } : {}),
         ...(err.fbtraceId !== undefined ? { fbtrace_id: err.fbtraceId } : {}),
       },
-      err.telemetry,
-      phase === 'carousel-photo-upload' ||
-        phase === 'carousel-feed-post' ||
-        phase === 'ai-label'
-        ? {
-            phase,
-            ...(err.diagnostic?.httpStatus !== undefined
-              ? { httpStatus: err.diagnostic.httpStatus }
-              : {}),
-            ...(err.diagnostic?.rawBody !== undefined
-              ? { rawBody: err.diagnostic.rawBody }
-              : {}),
-          }
-        : undefined
+      undefined,
+      {
+        phase,
+        ...(err.httpStatus !== undefined ? { httpStatus: err.httpStatus } : {}),
+      }
     );
   }
 
