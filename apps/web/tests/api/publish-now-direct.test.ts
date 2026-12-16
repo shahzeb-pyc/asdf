@@ -20,6 +20,42 @@ vi.mock('@/lib/connect/session', () => ({
   })),
 }));
 
+const idempotencyStore = new Map<string, { status: number; body: unknown }>();
+vi.mock('@/lib/publishing/idempotency', () => ({
+  parseIdempotencyKeyHeader: (headers: { get(name: string): string | null }) => {
+    const raw = headers.get('Idempotency-Key');
+    return raw ? { key: raw, invalid: false } : { key: null, invalid: false };
+  },
+  lookupIdempotencyResult: async (
+    _client: unknown,
+    scope: { key: string }
+  ) => idempotencyStore.get(scope.key) ?? null,
+  claimIdempotencyResult: async () => 'claimed',
+  completeIdempotencyResult: async (
+    _client: unknown,
+    scope: { key: string },
+    result: { status: number; body: unknown }
+  ) => {
+    idempotencyStore.set(scope.key, result);
+    return true;
+  },
+  storeIdempotencyResult: async (
+    _client: unknown,
+    scope: { key: string },
+    result: { status: number; body: unknown }
+  ) => {
+    idempotencyStore.set(scope.key, result);
+  },
+  updateIdempotencyResult: async (
+    _client: unknown,
+    scope: { key: string },
+    result: { status: number; body: unknown }
+  ) => {
+    idempotencyStore.set(scope.key, result);
+  },
+  releaseIdempotencyClaim: async () => undefined,
+}));
+
 vi.mock('@/lib/server-analytics', () => ({
   logServerError: vi.fn(),
   trackServerEvent: vi.fn(),
@@ -88,6 +124,12 @@ let headShouldFail = false;
 let existingStorageKeys = new Set<string>();
 let deletedStorageKeys: string[] = [];
 let videoBodies: Array<Record<string, unknown>> = [];
+let photoUploadFailures = new Set<string>();
+let mediaFetchFailures = new Set<string>();
+let aiLabelShouldFail = false;
+let aiLabelCalls = 0;
+let feedBodies: Array<Record<string, unknown>> = [];
+let feedCallCount = 0;
 
 function graphResponse(ok: boolean, status: number, data: unknown) {
   return {
@@ -198,6 +240,13 @@ beforeEach(() => {
   headShouldFail = false;
   publicBase = null;
   videoBodies = [];
+  photoUploadFailures = new Set();
+  mediaFetchFailures = new Set();
+  aiLabelShouldFail = false;
+  aiLabelCalls = 0;
+  feedBodies = [];
+  feedCallCount = 0;
+  idempotencyStore.clear();
   periodRow = {
     id: 'period-1',
     user_id: 'user-1',
@@ -247,7 +296,8 @@ beforeEach(() => {
             ? graphResponse(false, 404, {})
             : graphResponse(true, 200, {});
         }
-        if (mediaFetchShouldFail) {
+        const mediaName = decodeURIComponent(url.split('/').pop() ?? '');
+        if (mediaFetchShouldFail || mediaFetchFailures.has(mediaName)) {
           return {
             ok: false,
             status: 404,
@@ -262,20 +312,38 @@ beforeEach(() => {
           status: 200,
           body: {},
           headers: new Headers({
-            'content-length': '8',
+            'content-length': String(mediaName.length),
             'content-type': 'image/jpeg',
           }),
           arrayBuffer: async () =>
-            new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]).buffer,
+            new TextEncoder().encode(mediaName).buffer as ArrayBuffer,
           json: async () => ({}),
         } as unknown as Response;
       }
       if (url.includes('rupload.example.com')) {
         return graphResponse(true, 200, {});
       }
+      if (url.includes('graph.facebook.com/v27.0/')) {
+        aiLabelCalls++;
+        if (aiLabelShouldFail) {
+          return graphResponse(false, 400, {
+            error: { message: 'Label rejected', code: 100 },
+          });
+        }
+        return graphResponse(true, 200, { success: true });
+      }
       const photosMatch = url.match(/\/(\d+)\/photos$/);
       if (photosMatch) {
+        const form = init?.body as FormData | undefined;
+        const source = (form?.get('source') ?? null) as Blob | null;
+        const uploadedName = source ? await source.text() : '';
+        if (photoUploadFailures.has(uploadedName)) {
+          return graphResponse(false, 400, {
+            error: { message: 'Photo rejected', code: 100 },
+          });
+        }
         return graphResponse(true, 200, {
+          id: `media-${uploadedName}`,
           post_id: `photo-post-${photosMatch[1]}`,
         });
       }
@@ -302,6 +370,10 @@ beforeEach(() => {
       }
       const feedMatch = url.match(/\/(\d+)\/feed$/);
       if (feedMatch) {
+        feedCallCount++;
+        if (typeof init?.body === 'string') {
+          feedBodies.push(JSON.parse(init.body) as Record<string, unknown>);
+        }
         const failure = feedFailures[feedMatch[1]];
         if (failure) {
           return graphResponse(false, 400, {
@@ -348,13 +420,16 @@ function target(fbPageId: string, pageName: string) {
   return { accountId: ACCOUNT_ID, fbPageId, pageName };
 }
 
-async function callPost(body: unknown) {
+async function callPost(
+  body: unknown,
+  extraHeaders: Record<string, string> = {}
+) {
   const request = new NextRequest(
     'http://localhost/api/tenant/acme/publishing/publish-now',
     {
       method: 'POST',
       body: JSON.stringify(body),
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...extraHeaders },
     }
   );
   const response = await POST(request, {
@@ -756,5 +831,207 @@ describe('POST publish-now', () => {
     // The public-base mock returns null, so no temp URL can verify.
     expect(status).toBe(400);
     expect(body.message).toContain('could not be verified');
+  });
+});
+
+describe('POST publish-now carousel (spec 328)', () => {
+  const carouselKey = (name: string) =>
+    `users/user-1/post-media/aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa/${name}`;
+  function carouselBody(names: string[], overrides: Record<string, unknown> = {}) {
+    for (const name of names) existingStorageKeys.add(carouselKey(name));
+    return {
+      caption: 'Carousel caption',
+      postType: 'carousel',
+      targets: [target('111', 'Page One')],
+      media: null,
+      mediaList: names.map((name) => postOwnedMedia(carouselKey(name), 'image')),
+      ...overrides,
+    };
+  }
+
+  it('publishes one feed post with attached_media in shown order and cleans all keys', async () => {
+    const { status, body } = await callPost(
+      carouselBody(['one.jpg', 'two.jpg', 'three.jpg'])
+    );
+    expect(status).toBe(200);
+    expect(body.results[0]).toMatchObject({
+      status: 'published',
+      postId: 'post-111',
+      publishedPhotoCount: 3,
+      requestedPhotoCount: 3,
+    });
+    expect(feedBodies[0]).toEqual({
+      message: 'Carousel caption',
+      attached_media: [
+        { media_fbid: 'media-one.jpg' },
+        { media_fbid: 'media-two.jpg' },
+        { media_fbid: 'media-three.jpg' },
+      ],
+    });
+    expect(deletedStorageKeys).toEqual(
+      expect.arrayContaining([
+        carouselKey('one.jpg'),
+        carouselKey('two.jpg'),
+        carouselKey('three.jpg'),
+      ])
+    );
+  });
+
+  it('partial upload failure publishes survivors with warning counts and keeps bytes', async () => {
+    photoUploadFailures = new Set(['two.jpg']);
+    const { body } = await callPost(
+      carouselBody(['one.jpg', 'two.jpg', 'three.jpg'], {
+        targets: [target('111', 'Page One'), target('222', 'Page Two')],
+      })
+    );
+    // Both pages partial-publish independently; neither blocks the other.
+    for (const result of body.results) {
+      expect(result).toMatchObject({
+        status: 'published',
+        publishedPhotoCount: 2,
+        requestedPhotoCount: 3,
+      });
+    }
+    expect(feedBodies[0]?.attached_media).toEqual([
+      { media_fbid: 'media-one.jpg' },
+      { media_fbid: 'media-three.jpg' },
+    ]);
+    // Any failure keeps bytes: a partial photo failure keeps the
+    // whole key set, exactly like a failed page does.
+    expect(deletedStorageKeys).not.toContain(carouselKey('one.jpg'));
+    expect(deletedStorageKeys).not.toContain(carouselKey('two.jpg'));
+  });
+
+  it('publishes a single survivor as a one-photo post', async () => {
+    photoUploadFailures = new Set(['two.jpg', 'three.jpg']);
+    const { body } = await callPost(
+      carouselBody(['one.jpg', 'two.jpg', 'three.jpg'])
+    );
+    expect(body.results[0]).toMatchObject({
+      status: 'published',
+      publishedPhotoCount: 1,
+      requestedPhotoCount: 3,
+    });
+  });
+
+  it('a photo whose bytes cannot be fetched counts as a failed photo, not a failed page', async () => {
+    mediaFetchFailures = new Set(['two.jpg']);
+    const { body } = await callPost(carouselBody(['one.jpg', 'two.jpg']));
+    expect(body.results[0]).toMatchObject({
+      status: 'published',
+      publishedPhotoCount: 1,
+      requestedPhotoCount: 2,
+    });
+  });
+
+  it('fails the page with no feed call when zero photos survive', async () => {
+    photoUploadFailures = new Set(['one.jpg', 'two.jpg']);
+    const { body } = await callPost(carouselBody(['one.jpg', 'two.jpg']));
+    expect(body.results[0]).toMatchObject({
+      status: 'failed',
+      step: 'photos',
+      requestedPhotoCount: 2,
+    });
+    expect(feedCallCount).toBe(0);
+    expect(deletedStorageKeys).not.toContain(carouselKey('one.jpg'));
+  });
+
+  it('restricted feed failure fails the page and is reported restricted', async () => {
+    feedFailures = { '111': { code: 1, error_subcode: 1404078 } };
+    const { body } = await callPost(carouselBody(['one.jpg', 'two.jpg']));
+    expect(body.results[0]).toMatchObject({
+      status: 'failed',
+      graphCode: 1,
+      graphSubcode: 1404078,
+    });
+    expect(body.results[0].reason).toContain('restricted');
+    expect(feedCallCount).toBe(1);
+  });
+
+  it('first-comment failure on a carousel is a warning only', async () => {
+    commentShouldFail = true;
+    const { body } = await callPost(
+      carouselBody(['one.jpg', 'two.jpg'], { firstComment: 'First!' })
+    );
+    expect(body.results[0]).toMatchObject({
+      status: 'published',
+      firstCommentFailed: true,
+      publishedPhotoCount: 2,
+    });
+  });
+
+  it('AI label failure warns and never republishes (carousel and image)', async () => {
+    aiLabelShouldFail = true;
+    const carousel = await callPost(
+      carouselBody(['one.jpg', 'two.jpg'], { aiGeneratedLabel: true })
+    );
+    expect(carousel.body.results[0]).toMatchObject({
+      status: 'published',
+      aiLabelFailed: true,
+    });
+    expect(carousel.body.results[0].aiLabelReason).toContain('Label rejected');
+    expect(feedCallCount).toBe(1);
+
+    const image = await callPost({
+      caption: 'Hello',
+      postType: 'image',
+      aiGeneratedLabel: true,
+      targets: [target('111', 'Page One')],
+      media: postOwnedMedia(POST_OWNED_PHOTO_KEY, 'image'),
+    });
+    expect(image.body.results[0]).toMatchObject({
+      status: 'published',
+      postId: 'photo-post-111',
+      aiLabelFailed: true,
+    });
+    expect(aiLabelCalls).toBe(2);
+  });
+
+  it('AI label success leaves no warning', async () => {
+    const { body } = await callPost(
+      carouselBody(['one.jpg', 'two.jpg'], { aiGeneratedLabel: true })
+    );
+    expect(body.results[0]).toMatchObject({
+      status: 'published',
+      aiLabelFailed: null,
+    });
+    expect(aiLabelCalls).toBe(1);
+  });
+
+  it('validates every carousel item through per-media validation', async () => {
+    const body = carouselBody(['one.jpg', 'two.jpg']);
+    body.mediaList[1] = postOwnedMedia(
+      'users/user-2/post-media/eeeeeeee-eeee-4eee-eeee-eeeeeeeeeeee/two.jpg',
+      'image'
+    );
+    const { status, body: responseBody } = await callPost(body);
+    expect(status).toBe(400);
+    expect(responseBody.message).toContain('could not be verified');
+    expect(feedCallCount).toBe(0);
+  });
+
+  it('idempotent replay returns the stored partial result without re-publishing', async () => {
+    photoUploadFailures = new Set(['two.jpg']);
+    const headers = { 'Idempotency-Key': 'carousel-run-1' };
+    const first = await callPost(
+      carouselBody(['one.jpg', 'two.jpg', 'three.jpg']),
+      headers
+    );
+    expect(first.body.results[0]).toMatchObject({
+      status: 'published',
+      publishedPhotoCount: 2,
+      requestedPhotoCount: 3,
+    });
+    const feedsAfterFirst = feedCallCount;
+    const replay = await callPost(
+      carouselBody(['one.jpg', 'two.jpg', 'three.jpg']),
+      headers
+    );
+    expect(replay.body.results[0]).toMatchObject({
+      status: 'published',
+      publishedPhotoCount: 2,
+      requestedPhotoCount: 3,
+    });
+    expect(feedCallCount).toBe(feedsAfterFirst);
   });
 });

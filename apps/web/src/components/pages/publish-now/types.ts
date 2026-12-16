@@ -57,6 +57,12 @@ export interface PublishNowResultItem {
   /** First-comment warning on a published row (never flips it to failed). */
   firstCommentFailed?: boolean | null | undefined;
   firstCommentReason?: string | null | undefined;
+  /** Carousel counts (spec 328): published < requested = partial warning. */
+  publishedPhotoCount?: number | null | undefined;
+  requestedPhotoCount?: number | null | undefined;
+  /** AI-generated label warning on a published row (spec 328). */
+  aiLabelFailed?: boolean | null | undefined;
+  aiLabelReason?: string | null | undefined;
 }
 
 /** Attached media in the single-post composer. */
@@ -85,4 +91,6 @@ export interface PublishNowAttachedMedia {
   postOwnedKey: string | null;
   /** Set only for temporary device media (an R2 temp key). */
   tempKey: string | null;
+  /** Known file size for the 30 MB photo warning; null when unknown. */
+  fileSize?: number | null | undefined;
 }

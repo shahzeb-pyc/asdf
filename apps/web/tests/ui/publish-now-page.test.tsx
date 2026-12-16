@@ -30,27 +30,52 @@ vi.mock('next/image', () => ({
 vi.mock('@/components/pages/dedicated/create-posts/media-library-picker', () => ({
   MediaLibraryPicker: (props: {
     open: boolean;
+    mode?: string;
     onSingleAttach: (media: unknown) => void;
+    onMultiAttach?: (media: unknown[]) => void;
   }) =>
     props.open ? (
-      <button
-        type="button"
-        onClick={() =>
-          props.onSingleAttach({
-            id: '22222222-2222-4222-a222-222222222222',
-            name: 'photo.jpg',
-            mediaType: 'image',
-            aspectRatio: '4:5',
-            thumbnailUrl: null,
-            url: 'https://media.example.com/photo.jpg',
-            width: 1080,
-            height: 1350,
-            captionText: 'A photo caption',
-          })
-        }
-      >
-        Attach test photo
-      </button>
+      props.mode === 'multi' ? (
+        <button
+          type="button"
+          onClick={() =>
+            props.onMultiAttach?.(
+              ['one.jpg', 'two.jpg', 'three.jpg'].map((name, index) => ({
+                id: `22222222-2222-4222-a222-22222222222${index}`,
+                name,
+                mediaType: 'image',
+                aspectRatio: '4:5',
+                thumbnailUrl: null,
+                url: `https://media.example.com/${name}`,
+                width: 1080,
+                height: 1350,
+                captionText: index === 0 ? 'First photo caption' : null,
+              }))
+            )
+          }
+        >
+          Attach test photos
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={() =>
+            props.onSingleAttach({
+              id: '22222222-2222-4222-a222-222222222222',
+              name: 'photo.jpg',
+              mediaType: 'image',
+              aspectRatio: '4:5',
+              thumbnailUrl: null,
+              url: 'https://media.example.com/photo.jpg',
+              width: 1080,
+              height: 1350,
+              captionText: 'A photo caption',
+            })
+          }
+        >
+          Attach test photo
+        </button>
+      )
     ) : null,
 }));
 
@@ -1139,6 +1164,239 @@ describe('PublishNowPage wizard', () => {
     } finally {
       mockDiscoverPages = DISCOVERED;
     }
+  });
+});
+
+describe('PublishNowPage carousel (spec 328)', () => {
+  function mockCarouselApi(
+    publishResults: unknown[],
+    publishCalls: Array<{ path: string; body: unknown }>
+  ) {
+    (api.post as unknown as { mockImplementation: (fn: unknown) => void })
+      .mockImplementation(async (path: string, body: unknown) => {
+        if (typeof path === 'string' && path.includes('copy-library-media')) {
+          const mediaId = (body as { mediaId: string }).mediaId;
+          return {
+            storageKey: `users/user-1/post-media/${mediaId}/photo.jpg`,
+            url: `https://media.example.com/${mediaId}.jpg`,
+            mediaType: 'image',
+            thumbnailUrl: null,
+          };
+        }
+        if (typeof path === 'string' && path.includes('temp-media')) {
+          const fileName = (body as { fileName: string }).fileName;
+          return {
+            key: `users/user-1/publish-now-temp/abc/${fileName}`,
+            uploadUrl: 'https://upload.example.com/put',
+            publicUrl: `https://media.example.com/${fileName}`,
+            expiresInSeconds: 3600,
+          };
+        }
+        publishCalls.push({ path, body });
+        return { results: publishResults };
+      });
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true })));
+  }
+
+  const publishedResult = (overrides: Record<string, unknown> = {}) => ({
+    accountId: '11111111-1111-4111-a111-111111111111',
+    fbPageId: 'page-111',
+    pageName: 'Maddie Lippy',
+    status: 'published',
+    postId: 'post-111',
+    reason: null,
+    graphCode: null,
+    graphSubcode: null,
+    step: null,
+    httpStatus: null,
+    fbtraceId: null,
+    firstCommentFailed: null,
+    firstCommentReason: null,
+    publishedPhotoCount: 3,
+    requestedPhotoCount: 3,
+    aiLabelFailed: null,
+    aiLabelReason: null,
+    ...overrides,
+  });
+
+  it('carousel strip: add, count, prefill, reorder, remove, below-2 disables publish', { timeout: 15000 }, async () => {
+    const publishCalls: Array<{ path: string; body: unknown }> = [];
+    mockCarouselApi([publishedResult()], publishCalls);
+    await reachComposer();
+    fireEvent.click(screen.getByRole('button', { name: 'Carousel' }));
+    // Below 2 photos: publish disabled with the note.
+    expect(screen.getByText(/Add at least 2 photos/)).toBeTruthy();
+    expect(
+      (screen.getByRole('button', { name: 'Publish Now' }) as HTMLButtonElement)
+        .disabled
+    ).toBe(true);
+    // AI toggle is present for Carousel.
+    expect(
+      screen.getByRole('switch', { name: 'Label as AI-generated content' })
+    ).toBeTruthy();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Attach from Media Library' })
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Attach test photos' }));
+    await waitFor(() => expect(screen.getByText('one.jpg')).toBeTruthy());
+    expect(screen.getByText(/3 \/ 10/)).toBeTruthy();
+    // First photo's saved caption prefills the empty caption box.
+    expect(
+      (screen.getByPlaceholderText("What's on your mind?") as HTMLTextAreaElement)
+        .value
+    ).toBe('First photo caption');
+
+    // Reorder: move one.jpg later; strip order follows.
+    fireEvent.click(screen.getByRole('button', { name: 'Move one.jpg later' }));
+    const strip = screen.getByTestId('carousel-photo-strip');
+    const stripText = strip.textContent ?? '';
+    expect(stripText.indexOf('two.jpg')).toBeLessThan(
+      stripText.indexOf('one.jpg')
+    );
+    // Remove two photos: back below the minimum, publish disabled.
+    fireEvent.click(screen.getByRole('button', { name: 'Remove two.jpg' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove three.jpg' }));
+    await waitFor(() => expect(screen.getByText(/1 \/ 10/)).toBeTruthy());
+    expect(
+      (screen.getByRole('button', { name: 'Publish Now' }) as HTMLButtonElement)
+        .disabled
+    ).toBe(true);
+    vi.unstubAllGlobals();
+  });
+
+  it('add more up to the 10 cap, then refuses extras with a message', { timeout: 15000 }, async () => {
+    const publishCalls: Array<{ path: string; body: unknown }> = [];
+    mockCarouselApi([publishedResult()], publishCalls);
+    await reachComposer();
+    fireEvent.click(screen.getByRole('button', { name: 'Carousel' }));
+    for (let round = 0; round < 4; round++) {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Attach from Media Library' })
+      );
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Attach test photos' })
+      );
+      await waitFor(() =>
+        expect(
+          screen.getByText(new RegExp(`${Math.min(10, (round + 1) * 3)} \\/ 10`))
+        ).toBeTruthy()
+      );
+    }
+    expect(screen.getByText(/at most 10 photos/)).toBeTruthy();
+    vi.unstubAllGlobals();
+  });
+
+  it('publishes carousel with mediaList + AI label and shows thumbnail badge and partial warning', { timeout: 15000 }, async () => {
+    const publishCalls: Array<{ path: string; body: unknown }> = [];
+    mockCarouselApi(
+      [
+        publishedResult({
+          publishedPhotoCount: 2,
+          requestedPhotoCount: 3,
+          aiLabelFailed: true,
+          aiLabelReason: 'Label rejected',
+        }),
+        publishedResult({
+          fbPageId: 'page-222',
+          pageName: 'Sunnie James',
+          postId: null,
+          status: 'failed',
+          reason: 'Facebook is busy',
+          publishedPhotoCount: null,
+          requestedPhotoCount: 3,
+        }),
+      ],
+      publishCalls
+    );
+    await reachComposer();
+    fireEvent.click(screen.getByRole('button', { name: 'Carousel' }));
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Attach from Media Library' })
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Attach test photos' }));
+    await waitFor(() => expect(screen.getByText('one.jpg')).toBeTruthy());
+    fireEvent.click(
+      screen.getByRole('switch', { name: 'Label as AI-generated content' })
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Publish Now' }));
+    await waitFor(() => expect(publishCalls.length).toBe(1), { timeout: 5000 });
+    const body = publishCalls[0].body as {
+      postType: string;
+      aiGeneratedLabel?: boolean;
+      media: unknown;
+      mediaList: Array<{ name: string; source: string }>;
+    };
+    expect(body.postType).toBe('carousel');
+    expect(body.aiGeneratedLabel).toBe(true);
+    expect(body.media).toBeNull();
+    expect(body.mediaList.map((item) => item.name)).toEqual([
+      'one.jpg',
+      'two.jpg',
+      'three.jpg',
+    ]);
+    await waitFor(
+      () => expect(screen.getByText(/Published with 2 of 3 photos/)).toBeTruthy(),
+      { timeout: 5000 }
+    );
+    // Surviving-count badge on the published row, requested on failed.
+    expect(screen.getByText('×2')).toBeTruthy();
+    expect(screen.getByText('×3')).toBeTruthy();
+    expect(screen.getByText(/AI-generated label could not be/)).toBeTruthy();
+    // Tick/cross circles, never dots.
+    expect(screen.getByText('✓')).toBeTruthy();
+    expect(screen.getAllByText('×').length).toBeGreaterThan(0);
+    expect(
+      screen.getByRole('button', { name: 'Retry failed only' })
+    ).toBeTruthy();
+    vi.unstubAllGlobals();
+  });
+
+  it('AI toggle only on Image and Carousel; oversize device photo warns at pick', { timeout: 15000 }, async () => {
+    const publishCalls: Array<{ path: string; body: unknown }> = [];
+    mockCarouselApi([publishedResult()], publishCalls);
+    await reachComposer();
+    expect(
+      screen.queryByRole('switch', { name: 'Label as AI-generated content' })
+    ).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Image' }));
+    expect(
+      screen.getByRole('switch', { name: 'Label as AI-generated content' })
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Video' }));
+    expect(
+      screen.queryByRole('switch', { name: 'Label as AI-generated content' })
+    ).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Carousel' }));
+    // jsdom never loads blob images; answer dimensions immediately.
+    vi.stubGlobal(
+      'Image',
+      class {
+        naturalWidth = 100;
+        naturalHeight = 100;
+        onload: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        set src(_value: string) {
+          this.onload?.();
+        }
+      }
+    );
+    URL.createObjectURL = vi.fn(() => 'blob:test');
+    URL.revokeObjectURL = vi.fn();
+    const input = screen.getByLabelText('Upload photos from device');
+    const big = new File(['x'], 'big.jpg', { type: 'image/jpeg' });
+    Object.defineProperty(big, 'size', { value: 31_000_000 });
+    const small = new File(['y'], 'small.jpg', { type: 'image/jpeg' });
+    fireEvent.change(input, { target: { files: [big, small] } });
+    await waitFor(
+      () =>
+        expect(screen.getByTestId('publish-now-pick-warning')).toBeTruthy(),
+      { timeout: 5000 }
+    );
+    expect(screen.getAllByText(/over 30 MB/).length).toBeGreaterThan(0);
+    await waitFor(() => expect(screen.getByText(/2 \/ 10/)).toBeTruthy());
+    vi.unstubAllGlobals();
   });
 });
 

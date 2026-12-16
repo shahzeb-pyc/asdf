@@ -69,9 +69,20 @@
 import * as React from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
-import { ArrowLeftIcon, Loader2, SearchIcon, SendIcon } from 'lucide-react';
+import {
+  ArrowLeftIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  GripVerticalIcon,
+  Loader2,
+  SearchIcon,
+  SendIcon,
+  XIcon,
+} from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import {
+  CAROUSEL_MAX_PHOTOS,
+  CAROUSEL_MIN_PHOTOS,
   composerTextLimitForType,
   deriveDefaultCaptionFromFilename,
   DiscoverPagesResponseSchema,
@@ -86,6 +97,7 @@ import { api, buildTenantApiPath, isApiError } from '@/lib/api';
 import { ListFacebookAccountsResponseSchema } from '@/lib/api/schemas/accounts';
 import { Button } from '@/components/shared/ui/button';
 import { Checkbox } from '@/components/shared/ui/checkbox';
+import { Switch } from '@/components/shared/ui/switch';
 import { Input } from '@/components/shared/ui/input';
 import { Textarea } from '@/components/shared/ui/textarea';
 import { toast } from '@/components/shared/ui/toast';
@@ -106,14 +118,24 @@ import type {
 } from './types';
 
 export type PublishNowView = 'accounts' | 'pages' | 'composer';
-export type PublishNowPostType = 'text' | 'image' | 'video' | 'reel';
+export type PublishNowPostType = 'text' | 'image' | 'video' | 'reel' | 'carousel';
 
 const POST_TYPES: Array<{ id: PublishNowPostType; label: string }> = [
   { id: 'text', label: 'Text' },
   { id: 'image', label: 'Image' },
   { id: 'video', label: 'Video' },
   { id: 'reel', label: 'Reel' },
+  { id: 'carousel', label: 'Carousel' },
 ];
+
+/** Facebook's photo size limit; warned at pick time (spec 328). */
+const PHOTO_MAX_SIZE_BYTES = 30_000_000;
+
+/** One carousel photo: attached media plus a stable local identity
+ * (duplicates of the same file are allowed, so keys cannot be). */
+interface CarouselPhoto extends PublishNowAttachedMedia {
+  localId: string;
+}
 
 const TEMP_MIME_TYPES = new Set([
   'video/mp4',
@@ -369,6 +391,10 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
   const [text, setText] = React.useState('');
   const [firstComment, setFirstComment] = React.useState('');
   const [attached, setAttached] = React.useState<PublishNowAttachedMedia | null>(null);
+  const [carouselPhotos, setCarouselPhotos] = React.useState<CarouselPhoto[]>([]);
+  const [aiGeneratedLabel, setAiGeneratedLabel] = React.useState(false);
+  const [pickWarning, setPickWarning] = React.useState<string | null>(null);
+  const [dragIndex, setDragIndex] = React.useState<number | null>(null);
   const [pickerOpen, setPickerOpen] = React.useState(false);
   const [pickerSession, setPickerSession] = React.useState(0);
   const [isUploadingTemp, setIsUploadingTemp] = React.useState(false);
@@ -645,7 +671,11 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
   // other type needs media (media is cleared on type switch, so a
   // text post can never accidentally carry media).
   const isPostEmpty =
-    postType === 'text' ? text.trim().length === 0 : !attached;
+    postType === 'text'
+      ? text.trim().length === 0
+      : postType === 'carousel'
+        ? carouselPhotos.length < CAROUSEL_MIN_PHOTOS
+        : !attached;
 
   const removeAttachedMedia = React.useCallback(() => {
     if (attached?.tempKey) {
@@ -674,19 +704,198 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
         if (response.ok) postOwnedKeysRef.current.delete(key);
       });
     }
+    for (const photo of carouselPhotos) {
+      const key = photo.tempKey ?? photo.postOwnedKey;
+      if (!key) continue;
+      void fetch(
+        buildTenantApiPath(subdomain, '/publishing/publish-now/temp-media'),
+        {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key }),
+        }
+      ).then((response) => {
+        if (response.ok) {
+          tempKeysRef.current.delete(key);
+          postOwnedKeysRef.current.delete(key);
+        }
+      });
+    }
     setAttached(null);
-  }, [attached, subdomain]);
+    setCarouselPhotos([]);
+    setPickWarning(null);
+  }, [attached, carouselPhotos, subdomain]);
 
   const handlePostTypeChange = React.useCallback(
     (nextType: PublishNowPostType) => {
       if (nextType === postType) return;
       // Old behaviour: switching type clears attached media, so a
       // post can never carry media of the wrong type.
-      if (attached) removeAttachedMedia();
+      if (attached || carouselPhotos.length > 0) removeAttachedMedia();
+      // The AI-generated label exists only on Image/Carousel.
+      if (nextType !== 'image' && nextType !== 'carousel') {
+        setAiGeneratedLabel(false);
+      }
       setPostType(nextType);
       setErrorMessage(null);
     },
-    [attached, postType, removeAttachedMedia]
+    [attached, carouselPhotos.length, postType, removeAttachedMedia]
+  );
+
+  /**
+   * Attach carousel photos from the picker (multi mode, spec 328).
+   * Library picks are copied to post-owned storage exactly like
+   * the single attach; staged device uploads are adopted as-is.
+   * Photos append in pick order (shown order is publish order),
+   * duplicates are allowed, videos are refused with a message,
+   * and anything past the 10-photo cap is refused, never silently
+   * dropped. The first photo's saved caption prefills an empty
+   * caption box.
+   */
+  const attachCarouselMedia = React.useCallback(
+    async (mediaList: ComposerMedia[]) => {
+      const images = mediaList.filter((media) => media.mediaType === 'image');
+      const skippedVideos = mediaList.length - images.length;
+      const slots = CAROUSEL_MAX_PHOTOS - carouselPhotos.length;
+      const accepted = images.slice(0, Math.max(0, slots));
+      const overflow = images.length - accepted.length;
+      const settled = await Promise.allSettled(
+        accepted.map(async (media): Promise<CarouselPhoto> => {
+          if (media.source === 'staged' && media.storageKey) {
+            postOwnedKeysRef.current.add(media.storageKey);
+            return {
+              localId: crypto.randomUUID(),
+              name: media.name,
+              mediaType: media.mediaType,
+              aspectRatio: media.aspectRatio,
+              thumbnailUrl: media.thumbnailUrl,
+              url: media.url,
+              width: media.width ?? null,
+              height: media.height ?? null,
+              captionText: media.captionText,
+              origin: 'device',
+              postOwnedKey: media.storageKey,
+              tempKey: null,
+              fileSize: media.fileSize ?? null,
+            };
+          }
+          const copied = await api.post(
+            buildTenantApiPath(
+              subdomain,
+              '/publishing/publish-now/copy-library-media'
+            ),
+            { mediaId: media.id },
+            { schema: PublishNowCopyLibraryMediaResponseSchema }
+          );
+          postOwnedKeysRef.current.add(copied.storageKey);
+          return {
+            localId: crypto.randomUUID(),
+            name: media.name,
+            mediaType: media.mediaType,
+            aspectRatio: media.aspectRatio,
+            thumbnailUrl: copied.thumbnailUrl ?? media.thumbnailUrl,
+            url: copied.url,
+            width: media.width ?? null,
+            height: media.height ?? null,
+            captionText: media.captionText,
+            origin: 'library',
+            postOwnedKey: copied.storageKey,
+            tempKey: null,
+            fileSize: media.fileSize ?? null,
+          };
+        })
+      );
+      // Copy failures surface as a message below (copyFailures),
+      // never silently: the photo simply is not added.
+      const added = settled.flatMap((result) =>
+        result.status === 'fulfilled' ? [result.value] : []
+      );
+      const copyFailures = accepted.length - added.length;
+      if (added.length > 0) {
+        const wasEmpty = carouselPhotos.length === 0;
+        setCarouselPhotos((prev) =>
+          [...prev, ...added].slice(0, CAROUSEL_MAX_PHOTOS)
+        );
+        if (wasEmpty) {
+          const firstCaption = added[0]?.captionText;
+          setText((prev) =>
+            prev.trim().length === 0 &&
+            firstCaption &&
+            firstCaption.trim().length > 0
+              ? firstCaption
+              : prev
+          );
+        }
+        const oversize = added.filter(
+          (photo) => (photo.fileSize ?? 0) > PHOTO_MAX_SIZE_BYTES
+        );
+        setPickWarning(
+          oversize.length > 0
+            ? `${oversize.length === 1 ? 'One photo is' : `${oversize.length} photos are`} over 30 MB and may not publish. Choose smaller photos for a full carousel.`
+            : null
+        );
+      }
+      const problems: string[] = [];
+      if (skippedVideos > 0) {
+        problems.push('A carousel can only carry photos, so videos were not added.');
+      }
+      if (overflow > 0) {
+        problems.push(`A carousel holds at most ${CAROUSEL_MAX_PHOTOS} photos, so the extra photos were not added.`);
+      }
+      if (copyFailures > 0) {
+        problems.push('Some photos could not be prepared for publishing. Please pick them again.');
+      }
+      setErrorMessage(problems.length > 0 ? problems.join(' ') : null);
+      setPickerOpen(false);
+    },
+    [carouselPhotos.length, subdomain]
+  );
+
+  const removeCarouselPhoto = React.useCallback(
+    (localId: string) => {
+      setCarouselPhotos((prev) => {
+        const photo = prev.find((item) => item.localId === localId);
+        const key = photo?.tempKey ?? photo?.postOwnedKey;
+        if (key) {
+          void fetch(
+            buildTenantApiPath(subdomain, '/publishing/publish-now/temp-media'),
+            {
+              method: 'DELETE',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ key }),
+            }
+          ).then((response) => {
+            if (response.ok) {
+              tempKeysRef.current.delete(key);
+              postOwnedKeysRef.current.delete(key);
+            }
+          });
+        }
+        return prev.filter((item) => item.localId !== localId);
+      });
+    },
+    [subdomain]
+  );
+
+  const moveCarouselPhoto = React.useCallback(
+    (fromIndex: number, toIndex: number) => {
+      setCarouselPhotos((prev) => {
+        if (
+          fromIndex === toIndex ||
+          fromIndex < 0 ||
+          toIndex < 0 ||
+          fromIndex >= prev.length ||
+          toIndex >= prev.length
+        ) {
+          return prev;
+        }
+        const next = [...prev];
+        const moved = next.splice(fromIndex, 1)[0] as CarouselPhoto;
+        next.splice(toIndex, 0, moved);
+        return next;
+      });
+    },
+    []
   );
 
   /**
@@ -704,6 +913,10 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
    */
   const attachLibraryMedia = React.useCallback(
     async (media: ComposerMedia) => {
+      if (postType === 'carousel') {
+        await attachCarouselMedia([media]);
+        return;
+      }
       const expectedMediaType = postType === 'image' ? 'image' : 'video';
       if (postType !== 'text' && media.mediaType !== expectedMediaType) {
         setErrorMessage(
@@ -755,6 +968,7 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
           origin: 'device',
           postOwnedKey: media.storageKey,
           tempKey: null,
+          fileSize: media.fileSize ?? null,
         });
       } else {
         // Library pick: copy to post-owned storage first.
@@ -796,6 +1010,7 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
           origin: 'library',
           postOwnedKey: copied.storageKey,
           tempKey: null,
+          fileSize: media.fileSize ?? null,
         });
       }
       // Caption prefill: library caption fills an empty composer
@@ -813,7 +1028,48 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
       });
       setPickerOpen(false);
     },
-    [attached, postType, subdomain]
+    [attached, attachCarouselMedia, postType, subdomain]
+  );
+
+  /** Upload one device file to the temp prefix; returns its attach shape. */
+  const uploadDeviceFile = React.useCallback(
+    async (file: File): Promise<PublishNowAttachedMedia> => {
+      const mediaType = file.type.startsWith('video/') ? 'video' : 'image';
+      // Normalise the image/jpg browser alias so the presigned
+      // upload's content type matches the temp-media request.
+      const mimeType = file.type === 'image/jpg' ? 'image/jpeg' : file.type;
+      const upload = await api.post(
+        buildTenantApiPath(subdomain, '/publishing/publish-now/temp-media'),
+        { fileName: file.name, fileSize: file.size, mimeType },
+        { schema: PublishNowTempMediaResponseSchema }
+      );
+      const putResponse = await fetch(upload.uploadUrl, {
+        method: 'PUT',
+        headers: { 'Content-Type': mimeType },
+        body: file,
+      });
+      if (!putResponse.ok) {
+        throw new Error('The upload failed. Please try again.');
+      }
+      tempKeysRef.current.add(upload.key);
+      const dimensions = await mediaDimensions(file, mediaType);
+      const defaultCaption = deriveDefaultCaptionFromFilename(file.name);
+      return {
+        name: file.name,
+        mediaType,
+        aspectRatio: null,
+        thumbnailUrl: null,
+        url: upload.publicUrl,
+        width: dimensions.width,
+        height: dimensions.height,
+        captionText: defaultCaption || null,
+        origin: 'device',
+        postOwnedKey: null,
+        tempKey: upload.key,
+        fileSize: file.size,
+      };
+    },
+    [subdomain]
   );
 
   const handleTempFileSelect = React.useCallback(
@@ -836,25 +1092,7 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
       setIsUploadingTemp(true);
       setErrorMessage(null);
       try {
-        const mediaType = file.type.startsWith('video/') ? 'video' : 'image';
-        // Normalise the image/jpg browser alias so the presigned
-        // upload's content type matches the temp-media request.
-        const mimeType = file.type === 'image/jpg' ? 'image/jpeg' : file.type;
-        const upload = await api.post(
-          buildTenantApiPath(subdomain, '/publishing/publish-now/temp-media'),
-          { fileName: file.name, fileSize: file.size, mimeType },
-          { schema: PublishNowTempMediaResponseSchema }
-        );
-        const putResponse = await fetch(upload.uploadUrl, {
-          method: 'PUT',
-          headers: { 'Content-Type': mimeType },
-          body: file,
-        });
-        if (!putResponse.ok) {
-          throw new Error('The upload failed. Please try again.');
-        }
-        tempKeysRef.current.add(upload.key);
-        const dimensions = await mediaDimensions(file, mediaType);
+        const uploaded = await uploadDeviceFile(file);
         if (attached?.tempKey) {
           const oldKey = attached.tempKey;
           void fetch(
@@ -881,22 +1119,17 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
             if (response.ok) postOwnedKeysRef.current.delete(oldKey);
           });
         }
-        const defaultCaption = deriveDefaultCaptionFromFilename(file.name);
-        setAttached({
-          name: file.name,
-          mediaType,
-          aspectRatio: null,
-          thumbnailUrl: null,
-          url: upload.publicUrl,
-          width: dimensions.width,
-          height: dimensions.height,
-          captionText: defaultCaption || null,
-          origin: 'device',
-          postOwnedKey: null,
-          tempKey: upload.key,
-        });
+        setAttached(uploaded);
+        setPickWarning(
+          uploaded.mediaType === 'image' &&
+            (uploaded.fileSize ?? 0) > PHOTO_MAX_SIZE_BYTES
+            ? 'This photo is over 30 MB and may not publish. Choose a smaller photo.'
+            : null
+        );
         setText((prev) =>
-          prev.trim().length === 0 && defaultCaption ? defaultCaption : prev
+          prev.trim().length === 0 && uploaded.captionText
+            ? uploaded.captionText
+            : prev
         );
       } catch (error) {
         setErrorMessage(
@@ -906,27 +1139,96 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
         setIsUploadingTemp(false);
       }
     },
-    [attached, postType, subdomain]
+    [attached, postType, subdomain, uploadDeviceFile]
+  );
+
+  /**
+   * Carousel device photos (spec 328): several files at once,
+   * appended in selection order up to the 10-photo cap. Mixing
+   * with Media Library photos is expected — both land in the same
+   * strip. Oversize photos warn at pick time; videos and extras
+   * past the cap are refused with a message, never silently.
+   */
+  const handleCarouselDeviceFiles = React.useCallback(
+    async (files: File[]) => {
+      const images = files.filter(
+        (file) => TEMP_MIME_TYPES.has(file.type) && file.type.startsWith('image/')
+      );
+      const skipped = files.length - images.length;
+      const slots = CAROUSEL_MAX_PHOTOS - carouselPhotos.length;
+      const accepted = images
+        .filter((file) => file.size <= TEMP_MAX_FILE_SIZE_BYTES)
+        .slice(0, Math.max(0, slots));
+      const overflow = images.length - accepted.length;
+      if (accepted.length === 0) {
+        setErrorMessage(
+          slots <= 0
+            ? `A carousel holds at most ${CAROUSEL_MAX_PHOTOS} photos.`
+            : 'Choose photo files (JPEG, PNG, or WebP) for a carousel.'
+        );
+        return;
+      }
+      setIsUploadingTemp(true);
+      setErrorMessage(null);
+      try {
+        const added: CarouselPhoto[] = [];
+        for (const file of accepted) {
+          const uploaded = await uploadDeviceFile(file);
+          added.push({ ...uploaded, localId: crypto.randomUUID() });
+        }
+        const wasEmpty = carouselPhotos.length === 0;
+        setCarouselPhotos((prev) =>
+          [...prev, ...added].slice(0, CAROUSEL_MAX_PHOTOS)
+        );
+        if (wasEmpty) {
+          const firstCaption = added[0]?.captionText;
+          setText((prev) =>
+            prev.trim().length === 0 && firstCaption ? firstCaption : prev
+          );
+        }
+        const oversize = added.filter(
+          (photo) => (photo.fileSize ?? 0) > PHOTO_MAX_SIZE_BYTES
+        );
+        setPickWarning(
+          oversize.length > 0
+            ? `${oversize.length === 1 ? 'One photo is' : `${oversize.length} photos are`} over 30 MB and may not publish. Choose smaller photos for a full carousel.`
+            : null
+        );
+        const problems: string[] = [];
+        if (skipped > 0) {
+          problems.push('A carousel can only carry photos, so other files were not added.');
+        }
+        if (overflow > 0) {
+          problems.push(`A carousel holds at most ${CAROUSEL_MAX_PHOTOS} photos, so the extra photos were not added.`);
+        }
+        if (problems.length > 0) setErrorMessage(problems.join(' '));
+      } catch (error) {
+        setErrorMessage(
+          errorText(error, 'The upload failed. Please try again.')
+        );
+      } finally {
+        setIsUploadingTemp(false);
+      }
+    },
+    [carouselPhotos.length, uploadDeviceFile]
   );
 
   const publishTargets = React.useCallback(
     async (targets: PublishNowSelectedPage[], idempotencyKey: string) => {
-      const mediaPayload = attached
-        ? {
-            source: attached.postOwnedKey
-              ? ('post-owned' as const)
-              : ('temp' as const),
-            mediaId: null,
-            tempKey: attached.tempKey,
-            postOwnedKey: attached.postOwnedKey,
-            url: attached.url,
-            mediaType: attached.mediaType,
-            aspectRatio: attached.aspectRatio,
-            width: attached.width,
-            height: attached.height,
-            name: attached.name,
-          }
-        : null;
+      const toMediaPayload = (item: PublishNowAttachedMedia) => ({
+        source: item.postOwnedKey ? ('post-owned' as const) : ('temp' as const),
+        mediaId: null,
+        tempKey: item.tempKey,
+        postOwnedKey: item.postOwnedKey,
+        url: item.url,
+        mediaType: item.mediaType,
+        aspectRatio: item.aspectRatio,
+        width: item.width,
+        height: item.height,
+        name: item.name,
+      });
+      const mediaPayload =
+        postType !== 'carousel' && attached ? toMediaPayload(attached) : null;
       const trimmedFirstComment = firstComment.trim();
       const response = await api.post(
         buildTenantApiPath(subdomain, '/publishing/publish-now'),
@@ -935,6 +1237,13 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
           postType,
           ...(trimmedFirstComment.length > 0
             ? { firstComment: trimmedFirstComment }
+            : {}),
+          ...(aiGeneratedLabel &&
+          (postType === 'image' || postType === 'carousel')
+            ? { aiGeneratedLabel: true }
+            : {}),
+          ...(postType === 'carousel'
+            ? { mediaList: carouselPhotos.map(toMediaPayload) }
             : {}),
           targets: targets.map((page) => ({
             accountId: page.accountId,
@@ -962,7 +1271,7 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
       }
       return publishedResults;
     },
-    [attached, firstComment, postType, subdomain, text]
+    [aiGeneratedLabel, attached, carouselPhotos, firstComment, postType, subdomain, text]
   );
 
   /**
@@ -1167,6 +1476,9 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
       setText('');
       setFirstComment('');
       setAttached(null);
+      setCarouselPhotos([]);
+      setAiGeneratedLabel(false);
+      setPickWarning(null);
       setPickerOpen(false);
       setPickerSession((prev) => prev + 1);
       setResults([]);
@@ -1680,7 +1992,175 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
                   )}
                 </div>
 
-                {postType !== 'text' && (
+                {postType === 'carousel' && (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-body font-medium text-ink">
+                        Photos{' '}
+                        <span className="text-ink-sub">
+                          · {carouselPhotos.length} / {CAROUSEL_MAX_PHOTOS}
+                        </span>
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={
+                            isUploadingTemp ||
+                            isPublishing ||
+                            carouselPhotos.length >= CAROUSEL_MAX_PHOTOS
+                          }
+                          onClick={() => setPickerOpen(true)}
+                        >
+                          Attach from Media Library
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={
+                            isUploadingTemp ||
+                            isPublishing ||
+                            carouselPhotos.length >= CAROUSEL_MAX_PHOTOS
+                          }
+                          onClick={() => tempInputRef.current?.click()}
+                        >
+                          Upload from device
+                        </Button>
+                        <input
+                          ref={tempInputRef}
+                          type="file"
+                          multiple
+                          aria-label="Upload photos from device"
+                          accept="image/jpeg,image/png,image/webp"
+                          className="hidden"
+                          onChange={(event) => {
+                            const files = [...(event.target.files ?? [])];
+                            event.target.value = '';
+                            if (files.length > 0) {
+                              void handleCarouselDeviceFiles(files);
+                            }
+                          }}
+                        />
+                      </div>
+                    </div>
+                    {carouselPhotos.length > 0 && (
+                      <div
+                        data-testid="carousel-photo-strip"
+                        className="flex gap-2 overflow-x-auto pb-1"
+                      >
+                        {carouselPhotos.map((photo, index) => (
+                          <div
+                            key={photo.localId}
+                            draggable={!isPublishing && !isUploadingTemp}
+                            onDragStart={() => setDragIndex(index)}
+                            onDragOver={(event) => event.preventDefault()}
+                            onDrop={(event) => {
+                              event.preventDefault();
+                              if (dragIndex !== null) {
+                                moveCarouselPhoto(dragIndex, index);
+                              }
+                              setDragIndex(null);
+                            }}
+                            onDragEnd={() => setDragIndex(null)}
+                            className={cn(
+                              'relative w-24 shrink-0 rounded-xl border border-line bg-canvas p-1.5',
+                              dragIndex === index && 'opacity-50'
+                            )}
+                          >
+                            <div className="relative h-20 w-full overflow-hidden rounded-lg border border-line">
+                              <Image
+                                src={photo.thumbnailUrl ?? photo.url}
+                                alt={photo.name}
+                                fill
+                                className="object-cover"
+                                unoptimized
+                              />
+                            </div>
+                            <p className="mt-1 truncate text-metadata text-ink">
+                              {photo.name}
+                            </p>
+                            <p className="text-metadata text-ink-sub">
+                              {index + 1} ·{' '}
+                              {photo.origin === 'library'
+                                ? 'Media Library'
+                                : 'Device'}
+                              {(photo.fileSize ?? 0) > PHOTO_MAX_SIZE_BYTES
+                                ? ' · over 30 MB'
+                                : ''}
+                            </p>
+                            <div className="mt-1 flex items-center justify-between">
+                              <span
+                                aria-hidden
+                                className="cursor-grab text-ink-dim"
+                                title="Drag to reorder"
+                              >
+                                <GripVerticalIcon className="size-4" />
+                              </span>
+                              <span className="flex items-center">
+                                <button
+                                  type="button"
+                                  aria-label={`Move ${photo.name} earlier`}
+                                  disabled={index === 0 || isPublishing}
+                                  onClick={() =>
+                                    moveCarouselPhoto(index, index - 1)
+                                  }
+                                  className="rounded-sm p-1 text-ink-sub outline-none hover:text-ink focus-visible:outline-2 focus-visible:outline-link disabled:opacity-40"
+                                >
+                                  <ChevronLeftIcon className="size-4" aria-hidden />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`Move ${photo.name} later`}
+                                  disabled={
+                                    index === carouselPhotos.length - 1 ||
+                                    isPublishing
+                                  }
+                                  onClick={() =>
+                                    moveCarouselPhoto(index, index + 1)
+                                  }
+                                  className="rounded-sm p-1 text-ink-sub outline-none hover:text-ink focus-visible:outline-2 focus-visible:outline-link disabled:opacity-40"
+                                >
+                                  <ChevronRightIcon className="size-4" aria-hidden />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`Remove ${photo.name}`}
+                                  disabled={isPublishing || isUploadingTemp}
+                                  onClick={() =>
+                                    removeCarouselPhoto(photo.localId)
+                                  }
+                                  className="rounded-sm p-1 text-ink-sub outline-none hover:text-signal-critical-on-tint focus-visible:outline-2 focus-visible:outline-link disabled:opacity-40"
+                                >
+                                  <XIcon className="size-4" aria-hidden />
+                                </button>
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <p className="text-metadata leading-body text-ink-sub">
+                      Drag photos to change the order — they publish in the
+                      order shown. Add {CAROUSEL_MIN_PHOTOS} to{' '}
+                      {CAROUSEL_MAX_PHOTOS} photos.
+                    </p>
+                    {carouselPhotos.length < CAROUSEL_MIN_PHOTOS && (
+                      <p className="text-metadata leading-body text-ink-sub">
+                        Add at least {CAROUSEL_MIN_PHOTOS} photos to publish
+                        a carousel.
+                      </p>
+                    )}
+                    {isUploadingTemp && (
+                      <p className="text-body text-ink-sub">
+                        Uploading photos...
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {postType !== 'text' && postType !== 'carousel' && (
                   <div className="space-y-2">
                     <p className="text-body font-medium text-ink">Media File</p>
                     {!attached ? (
@@ -1773,6 +2253,30 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
                         </Button>
                       </div>
                     )}
+                  </div>
+                )}
+
+                {pickWarning &&
+                  (postType === 'image' || postType === 'carousel') && (
+                    <p
+                      data-testid="publish-now-pick-warning"
+                      className="rounded-sm border border-signal-critical/25 bg-signal-critical/10 px-3 py-2 text-body leading-body text-ink"
+                    >
+                      {pickWarning}
+                    </p>
+                  )}
+
+                {(postType === 'image' || postType === 'carousel') && (
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="text-body font-medium text-ink">
+                      Label as AI-generated content
+                    </p>
+                    <Switch
+                      checked={aiGeneratedLabel}
+                      onCheckedChange={setAiGeneratedLabel}
+                      disabled={isPublishing || isUploadingTemp}
+                      aria-label="Label as AI-generated content"
+                    />
                   </div>
                 )}
 
@@ -1934,6 +2438,30 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
                             >
                               {published ? '✓' : '×'}
                             </span>
+                            {postType === 'carousel' &&
+                              carouselPhotos[0] && (
+                                <span className="relative block h-12 w-12 shrink-0 overflow-hidden rounded-lg border border-line">
+                                  <Image
+                                    src={
+                                      carouselPhotos[0].thumbnailUrl ??
+                                      carouselPhotos[0].url
+                                    }
+                                    alt={carouselPhotos[0].name}
+                                    fill
+                                    className="object-cover"
+                                    unoptimized
+                                  />
+                                  <span className="absolute bottom-0.5 right-0.5 rounded-sm bg-canvas/90 px-1 text-metadata font-bold text-ink">
+                                    ×
+                                    {published &&
+                                    typeof result.publishedPhotoCount ===
+                                      'number'
+                                      ? result.publishedPhotoCount
+                                      : (result.requestedPhotoCount ??
+                                        carouselPhotos.length)}
+                                  </span>
+                                </span>
+                              )}
                             <div className="min-w-0 flex-1">
                               <div className="truncate text-body font-semibold text-ink">
                                 {result.pageName}
@@ -1952,6 +2480,29 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
                                   ? 'Published'
                                   : (result.reason ?? 'Publishing failed.')}
                               </div>
+                              {published &&
+                                typeof result.publishedPhotoCount ===
+                                  'number' &&
+                                typeof result.requestedPhotoCount ===
+                                  'number' &&
+                                result.publishedPhotoCount <
+                                  result.requestedPhotoCount && (
+                                  <div className="mt-0.5 text-metadata leading-body text-signal-critical">
+                                    Published with{' '}
+                                    {result.publishedPhotoCount} of{' '}
+                                    {result.requestedPhotoCount} photos
+                                  </div>
+                                )}
+                              {published && result.aiLabelFailed && (
+                                <div className="mt-0.5 text-metadata leading-body text-signal-critical">
+                                  The AI-generated label could not be
+                                  applied
+                                  {result.aiLabelReason
+                                    ? `: ${result.aiLabelReason}`
+                                    : '.'}{' '}
+                                  The post was published.
+                                </div>
+                              )}
                               {diagnosticParts.length > 0 && (
                                 <div className="mt-0.5">
                                   <button
@@ -2050,10 +2601,10 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
         onOpenChange={setPickerOpen}
         subdomain={subdomain}
         pageName="Publish Now"
-        mode="single"
+        mode={postType === 'carousel' ? 'multi' : 'single'}
         deviceUploads="staged"
         onSingleAttach={attachLibraryMedia}
-        onMultiAttach={() => undefined}
+        onMultiAttach={(media) => void attachCarouselMedia(media)}
         sessionKey={pickerSession}
       />
     </div>

@@ -313,3 +313,106 @@ describe('publishNowValidationMessage', () => {
     );
   });
 });
+
+describe('PublishNowRequestSchema carousel (spec 328)', () => {
+  const photo = (name: string, mediaType = 'image') => ({
+    source: 'post-owned',
+    postOwnedKey: `users/u/post-media/${name}`,
+    url: `https://example.com/${name}`,
+    mediaType,
+    name,
+  });
+  const carousel = (overrides: Record<string, unknown> = {}) =>
+    baseRequest({
+      postType: 'carousel',
+      media: null,
+      mediaList: [photo('a.jpg'), photo('b.jpg')],
+      ...overrides,
+    });
+
+  it('accepts 2 and 10 photos, duplicates, and the AI label', () => {
+    expect(PublishNowRequestSchema.safeParse(carousel()).success).toBe(true);
+    expect(
+      PublishNowRequestSchema.safeParse(
+        carousel({
+          mediaList: Array.from({ length: 10 }, () => photo('a.jpg')),
+          aiGeneratedLabel: true,
+        })
+      ).success
+    ).toBe(true);
+    expect(
+      PublishNowRequestSchema.safeParse(
+        baseRequest({
+          postType: 'image',
+          media: photo('a.jpg'),
+          aiGeneratedLabel: true,
+        })
+      ).success
+    ).toBe(true);
+  });
+
+  it('rejects 1 and 11 photos', () => {
+    expect(
+      PublishNowRequestSchema.safeParse(carousel({ mediaList: [photo('a.jpg')] }))
+        .success
+    ).toBe(false);
+    expect(
+      PublishNowRequestSchema.safeParse(
+        carousel({
+          mediaList: Array.from({ length: 11 }, (_, i) => photo(`${i}.jpg`)),
+        })
+      ).success
+    ).toBe(false);
+  });
+
+  it('rejects a non-image item, missing mediaList, and single media on carousel', () => {
+    expect(
+      PublishNowRequestSchema.safeParse(
+        carousel({ mediaList: [photo('a.jpg'), photo('b.mp4', 'video')] })
+      ).success
+    ).toBe(false);
+    expect(
+      PublishNowRequestSchema.safeParse(carousel({ mediaList: undefined })).success
+    ).toBe(false);
+    expect(
+      PublishNowRequestSchema.safeParse(carousel({ media: photo('a.jpg') })).success
+    ).toBe(false);
+  });
+
+  it('rejects mediaList on non-carousel types and AI label on wrong types', () => {
+    expect(
+      PublishNowRequestSchema.safeParse(
+        baseRequest({ mediaList: [photo('a.jpg'), photo('b.jpg')] })
+      ).success
+    ).toBe(false);
+    for (const postType of ['text', 'video', 'reel']) {
+      expect(
+        PublishNowRequestSchema.safeParse(
+          baseRequest({
+            postType,
+            media: postType === 'text' ? null : photo('v.mp4', 'video'),
+            aiGeneratedLabel: true,
+          })
+        ).success
+      ).toBe(false);
+    }
+    // Label explicitly off is fine anywhere (toggle default).
+    expect(
+      PublishNowRequestSchema.safeParse(baseRequest({ aiGeneratedLabel: false }))
+        .success
+    ).toBe(true);
+  });
+
+  it('keeps the 63,206 caption limit on carousel', () => {
+    expect(
+      PublishNowRequestSchema.safeParse(
+        carousel({ caption: 'x'.repeat(63206) })
+      ).success
+    ).toBe(true);
+    expect(
+      PublishNowRequestSchema.safeParse(
+        carousel({ caption: 'x'.repeat(63207) })
+      ).success
+    ).toBe(false);
+  });
+});

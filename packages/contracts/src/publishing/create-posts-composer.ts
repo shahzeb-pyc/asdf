@@ -147,7 +147,11 @@ export const FACEBOOK_POST_TEXT_LIMIT = 63206;
 export const FACEBOOK_REEL_CAPTION_LIMIT = 2200;
 
 /** The text limit for one derived post type. */
-export function composerTextLimitForType(type: ComposerDerivedType): number {
+export function composerTextLimitForType(
+  type: ComposerDerivedType | 'carousel'
+): number {
+  // Carousel (Publish Now spec 328 / Schedule spec 323) is a feed
+  // post with several photos: same limit as an image post.
   return type === 'reel' ? FACEBOOK_REEL_CAPTION_LIMIT : FACEBOOK_POST_TEXT_LIMIT;
 }
 
