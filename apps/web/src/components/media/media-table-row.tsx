@@ -171,6 +171,7 @@ export function MediaTableRow({
               width={88}
               height={80}
               sizes="44px"
+              unoptimized
               onError={() => setImgError(true)}
               className="block h-full w-full object-cover"
             />

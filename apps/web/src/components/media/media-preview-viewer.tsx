@@ -230,6 +230,7 @@ export function MediaPreviewViewer({
         width={mediaWidth}
         height={mediaHeight}
         sizes="(max-width: 767px) 100vw, 540px"
+        unoptimized
         onError={() => {
           if (item.thumbnailUrl) markSrcFailed(item.thumbnailUrl);
         }}
@@ -245,6 +246,7 @@ export function MediaPreviewViewer({
         width={mediaWidth}
         height={mediaHeight}
         sizes="(max-width: 767px) 100vw, 540px"
+        unoptimized
         onError={() => markSrcFailed(imageSrc)}
         className="h-auto max-h-110 w-full rounded-xs object-contain"
       />

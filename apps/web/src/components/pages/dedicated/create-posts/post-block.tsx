@@ -192,6 +192,7 @@ export function PostBlock({
                 alt={block.media.name}
                 width={64}
                 height={64}
+                unoptimized
                 className="size-16 shrink-0 rounded-sm object-cover"
               />
             ) : null}
