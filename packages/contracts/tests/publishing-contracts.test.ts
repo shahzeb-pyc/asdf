@@ -458,15 +458,14 @@ describe('Publishing Engine Domain Contracts', () => {
 
   describe('Multi-Format 200k/Day Publishing Contracts (Spec 042)', () => {
     describe('PostFormatSchema', () => {
-      it('accepts all 5 valid post formats', () => {
-        const formats = ['text', 'image', 'reel', 'video', 'story'];
+      it('accepts all 6 valid post formats', () => {
+        const formats = ['text', 'image', 'reel', 'video', 'story', 'carousel'];
         for (const fmt of formats) {
           expect(PostFormatSchema.safeParse(fmt).success).toBe(true);
         }
       });
 
       it('rejects invalid post formats', () => {
-        expect(PostFormatSchema.safeParse('carousel').success).toBe(false);
         expect(PostFormatSchema.safeParse('audio').success).toBe(false);
         expect(PostFormatSchema.safeParse('').success).toBe(false);
       });
@@ -621,13 +620,15 @@ describe('Publishing Engine Domain Contracts', () => {
     });
 
     describe('getEligiblePostFormatsForMedia', () => {
-      it('returns eligible formats for images (image and story if <= 10MB)', () => {
+      it('returns eligible formats for images (image, story if <= 10MB, carousel)', () => {
         expect(getEligiblePostFormatsForMedia({ mediaType: 'image', fileSize: 2 * 1024 * 1024 })).toEqual([
           'image',
           'story',
+          'carousel',
         ]);
         expect(getEligiblePostFormatsForMedia({ mediaType: 'image', fileSize: 15 * 1024 * 1024 })).toEqual([
           'image',
+          'carousel',
         ]);
       });
 

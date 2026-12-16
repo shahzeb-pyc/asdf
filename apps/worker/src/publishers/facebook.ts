@@ -1,4 +1,6 @@
 import {
+  CAROUSEL_MAX_PHOTOS,
+  CAROUSEL_MIN_PHOTOS,
   destinationFbStatusMarker,
   evaluateGraphApiError,
   isPageGoneSignal,
@@ -131,11 +133,35 @@ function extractError(err: unknown): ExtractedError {
   // and the 200 "api access blocked" rule.
   const evaluation = code !== undefined ? evaluateGraphApiError(code, subcode, rawMessage) : null;
 
+  // Plain-object errors may still carry telemetry + a phase
+  // diagnostic in the FacebookGraphError shape — read them
+  // defensively so a body-less failure still settles with
+  // http_<status> and its diagnostic, never bare `unknown`.
+  // (Carousel helper errors arrive already wrapped as
+  // FacebookGraphError by fb-client.)
+  const rawDiagnostic = record.diagnostic as
+    | Record<string, unknown>
+    | undefined;
+  const diagnostic: FacebookPublishDiagnostic | undefined =
+    rawDiagnostic && typeof rawDiagnostic.phase === 'string'
+      ? {
+          phase: rawDiagnostic.phase as FacebookPublishDiagnostic['phase'],
+          ...(typeof rawDiagnostic.httpStatus === 'number'
+            ? { httpStatus: rawDiagnostic.httpStatus }
+            : {}),
+          ...(typeof rawDiagnostic.rawBody === 'string'
+            ? { rawBody: rawDiagnostic.rawBody }
+            : {}),
+        }
+      : undefined;
+  const telemetry = record.telemetry as GraphRateLimitTelemetry | undefined;
+
   return {
     code,
     subcode,
     message: rawMessage,
-    telemetry: undefined,
+    telemetry:
+      telemetry && typeof telemetry === 'object' ? telemetry : undefined,
     isAuthError: evaluation?.requiresReauth === true,
     isPermanentPolicyError: code === 368 && (subcode === 4854002 || subcode === 1404082 || subcode === 1404102),
     isPermanentClientError:
@@ -147,7 +173,7 @@ function extractError(err: unknown): ExtractedError {
       (code !== undefined && code >= 400 && code < 500 && evaluation?.requiresReauth !== true),
     isRateLimit:
       isRateLimitErrorCode(code, subcode) || (code === 368 && subcode !== 4854002 && subcode !== 1404082 && subcode !== 1404102),
-    diagnostic: undefined,
+    diagnostic,
   };
 }
 
@@ -340,7 +366,7 @@ function isPhotoStory(item: DatabaseUnifiedQueueItemRow): boolean {
 
 /**
  * Spec 293: whether this queue item asked for the AI content label.
- * Media formats only (image/reel/video) — a text or story item never
+ * Media formats only (image/reel/video/carousel) — a text or story item never
  * carries the flag (the enqueue boundary refuses it on text), and the
  * flag is the literal `true` in `platform_options`: absent, false, or
  * any other value means off, so old rows and malformed values can
@@ -429,11 +455,45 @@ export class FacebookPublisher implements Publisher {
     const format = resolveFacebookFormat(item);
     const effectiveMaxRetries = item.max_retries ?? 3;
 
-    let publishResult: { postId: string; telemetry?: GraphRateLimitTelemetry | undefined };
+    let publishResult: {
+      postId: string;
+      telemetry?: GraphRateLimitTelemetry | undefined;
+      carousel?:
+        | {
+            publishedPhotoCount: number;
+            failedPhotoIndexes: number[];
+            totalPhotoCount: number;
+          }
+        | undefined;
+    };
     try {
       publishResult = await this.dispatchByFormat(format, item, pageId, accessToken);
     } catch (err: unknown) {
       return this.failureOutcome(err, item.retry_count, effectiveMaxRetries);
+    }
+
+    // Spec 323 partial publish: dropped photos settle as
+    // published-with-warning (detail + warning text), terminal
+    // success — settle never re-queues the dropped photos.
+    let carouselWarning: string | undefined;
+    let carouselDetail: Record<string, unknown> | undefined;
+    if (
+      publishResult.carousel &&
+      publishResult.carousel.failedPhotoIndexes.length > 0
+    ) {
+      const { publishedPhotoCount, failedPhotoIndexes, totalPhotoCount } =
+        publishResult.carousel;
+      carouselWarning = `Published with ${publishedPhotoCount} of ${totalPhotoCount} photos — ${failedPhotoIndexes.length} ${failedPhotoIndexes.length === 1 ? 'photo' : 'photos'} could not be uploaded and ${failedPhotoIndexes.length === 1 ? 'was' : 'were'} left out.`;
+      carouselDetail = {
+        carousel: {
+          publishedPhotoCount,
+          failedPhotoIndexes,
+          totalPhotoCount,
+        },
+      };
+      console.error(
+        `[carousel] item=${item.id} post=${publishResult.postId} published ${publishedPhotoCount}/${totalPhotoCount} photos; dropped indexes ${failedPhotoIndexes.join(',')}`
+      );
     }
 
     // Spec 293: AI content label — the post is live, so the label
@@ -500,14 +560,17 @@ export class FacebookPublisher implements Publisher {
       status: 'published',
       externalPostId: publishResult.postId,
       ...(externalCommentId !== undefined ? { externalCommentId } : {}),
-      ...([aiLabelWarning, commentWarning].filter(Boolean).length > 0
+      ...([carouselWarning, aiLabelWarning, commentWarning].filter(Boolean)
+        .length > 0
         ? {
-            commentWarning: [aiLabelWarning, commentWarning]
+            commentWarning: [carouselWarning, aiLabelWarning, commentWarning]
               .filter(Boolean)
               .join(' '),
           }
         : {}),
-      ...(aiLabelDetail !== undefined ? { detail: aiLabelDetail } : {}),
+      ...(aiLabelDetail !== undefined || carouselDetail !== undefined
+        ? { detail: { ...carouselDetail, ...aiLabelDetail } }
+        : {}),
       ...(rateUsagePct !== undefined ? { rateUsagePct } : {}),
     };
   }
@@ -517,7 +580,17 @@ export class FacebookPublisher implements Publisher {
     item: DatabaseUnifiedQueueItemRow,
     pageId: string,
     accessToken: string
-  ): Promise<{ postId: string; telemetry?: GraphRateLimitTelemetry | undefined }> {
+  ): Promise<{
+    postId: string;
+    telemetry?: GraphRateLimitTelemetry | undefined;
+    carousel?:
+      | {
+          publishedPhotoCount: number;
+          failedPhotoIndexes: number[];
+          totalPhotoCount: number;
+        }
+      | undefined;
+  }> {
     const client = this.client;
     switch (format) {
       case 'text': {
@@ -601,9 +674,42 @@ export class FacebookPublisher implements Publisher {
         }
         throw new ValidationError('Facebook client does not support publishVideoStory');
       }
+      case 'carousel': {
+        // Spec 323: publish from the ordered list the consumer
+        // attached (queue_item_media is authoritative). A missing
+        // or short list fails LOUD — it never silently degrades
+        // to the primary photo mirrored on the row.
+        const media = item.carousel_media;
+        if (
+          !media ||
+          media.length < CAROUSEL_MIN_PHOTOS ||
+          media.length > CAROUSEL_MAX_PHOTOS
+        ) {
+          throw new ValidationError(
+            `Carousel queue item ${item.id} has ${media?.length ?? 0} photos in its media list; expected ${CAROUSEL_MIN_PHOTOS}–${CAROUSEL_MAX_PHOTOS}. Refusing to publish from the primary photo alone.`
+          );
+        }
+        if (typeof client.publishCarousel !== 'function') {
+          throw new ValidationError('Facebook client does not support publishCarousel');
+        }
+        const ordered = [...media].sort((a, b) => a.position - b.position);
+        const result = await client.publishCarousel({
+          pageId,
+          accessToken,
+          caption: item.caption,
+          photoUrls: ordered.map((photo) => photo.media_url),
+        });
+        return {
+          postId: result.postId,
+          ...(result.telemetry ? { telemetry: result.telemetry } : {}),
+          carousel: {
+            publishedPhotoCount: result.publishedPhotoCount,
+            failedPhotoIndexes: result.failedPhotoIndexes,
+            totalPhotoCount: ordered.length,
+          },
+        };
+      }
       default: {
-        // Includes `carousel`: the old dispatcher's format set had no
-        // carousel path and fell through to this same validation error.
         throw new ValidationError(`Unsupported post format: ${String(format)}`);
       }
     }

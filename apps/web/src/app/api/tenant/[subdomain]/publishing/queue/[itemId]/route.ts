@@ -180,7 +180,8 @@ function buildQueueItemResponse(
   row: UnifiedItemRow,
   userId: string,
   mediaRecord: QueueMediaRecord | null,
-  formatOverride?: PostFormat
+  formatOverride?: PostFormat,
+  carouselMediaCount?: number
 ) {
   // Post-owned rows (media_item_id NULL) have no joined media
   // record, so the PATCH response used to omit `media` entirely
@@ -207,6 +208,14 @@ function buildQueueItemResponse(
     postFormat:
       formatOverride ??
       unifiedQueueRowToPostFormat(row.kind, row.platform_format),
+    // Spec 323: carousel photo count (counted by the caller from
+    // queue_item_media); 1 for single-media, 0 for text.
+    mediaCount:
+      row.kind === 'carousel'
+        ? (carouselMediaCount ?? 0)
+        : mediaRecord || fallbackMedia || row.media_item_id || row.media_url
+          ? 1
+          : 0,
     linkUrl: row.link_url ?? null,
     scheduledTime: new Date(row.scheduled_time as string).toISOString(),
     caption: row.caption ?? '',
@@ -327,6 +336,21 @@ export async function handleUpdateQueueItem(
     const existingFormat = unifiedQueueRowToPostFormat(existing.kind, existing.platform_format);
     const newCaption = parsed.data.caption ?? existing.caption ?? '';
     const newPostFormat = (parsed.data.postFormat ?? existingFormat) as PostFormat;
+    // Spec 323 edit lock: see the Supabase branch below.
+    if (
+      parsed.data.postFormat &&
+      parsed.data.postFormat !== existingFormat &&
+      (existingFormat === 'carousel' || parsed.data.postFormat === 'carousel')
+    ) {
+      return NextResponse.json(
+        {
+          error: 'INVALID_REQUEST',
+          message:
+            'A carousel post cannot change format. Delete it and create a new post instead.',
+        },
+        { status: 400 }
+      );
+    }
     // R13, resolved-format half: the schema guard covers edits
     // that change the format to reel; this covers edits that leave
     // the format untouched on an existing reel.
@@ -418,7 +442,21 @@ export async function handleUpdateQueueItem(
     // Best-effort/log-loud inside the helper; never fails the edit.
     await refreshDestinationUnmatchedFlag(dbClient, updated.destination_id);
 
-    const validated = buildQueueItemResponse(updated, ownerId, mediaRecord, newPostFormat);
+    let carouselMediaCount: number | undefined;
+    if (updated.kind === 'carousel') {
+      const countRows = (await dbClient.query(
+        `SELECT COUNT(*) AS cnt FROM queue_item_media WHERE queue_item_id = $1`,
+        [updated.id]
+      )) as Record<string, unknown>[];
+      carouselMediaCount = Number(countRows?.[0]?.cnt ?? 0);
+    }
+    const validated = buildQueueItemResponse(
+      updated,
+      ownerId,
+      mediaRecord,
+      newPostFormat,
+      carouselMediaCount
+    );
     return NextResponse.json(validated, { status: 200 });
   }
 
@@ -466,6 +504,25 @@ export async function handleUpdateQueueItem(
   const existingFormat = unifiedQueueRowToPostFormat(existing.kind, existing.platform_format);
   const newCaption = parsed.data.caption ?? existing.caption ?? '';
   const newPostFormat = (parsed.data.postFormat ?? existingFormat) as PostFormat;
+  // Spec 323 edit lock: a carousel's media list is fixed at
+  // enqueue, so its format cannot change to or from carousel
+  // here — caption/first-comment edits stay allowed. Changing
+  // kind without the list would queue a carousel with no photos
+  // (or orphan the list), so refuse loud.
+  if (
+    parsed.data.postFormat &&
+    parsed.data.postFormat !== existingFormat &&
+    (existingFormat === 'carousel' || parsed.data.postFormat === 'carousel')
+  ) {
+    return NextResponse.json(
+      {
+        error: 'INVALID_REQUEST',
+        message:
+          'A carousel post cannot change format. Delete it and create a new post instead.',
+      },
+      { status: 400 }
+    );
+  }
   // R13, resolved-format half (see the legacy branch).
   if (newPostFormat === 'reel' && newCaption.length > 2200) {
     return NextResponse.json(
@@ -552,11 +609,20 @@ export async function handleUpdateQueueItem(
   // R25: see the legacy branch — best-effort, never fails the edit.
   await refreshDestinationUnmatchedFlag(supabase, updated.destination_id);
 
+  let carouselMediaCount: number | undefined;
+  if ((updated as UnifiedItemRow).kind === 'carousel') {
+    const { count } = await supabase
+      .from('queue_item_media')
+      .select('id', { head: true, count: 'exact' })
+      .eq('queue_item_id', updated.id);
+    carouselMediaCount = count ?? 0;
+  }
   const validated = buildQueueItemResponse(
     updated as UnifiedItemRow,
     ownerId,
     mediaRecord,
-    newPostFormat
+    newPostFormat,
+    carouselMediaCount
   );
   return NextResponse.json(validated, { status: 200 });
 }
@@ -604,6 +670,24 @@ export async function handleDeleteQueueItem(
       );
     }
 
+    // Spec 323: a carousel's photo keys live in queue_item_media
+    // (cascade-deleted with the item) — collect them BEFORE the
+    // delete so their post-owned bytes can be cleaned up too.
+    // Best-effort: a failed read (e.g. pre-migration table) never
+    // blocks the delete, it is logged.
+    let carouselKeys: string[] = [];
+    try {
+      const mediaRows = (await dbClient.query(
+        `SELECT media_storage_key FROM queue_item_media WHERE queue_item_id = $1`,
+        [itemId]
+      )) as Record<string, unknown>[];
+      carouselKeys = (mediaRows || [])
+        .map((row) => row.media_storage_key)
+        .filter((key): key is string => typeof key === 'string');
+    } catch (err) {
+      console.error('Failed to read carousel media keys before delete:', err);
+    }
+
     // Delete item
     await dbClient.query(
       `DELETE FROM queue_items WHERE id = $1 AND workspace_id = $2`,
@@ -624,13 +708,19 @@ export async function handleDeleteQueueItem(
     {
       const cleanupStorage = resolveCleanupStorage(storageService);
       if (cleanupStorage) {
-        await deletePostOwnedBytesBestEffort(
-          cleanupStorage,
-          session.userId,
-          typeof existing.media_storage_key === 'string'
-            ? existing.media_storage_key
-            : null
-        );
+        // Primary key plus every carousel photo key (position 0
+        // duplicates the primary — deduped).
+        const keys = new Set<string>(carouselKeys);
+        if (typeof existing.media_storage_key === 'string') {
+          keys.add(existing.media_storage_key);
+        }
+        for (const key of keys) {
+          await deletePostOwnedBytesBestEffort(
+            cleanupStorage,
+            session.userId,
+            key
+          );
+        }
       }
     }
 
@@ -668,6 +758,26 @@ export async function handleDeleteQueueItem(
     );
   }
 
+  // Spec 323: collect carousel photo keys before the cascade
+  // delete removes their rows (see the legacy branch).
+  let carouselKeys: string[] = [];
+  {
+    const { data: mediaRows, error: mediaErr } = await supabase
+      .from('queue_item_media')
+      .select('media_storage_key')
+      .eq('queue_item_id', itemId)
+      .limit(10);
+    if (mediaErr) {
+      console.error('Failed to read carousel media keys before delete:', mediaErr);
+    } else {
+      carouselKeys = ((mediaRows || []) as Array<{
+        media_storage_key: string | null;
+      }>)
+        .map((row) => row.media_storage_key)
+        .filter((key): key is string => typeof key === 'string');
+    }
+  }
+
   const { error: deleteErr } = await supabase
     .from('queue_items')
     .delete()
@@ -688,13 +798,17 @@ export async function handleDeleteQueueItem(
   {
     const cleanupStorage = resolveCleanupStorage(storageService);
     if (cleanupStorage) {
-      await deletePostOwnedBytesBestEffort(
-        cleanupStorage,
-        session.userId,
-        typeof existing.media_storage_key === 'string'
-          ? existing.media_storage_key
-          : null
-      );
+      const keys = new Set<string>(carouselKeys);
+      if (typeof existing.media_storage_key === 'string') {
+        keys.add(existing.media_storage_key);
+      }
+      for (const key of keys) {
+        await deletePostOwnedBytesBestEffort(
+          cleanupStorage,
+          session.userId,
+          key
+        );
+      }
     }
   }
 

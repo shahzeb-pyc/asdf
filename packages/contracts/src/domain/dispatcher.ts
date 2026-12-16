@@ -150,6 +150,26 @@ export interface IFacebookPublishClient {
   }): Promise<{ postId: string; telemetry?: GraphRateLimitTelemetry | undefined }>;
 
   /**
+   * Publishes a multi-photo (carousel) feed post from stored
+   * photo URLs (spec 323), through the shared
+   * `publishFacebookCarouselPost` helper: unpublished uploads
+   * (retryable), partial-drop of failed photos, single-attempt
+   * feed commit. `failedPhotoIndexes` names the dropped photos
+   * so the publisher can settle published-with-warning.
+   */
+  publishCarousel?(params: {
+    pageId: string;
+    accessToken: string;
+    caption: string;
+    photoUrls: string[];
+  }): Promise<{
+    postId: string;
+    publishedPhotoCount: number;
+    failedPhotoIndexes: number[];
+    telemetry?: GraphRateLimitTelemetry | undefined;
+  }>;
+
+  /**
    * Posts an automated first comment
    */
   postComment(params: {

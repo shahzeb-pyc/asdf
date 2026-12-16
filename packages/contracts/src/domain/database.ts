@@ -275,6 +275,29 @@ export interface DatabasePostingSlotRow {
 }
 
 /**
+ * One ordered photo of a carousel queue item (`queue_item_media`,
+ * spec 323 §3). Post-owned bytes, exactly like a single-media
+ * post's primary media: library photos are copied at enqueue,
+ * staged uploads adopted, and there is deliberately NO
+ * `media_items` FK — a library delete can never break a queued
+ * carousel. `position` is the publish order (0-based, unique per
+ * item).
+ */
+export const DatabaseQueueItemMediaRowSchema = z.object({
+  id: z.string().uuid(),
+  queue_item_id: z.string().uuid(),
+  position: z.number().int().nonnegative(),
+  media_url: z.string().min(1),
+  media_storage_key: z.string().max(500).nullable(),
+  thumbnail_url: z.string().nullable(),
+  created_at: z.string().datetime({ offset: true }),
+});
+
+export type DatabaseQueueItemMediaRow = z.infer<
+  typeof DatabaseQueueItemMediaRowSchema
+>;
+
+/**
  * Runtime schema for a unified `queue_items` row (migration
  * 20261022120000 §4e). Snake-case keys mirror the real table exactly.
  * Note the drift this guards: the unified status vocabulary has NO
@@ -328,6 +351,15 @@ export const DatabaseUnifiedQueueItemRowSchema = z
     external_comment_id: z.string().max(255).nullable(),
     created_at: z.string().datetime({ offset: true }),
     updated_at: z.string().datetime({ offset: true }),
+    // Spec 323: the ordered photo list of a carousel item,
+    // attached by the worker consumer from `queue_item_media`
+    // before publishing (the table is authoritative for what
+    // publishes; the row's primary media fields mirror position
+    // 0 for existing consumers). Absent on every other kind and
+    // on rows loaded without the list — a carousel reaching the
+    // publisher without it fails loud, never degrades to the
+    // primary photo.
+    carousel_media: z.array(DatabaseQueueItemMediaRowSchema).optional(),
   })
   // Boundary correction (spec 139 B15): `.passthrough()` — see the
   // social_accounts schema above.
@@ -363,6 +395,34 @@ export interface DatabaseUnifiedPublishLogRow {
 export interface ClaimedUnifiedQueueItemRpcResult {
   id: string;
   destination_id: string;
+}
+
+/**
+ * Arguments for `enqueue_carousel_queue_item` (spec 323 §3): one
+ * RPC inserts the carousel queue item (queue_seq next, status
+ * queued, primary media mirroring photo 0) and every
+ * `queue_item_media` row in ONE transaction, returning the item
+ * row — a claim can therefore never observe a carousel without
+ * its photos. `p_media` is the ordered photo list (2–10 entries,
+ * validated again inside the RPC).
+ */
+export interface EnqueueCarouselQueueItemArgs {
+  p_workspace_id: string;
+  p_destination_id: string;
+  p_platform: Platform;
+  p_caption: string;
+  p_title: string | null;
+  p_first_comment: string | null;
+  p_link_url: string | null;
+  p_platform_options: Record<string, unknown>;
+  p_scheduled_time: string | null;
+  p_slot_id: string | null;
+  p_idempotency_key: string | null;
+  p_media: Array<{
+    media_url: string;
+    media_storage_key: string | null;
+    thumbnail_url: string | null;
+  }>;
 }
 
 /**
@@ -555,6 +615,15 @@ export interface Database {
         };
         Update: Partial<DatabaseUnifiedQueueItemRow>;
       };
+      queue_item_media: {
+        Row: DatabaseQueueItemMediaRow;
+        Insert: Partial<DatabaseQueueItemMediaRow> & {
+          queue_item_id: string;
+          position: number;
+          media_url: string;
+        };
+        Update: Partial<DatabaseQueueItemMediaRow>;
+      };
       publish_logs: {
         Row: DatabaseUnifiedPublishLogRow;
         Insert: Partial<DatabaseUnifiedPublishLogRow> & {
@@ -570,6 +639,10 @@ export interface Database {
       claim_due_queue_items: {
         Args: ClaimDueQueueItemsUnifiedArgs;
         Returns: ClaimedUnifiedQueueItemRpcResult[];
+      };
+      enqueue_carousel_queue_item: {
+        Args: EnqueueCarouselQueueItemArgs;
+        Returns: DatabaseUnifiedQueueItemRow;
       };
       settle_queue_item_outcome: {
         Args: SettleQueueItemOutcomeUnifiedArgs;

@@ -26,7 +26,9 @@ import {
   fetchDestinationSlots,
   fetchOwnedMedia,
   findQueueItemByIdempotencyKey,
+  insertCarouselDestinationQueueItem,
   insertDestinationQueueItem,
+  type CarouselQueueMediaRow,
   type OwnedMediaRow,
 } from '@/lib/publishing/destination-enqueue';
 import {
@@ -364,12 +366,7 @@ export async function handleDestinationEnqueue(
       facts.durationSeconds
     );
     const postFormat =
-      effectivePlatformFormat === 'reel'
-        ? 'reel'
-        : data.kind === 'text' || data.kind === 'image' || data.kind === 'video' || data.kind === 'story'
-          ? data.kind
-          : null;
-    if (postFormat === null) return { error: 'Unsupported post format: carousel', effectivePlatformFormat };
+      effectivePlatformFormat === 'reel' ? 'reel' : data.kind;
     const eligibility = validatePostFormatEligibility({
       postFormat,
       caption: data.caption,
@@ -394,6 +391,127 @@ export async function handleDestinationEnqueue(
   // the eligibility check below, in whichever media branch runs).
   let resolvedPlatformFormat: string | null = data.platformFormat ?? null;
   let primaryMedia: OwnedMediaRow | null = null;
+
+  // Carousel photos (spec 323, Facebook only — the contract
+  // refuses carouselMedia elsewhere, and the destination platform
+  // was already matched to the request above; this guard is the
+  // route's own defence). EVERY photo is validated before any
+  // copy or row: library photos must be owned images, staged
+  // photos must be the caller's own staging keys that still
+  // exist, and eligibility (image rules) runs per photo. Order
+  // is publish order and is preserved exactly.
+  type CarouselPhotoPlan =
+    | { source: 'library'; row: OwnedMediaRow }
+    | { source: 'staged'; storageKey: string };
+  let carouselPlan: CarouselPhotoPlan[] | null = null;
+  if (data.carouselMedia) {
+    if (destination.platform !== 'facebook') {
+      return NextResponse.json(
+        {
+          error: 'CAROUSEL_FACEBOOK_ONLY',
+          message: 'Carousel posts are only supported for Facebook here.',
+        },
+        { status: 400 }
+      );
+    }
+    const libraryIds = data.carouselMedia
+      .filter((entry) => entry.source === 'library')
+      .map((entry) => (entry as { mediaItemId: string }).mediaItemId);
+    const libraryRows =
+      libraryIds.length > 0
+        ? await fetchOwnedMedia(client, session.userId, libraryIds)
+        : [];
+    const libraryById = new Map(libraryRows.map((row) => [row.id, row]));
+    if (libraryIds.some((id) => !libraryById.has(id))) {
+      return NextResponse.json({ error: 'Media not found' }, { status: 404 });
+    }
+    const plan: CarouselPhotoPlan[] = [];
+    for (const entry of data.carouselMedia) {
+      if (entry.source === 'library') {
+        const row = libraryById.get(entry.mediaItemId) as OwnedMediaRow;
+        if (row.media_type !== 'image') {
+          return NextResponse.json(
+            {
+              error: 'INVALID_FORMAT',
+              message: 'Carousel photos must be images, not videos.',
+            },
+            { status: 400 }
+          );
+        }
+        const { error: eligibilityError } = facebookEligibilityError({
+          mediaType: 'image',
+          fileSize: typeof row.file_size === 'number' ? row.file_size : null,
+          durationSeconds: null,
+          aspectRatio: row.aspect_ratio ?? null,
+        });
+        if (eligibilityError) {
+          return NextResponse.json(
+            { error: 'INVALID_FORMAT', message: eligibilityError },
+            { status: 400 }
+          );
+        }
+        plan.push({ source: 'library', row });
+      } else {
+        if (!isPostStagingStorageKey(session.userId, entry.storageKey)) {
+          return NextResponse.json(
+            {
+              error: 'INVALID_STAGED_MEDIA',
+              message: 'The staged media key does not belong to this user.',
+            },
+            { status: 400 }
+          );
+        }
+        // A staged video can never join a carousel: the contract
+        // entry carries no media type, so a video-extension key
+        // is refused here instead of queueing a photo Facebook
+        // will reject at publish.
+        if (/\.(mp4|mov|webm|mkv|avi)$/i.test(entry.storageKey)) {
+          return NextResponse.json(
+            {
+              error: 'INVALID_FORMAT',
+              message: 'Carousel photos must be images, not videos.',
+            },
+            { status: 400 }
+          );
+        }
+        const checkStorage = storageService ?? getStorageService();
+        const found = await checkStorage.listObjects({
+          prefix: entry.storageKey,
+          maxKeys: 1,
+        });
+        if (!found.some((foundEntry) => foundEntry.key === entry.storageKey)) {
+          return NextResponse.json(
+            {
+              error: 'STAGED_MEDIA_NOT_FOUND',
+              message:
+                'This upload is no longer available — it may have been cleaned up. Please upload it again.',
+            },
+            { status: 400 }
+          );
+        }
+        const { error: eligibilityError } = facebookEligibilityError({
+          mediaType: 'image',
+          fileSize:
+            typeof entry.fileSize === 'number' ? entry.fileSize : null,
+          durationSeconds: null,
+          aspectRatio: entry.aspectRatio ?? null,
+        });
+        if (eligibilityError) {
+          return NextResponse.json(
+            { error: 'INVALID_FORMAT', message: eligibilityError },
+            { status: 400 }
+          );
+        }
+        plan.push({ source: 'staged', storageKey: entry.storageKey });
+      }
+    }
+    carouselPlan = plan;
+    // The primary media mirrors photo 0 for existing consumers;
+    // a staged first photo has no library row.
+    const first = plan[0];
+    primaryMedia = first?.source === 'library' ? first.row : null;
+  }
+
   if (data.mediaItemIds.length > 0) {
     const mediaRows = await fetchOwnedMedia(client, session.userId, data.mediaItemIds);
     if (mediaRows.length !== data.mediaItemIds.length) {
@@ -609,8 +727,71 @@ export async function handleDestinationEnqueue(
   // destinations keep the historical library-linked row.
   let postOwnedMedia: { url: string; storageKey: string } | null = null;
   let copiedKey: string | null = null;
+  // Spec 323: every library copy made for a carousel, for the
+  // all-or-nothing cleanup below.
+  const copiedCarouselKeys: string[] = [];
+  let resolvedCarouselMedia: CarouselQueueMediaRow[] | null = null;
   let resolvedStorage: IStorageServiceWithCopy | null = null;
-  if (destination.platform === 'facebook') {
+  if (destination.platform === 'facebook' && carouselPlan !== null) {
+    // Copy library photos to post-owned keys, adopt staged keys
+    // as-is, in publish order. All-or-nothing — a copy failure
+    // removes the copies already made and fails loud with no row
+    // written — a carousel never queues with a photo missing.
+    resolvedStorage = storageService ?? getStorageService();
+    const resolved: CarouselQueueMediaRow[] = [];
+    try {
+      for (const photo of carouselPlan) {
+        if (photo.source === 'staged') {
+          resolved.push({
+            mediaUrl: resolvedStorage.getPublicUrl(photo.storageKey),
+            mediaStorageKey: photo.storageKey,
+            thumbnailUrl: null,
+          });
+        } else {
+          if (!photo.row.storage_key) {
+            throw new Error(
+              `Library photo ${photo.row.id} has no storage key to copy`
+            );
+          }
+          const copied = await copyLibraryMediaToPostOwned(
+            resolvedStorage,
+            session.userId,
+            photo.row.storage_key
+          );
+          copiedCarouselKeys.push(copied.storageKey);
+          resolved.push({
+            mediaUrl: copied.url,
+            mediaStorageKey: copied.storageKey,
+            thumbnailUrl: photo.row.thumbnail_url ?? null,
+          });
+        }
+      }
+    } catch (err) {
+      console.error('Failed to copy carousel library media to post-owned storage:', err);
+      for (const key of copiedCarouselKeys) {
+        try {
+          await resolvedStorage.deleteObject(key);
+        } catch (cleanupErr) {
+          console.error(`Failed to clean up post-owned copy ${key}:`, cleanupErr);
+        }
+      }
+      return NextResponse.json(
+        {
+          error: 'MEDIA_COPY_FAILED',
+          message: 'Could not prepare the post media. Please try again.',
+        },
+        { status: 500 }
+      );
+    }
+    resolvedCarouselMedia = resolved;
+    // Primary mirrors photo 0 (the list table stays authoritative
+    // for what publishes).
+    const firstPhoto = resolved[0] as CarouselQueueMediaRow;
+    postOwnedMedia = {
+      url: firstPhoto.mediaUrl,
+      storageKey: firstPhoto.mediaStorageKey as string,
+    };
+  } else if (destination.platform === 'facebook') {
     if (stagedMedia !== null) {
       resolvedStorage = storageService ?? getStorageService();
       postOwnedMedia = {
@@ -648,11 +829,17 @@ export async function handleDestinationEnqueue(
   // logged, never fatal. The loser's key is its own fresh UUID, so
   // deleting it can never touch the winner's row.
   const cleanupCopiedKey = async () => {
-    if (copiedKey && resolvedStorage) {
-      try {
-        await resolvedStorage.deleteObject(copiedKey);
-      } catch (err) {
-        console.error(`Failed to clean up post-owned copy ${copiedKey}:`, err);
+    const keys = [
+      ...(copiedKey ? [copiedKey] : []),
+      ...copiedCarouselKeys,
+    ];
+    if (resolvedStorage) {
+      for (const key of keys) {
+        try {
+          await resolvedStorage.deleteObject(key);
+        } catch (err) {
+          console.error(`Failed to clean up post-owned copy ${key}:`, err);
+        }
       }
     }
   };
@@ -687,7 +874,7 @@ export async function handleDestinationEnqueue(
     }
   }
 
-  const created = await insertDestinationQueueItem(client, {
+  const insertInput = {
     workspaceId,
     destinationId: destination.id,
     platform: destination.platform,
@@ -704,7 +891,14 @@ export async function handleDestinationEnqueue(
     scheduledTime,
     slotId,
     idempotencyKey: idempotencyScope?.key ?? null,
-  });
+  };
+  const created =
+    resolvedCarouselMedia !== null
+      ? await insertCarouselDestinationQueueItem(client, {
+          ...insertInput,
+          carouselMedia: resolvedCarouselMedia,
+        })
+      : await insertDestinationQueueItem(client, insertInput);
 
   if (!created) {
     // The insert definitively did not happen, so the claim can be

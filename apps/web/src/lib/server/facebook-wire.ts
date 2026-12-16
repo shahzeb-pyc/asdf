@@ -230,6 +230,8 @@ export function unifiedQueueRowToPostFormat(
       return 'image';
     case 'story':
       return 'story';
+    case 'carousel':
+      return 'carousel';
     case 'text':
       return 'text';
     default:
@@ -239,13 +241,14 @@ export function unifiedQueueRowToPostFormat(
 
 /** Inverse of the composer enqueue format mapping (format → kind + platform_format). */
 export function wireFormatToUnifiedKind(format: PostFormat): {
-  kind: 'text' | 'image' | 'video' | 'story';
+  kind: 'text' | 'image' | 'video' | 'story' | 'carousel';
   platformFormat: string | null;
 } {
   if (format === 'reel') return { kind: 'video', platformFormat: 'reel' };
   if (format === 'video') return { kind: 'video', platformFormat: null };
   if (format === 'image') return { kind: 'image', platformFormat: null };
   if (format === 'story') return { kind: 'story', platformFormat: null };
+  if (format === 'carousel') return { kind: 'carousel', platformFormat: null };
   return { kind: 'text', platformFormat: null };
 }
 

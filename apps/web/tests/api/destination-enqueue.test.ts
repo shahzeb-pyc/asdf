@@ -78,6 +78,13 @@ class FakeDb {
   media = new Map<string, MediaRow>();
   slots: SlotRow[] = [];
   queueItems: QueueItemRow[] = [];
+  queueItemMedia: Array<{
+    queue_item_id: string;
+    position: number;
+    media_url: string;
+    media_storage_key: string | null;
+    thumbnail_url: string | null;
+  }> = [];
   private seq = 0;
   idempotencyKeys: Array<{
     workspace_id: string;
@@ -240,6 +247,23 @@ class FakeDb {
       created_at: new Date().toISOString(),
     };
     this.queueItems.push(row);
+    // Spec 323 carousel CTE: params[16] is the ordered media JSON.
+    if (typeof params[16] === 'string') {
+      const media = JSON.parse(params[16]) as Array<{
+        media_url: string;
+        media_storage_key: string | null;
+        thumbnail_url: string | null;
+      }>;
+      media.forEach((photo, position) => {
+        this.queueItemMedia.push({
+          queue_item_id: row.id,
+          position,
+          media_url: photo.media_url,
+          media_storage_key: photo.media_storage_key,
+          thumbnail_url: photo.thumbnail_url,
+        });
+      });
+    }
     return row;
   }
 }
@@ -818,7 +842,7 @@ describe('destination enqueue — expired-account gate (BG1)', () => {
   });
 });
 
-describe('destination enqueue — facebook format gates (K6, K7)', () => {
+describe('destination enqueue — facebook format gates (K6)', () => {
   const fbDestinationId = 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb';
   const longVideoId = '10101010-1010-4101-a010-101010101010';
   const shortVideoId = '20202020-2020-4202-a020-202020202020';
@@ -874,7 +898,7 @@ describe('destination enqueue — facebook format gates (K6, K7)', () => {
     });
   }
 
-  it('K7: refuses a Facebook carousel at enqueue with the worker error', async () => {
+  it('refuses a Facebook carousel without its carouselMedia photo list', async () => {
     seedFacebookMedia();
     const res = await enqueue({
       platform: 'facebook',
@@ -885,7 +909,7 @@ describe('destination enqueue — facebook format gates (K6, K7)', () => {
       intent: 'queue',
     });
     expect(res.status).toBe(400);
-    expect(JSON.stringify(await res.json())).toContain('Unsupported post format: carousel');
+    expect(JSON.stringify(await res.json())).toContain('carouselMedia');
     expect(db.queueItems).toHaveLength(0);
   });
 
@@ -1300,5 +1324,246 @@ describe('destination enqueue — media/posting separation', () => {
         k.startsWith(`users/${userId}/post-media/`)
       )
     ).toBe(true);
+  });
+});
+
+describe('destination enqueue — Facebook carousel (spec 323)', () => {
+  const fbDestinationId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  const photoBId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+  const stagedPhotoKey = `users/${userId}/post-staging/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/staged.jpg`;
+
+  function seedCarousel() {
+    db.destinations.set(fbDestinationId, {
+      id: fbDestinationId,
+      workspace_id: workspaceId,
+      platform: 'facebook',
+      timezone: 'UTC',
+      status: 'active',
+      account_id: 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+      account_status: 'active',
+      account_token_expires_at: '2999-01-01T00:00:00.000Z',
+    });
+    db.media.set(photoBId, {
+      id: photoBId,
+      user_id: userId,
+      media_type: 'image',
+      url: 'https://cdn.example.com/photo-b.jpg',
+      storage_key: 'media/photo-b.jpg',
+    });
+  }
+
+  async function seedStagedPhoto() {
+    await storage.putObject({
+      key: stagedPhotoKey,
+      body: new Uint8Array([1]),
+      contentType: 'image/jpeg',
+    });
+  }
+
+  const mixedBody = () => ({
+    platform: 'facebook',
+    destinationId: fbDestinationId,
+    kind: 'carousel',
+    caption: 'Three photos',
+    firstComment: 'First!',
+    platformOptions: { isAiGenerated: true },
+    carouselMedia: [
+      { source: 'library', mediaItemId: imageMediaId },
+      { source: 'staged', storageKey: stagedPhotoKey, fileSize: 2048 },
+      { source: 'library', mediaItemId: photoBId },
+    ],
+    intent: 'queue',
+  });
+
+  it('queues a mixed-source carousel in order, post-owned, primary = first photo', async () => {
+    seedCarousel();
+    await seedStagedPhoto();
+    const res = await enqueue(mixedBody());
+    expect(res.status).toBe(201);
+    const payload = (await res.json()) as { kind: string };
+    expect(payload.kind).toBe('carousel');
+
+    expect(db.queueItems).toHaveLength(1);
+    const row = db.queueItems[0]!;
+    expect(row.kind).toBe('carousel');
+    expect(row.media_item_id).toBeNull();
+    expect(row.first_comment).toBe('First!');
+    expect(JSON.parse(row.platform_options)).toEqual({ isAiGenerated: true });
+
+    // Ordered list rows: library copies under post-media, the
+    // staged photo adopted as-is, order preserved.
+    expect(db.queueItemMedia).toHaveLength(3);
+    const [first, second, third] = db.queueItemMedia;
+    expect(first!.position).toBe(0);
+    expect(first!.media_storage_key).toMatch(
+      new RegExp(`^users/${userId}/post-media/`)
+    );
+    expect(second!.position).toBe(1);
+    expect(second!.media_storage_key).toBe(stagedPhotoKey);
+    expect(second!.media_url).toBe(storage.getPublicUrl(stagedPhotoKey));
+    expect(third!.position).toBe(2);
+    expect(third!.media_storage_key).toMatch(
+      new RegExp(`^users/${userId}/post-media/`)
+    );
+    expect(first!.media_storage_key).not.toBe(third!.media_storage_key);
+    // Primary mirrors photo 0.
+    expect(row.media_url).toBe(first!.media_url);
+    expect(row.media_storage_key).toBe(first!.media_storage_key);
+    // Library bytes were copied, not moved.
+    expect(storage.uploadedObjects.has('media/photo.jpg')).toBe(true);
+    expect(storage.uploadedObjects.has('media/photo-b.jpg')).toBe(true);
+  });
+
+  it('refuses a video library photo in the list', async () => {
+    seedCarousel();
+    const res = await enqueue({
+      ...mixedBody(),
+      carouselMedia: [
+        { source: 'library', mediaItemId: imageMediaId },
+        { source: 'library', mediaItemId: videoMediaId },
+      ],
+    });
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(await res.json())).toContain('must be images');
+    expect(db.queueItems).toHaveLength(0);
+    expect(db.queueItemMedia).toHaveLength(0);
+  });
+
+  it('refuses an unowned library photo', async () => {
+    seedCarousel();
+    const res = await enqueue({
+      ...mixedBody(),
+      carouselMedia: [
+        { source: 'library', mediaItemId: imageMediaId },
+        { source: 'library', mediaItemId: foreignMediaId },
+      ],
+    });
+    expect(res.status).toBe(404);
+    expect(db.queueItems).toHaveLength(0);
+  });
+
+  it("refuses a staged key under another user's prefix", async () => {
+    seedCarousel();
+    const res = await enqueue({
+      ...mixedBody(),
+      carouselMedia: [
+        { source: 'library', mediaItemId: imageMediaId },
+        {
+          source: 'staged',
+          storageKey: `users/${otherUserId}/post-staging/x/photo.jpg`,
+        },
+      ],
+    });
+    expect(res.status).toBe(400);
+    expect(db.queueItems).toHaveLength(0);
+  });
+
+  it('refuses a staged photo whose bytes are gone', async () => {
+    seedCarousel();
+    // Deliberately do not seed the staged bytes.
+    const res = await enqueue(mixedBody());
+    expect(res.status).toBe(400);
+    const payload = (await res.json()) as { error: string };
+    expect(payload.error).toBe('STAGED_MEDIA_NOT_FOUND');
+    expect(db.queueItems).toHaveLength(0);
+  });
+
+  it('refuses a staged video in the list', async () => {
+    seedCarousel();
+    const res = await enqueue({
+      ...mixedBody(),
+      carouselMedia: [
+        { source: 'library', mediaItemId: imageMediaId },
+        {
+          source: 'staged',
+          storageKey: `users/${userId}/post-staging/x/clip.mp4`,
+        },
+      ],
+    });
+    expect(res.status).toBe(400);
+    expect(db.queueItems).toHaveLength(0);
+  });
+
+  it('refuses carouselMedia for a non-Facebook destination', async () => {
+    seedCarousel();
+    const res = await enqueue({
+      platform: 'instagram',
+      destinationId: igDestinationId,
+      kind: 'carousel',
+      caption: 'Nope',
+      carouselMedia: [
+        { source: 'library', mediaItemId: imageMediaId },
+        { source: 'library', mediaItemId: photoBId },
+      ],
+      platformOptions: {
+        carouselItems: [
+          { mediaUrl: 'https://cdn.example.com/a.jpg', mediaType: 'image' },
+          { mediaUrl: 'https://cdn.example.com/b.jpg', mediaType: 'image' },
+        ],
+      },
+      intent: 'queue',
+    });
+    expect(res.status).toBe(400);
+    expect(db.queueItems).toHaveLength(0);
+  });
+
+  it('copy failure cleans up copies already made and writes no row', async () => {
+    seedCarousel();
+    await seedStagedPhoto();
+    // Empty storage override: the first library copy has no
+    // source bytes and fails. Seed ONLY the staged photo and the
+    // first library photo, so copy 1 succeeds and copy 2 fails —
+    // copy 1 must be removed (all-or-nothing).
+    const partial = new MockStorageProvider();
+    await partial.putObject({
+      key: stagedPhotoKey,
+      body: new Uint8Array([1]),
+      contentType: 'image/jpeg',
+    });
+    await partial.putObject({
+      key: 'media/photo.jpg',
+      body: new Uint8Array([1]),
+      contentType: 'image/jpeg',
+    });
+    const res = await enqueue(mixedBody(), undefined, partial);
+    expect(res.status).toBe(500);
+    const payload = (await res.json()) as { error: string };
+    expect(payload.error).toBe('MEDIA_COPY_FAILED');
+    expect(db.queueItems).toHaveLength(0);
+    expect(db.queueItemMedia).toHaveLength(0);
+    const postMediaKeys = [...partial.uploadedObjects.keys()].filter((k) =>
+      k.startsWith(`users/${userId}/post-media/`)
+    );
+    expect(postMediaKeys).toHaveLength(0);
+    expect(
+      [...partial.deletedKeys].some((k) =>
+        k.startsWith(`users/${userId}/post-media/`)
+      )
+    ).toBe(true);
+    // The staged photo is the user's upload — never deleted here.
+    expect(partial.uploadedObjects.has(stagedPhotoKey)).toBe(true);
+  });
+
+  it('idempotent replay returns the original carousel without re-copying', async () => {
+    seedCarousel();
+    await seedStagedPhoto();
+    const key = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1';
+    const first = await enqueue(mixedBody(), undefined, undefined, key);
+    expect(first.status).toBe(201);
+    const firstJson = (await first.json()) as { id: string };
+    const postMediaCount = () =>
+      [...storage.uploadedObjects.keys()].filter((k) =>
+        k.startsWith(`users/${userId}/post-media/`)
+      ).length;
+    expect(postMediaCount()).toBe(2);
+
+    const retry = await enqueue(mixedBody(), undefined, undefined, key);
+    expect(retry.status).toBe(201);
+    expect(retry.headers.get('Idempotency-Replayed')).toBe('true');
+    const retryJson = (await retry.json()) as { id: string };
+    expect(retryJson.id).toBe(firstJson.id);
+    expect(db.queueItems).toHaveLength(1);
+    expect(db.queueItemMedia).toHaveLength(3);
+    expect(postMediaCount()).toBe(2);
   });
 });

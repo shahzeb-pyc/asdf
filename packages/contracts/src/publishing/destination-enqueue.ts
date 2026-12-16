@@ -11,6 +11,10 @@ import {
   YOUTUBE_TITLE_MAX_CHARS,
 } from './youtube-options.js';
 import { tikTokOptionsSchema } from './tiktok-options.js';
+import {
+  CAROUSEL_MAX_PHOTOS,
+  CAROUSEL_MIN_PHOTOS,
+} from './facebook-multi-photo.js';
 
 // ==========================================
 // Destination enqueue (spec 119/132 enabling backend, 2026-10-24)
@@ -109,6 +113,30 @@ export const StagedPostMediaSchema = z.object({
 });
 export type StagedPostMedia = z.infer<typeof StagedPostMediaSchema>;
 
+/**
+ * One photo of a Facebook carousel enqueue (spec 323), in publish
+ * order. Mixed sources are allowed: each entry is EITHER a Media
+ * Library item (`library`, copied to a post-owned key at enqueue)
+ * OR a composer staged upload (`staged`, adopted as-is) — the
+ * same media/posting separation a single-media Facebook post
+ * follows, per photo. Staged entries carry the eligibility facts
+ * (there is no library row to read them from); the route verifies
+ * the key is the caller's own staging key and still exists.
+ */
+export const CarouselMediaEntrySchema = z.discriminatedUnion('source', [
+  z.object({
+    source: z.literal('library'),
+    mediaItemId: z.string().uuid(),
+  }),
+  z.object({
+    source: z.literal('staged'),
+    storageKey: z.string().min(1).max(1024),
+    fileSize: z.number().int().positive().nullable().optional(),
+    aspectRatio: z.string().max(50).nullable().optional(),
+  }),
+]);
+export type CarouselMediaEntry = z.infer<typeof CarouselMediaEntrySchema>;
+
 const destinationEnqueueBaseFields = {
   destinationId: z.string().uuid(),
   kind: DestinationEnqueueKindSchema,
@@ -146,6 +174,19 @@ const destinationEnqueueBaseFields = {
    * every other platform).
    */
   stagedMedia: StagedPostMediaSchema.optional(),
+  /**
+   * Facebook carousel photos (spec 323): the ordered 2–10 photo
+   * list, mixed library/staged sources allowed, order = publish
+   * order. Facebook-only and mutually exclusive with
+   * `mediaItemIds`/`stagedMedia` (enforced in the superRefine):
+   * Instagram/Threads carousels keep their existing
+   * `platformOptions.carouselItems` path untouched.
+   */
+  carouselMedia: z
+    .array(CarouselMediaEntrySchema)
+    .min(CAROUSEL_MIN_PHOTOS)
+    .max(CAROUSEL_MAX_PHOTOS)
+    .optional(),
   linkUrl: z.string().url().nullable().optional(),
   intent: DestinationEnqueueIntentSchema,
   /** Required iff intent is 'scheduled'; rejected for the other intents. */
@@ -251,7 +292,8 @@ export const DestinationEnqueueRequestSchema = z
     // every shape check below.
     const hasLibraryMedia = val.mediaItemIds.length > 0;
     const hasStagedMedia = val.stagedMedia !== undefined;
-    const hasMedia = hasLibraryMedia || hasStagedMedia;
+    const hasCarouselMedia = val.carouselMedia !== undefined;
+    const hasMedia = hasLibraryMedia || hasStagedMedia || hasCarouselMedia;
     if (hasLibraryMedia && hasStagedMedia) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -260,12 +302,58 @@ export const DestinationEnqueueRequestSchema = z
         path: ['stagedMedia'],
       });
     }
+    // Spec 323 carousel shape: the ordered photo list is the ONLY
+    // media source of a Facebook carousel — never combined with
+    // mediaItemIds/stagedMedia (a second source would make the
+    // publish order ambiguous), never on another kind, and never
+    // on another platform (Instagram/Threads keep their
+    // platformOptions.carouselItems path).
+    if (hasCarouselMedia && (hasLibraryMedia || hasStagedMedia)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          'carouselMedia is mutually exclusive with mediaItemIds and stagedMedia; a carousel carries its photos in carouselMedia alone',
+        path: ['carouselMedia'],
+      });
+    }
+    if (hasCarouselMedia && val.kind !== 'carousel') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'carouselMedia only applies to carousel posts',
+        path: ['carouselMedia'],
+      });
+    }
+    if (hasCarouselMedia && val.platform !== 'facebook') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          'carouselMedia is only supported for Facebook posts; other platforms carry carousel items in platformOptions',
+        path: ['carouselMedia'],
+      });
+    }
+    if (
+      val.platform === 'facebook' &&
+      val.kind === 'carousel' &&
+      !hasCarouselMedia
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Facebook carousel posts must include ${CAROUSEL_MIN_PHOTOS}–${CAROUSEL_MAX_PHOTOS} photos in carouselMedia`,
+        path: ['carouselMedia'],
+      });
+    }
     if (val.kind === 'text') {
       if (hasMedia) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           message: 'Text posts cannot include media; use the matching media kind',
-          path: [hasStagedMedia ? 'stagedMedia' : 'mediaItemIds'],
+          path: [
+            hasCarouselMedia
+              ? 'carouselMedia'
+              : hasStagedMedia
+                ? 'stagedMedia'
+                : 'mediaItemIds',
+          ],
         });
       }
       if (!val.caption || val.caption.trim().length === 0) {
@@ -310,21 +398,6 @@ export const DestinationEnqueueRequestSchema = z
       });
     }
 
-    // K7: Facebook has no carousel publish path — the worker
-    // rejects carousels with "Unsupported post format: carousel",
-    // so queueing one can never publish. Refuse it at enqueue
-    // with the worker's exact error, instead of letting it sit in
-    // the queue until claim time. Other platforms keep their own
-    // carousel rules (Instagram/Threads validate their item lists
-    // below); this guard is Facebook-only.
-    if (val.platform === 'facebook' && val.kind === 'carousel') {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: 'Unsupported post format: carousel',
-        path: ['kind'],
-      });
-    }
-
     // Spec 293: the AI label is media-only — a text post has no
     // toggle in the composer, so a flagged text post is a client
     // that cannot be trusted, refused here rather than stored and
@@ -334,7 +407,8 @@ export const DestinationEnqueueRequestSchema = z
       (val.platformOptions as { isAiGenerated?: unknown } | undefined)
         ?.isAiGenerated === true &&
       val.kind !== 'image' &&
-      val.kind !== 'video'
+      val.kind !== 'video' &&
+      val.kind !== 'carousel'
     ) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

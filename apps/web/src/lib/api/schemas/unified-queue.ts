@@ -102,10 +102,9 @@ export type UnifiedQueueItem = z.infer<typeof UnifiedQueueItemSchema>;
 /**
  * K10: the destinations item-PATCH request schema was deleted with
  * the PATCH route it served — the Pages UI edits through
- * `publishing/queue/[itemId]` instead. (K7 note: that deletion is
- * also what closes the PATCH path that could write a carousel kind
- * for Facebook; the publishing PATCH's postFormat enum has no
- * carousel, so it cannot introduce one.)
+ * `publishing/queue/[itemId]` instead. (Spec 323: the publishing
+ * PATCH refuses format changes to/from carousel, so it can never
+ * write a carousel kind without its photo list, or orphan one.)
  */
 
 /** Ack for the item actions that do not return the item (delete, publish-now). */
