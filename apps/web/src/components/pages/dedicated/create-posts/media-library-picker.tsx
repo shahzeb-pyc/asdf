@@ -87,6 +87,7 @@ import {
 } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/shared/ui/alert';
 import { Button } from '@/components/shared/ui/button';
+import { toast } from '@/components/shared/ui/toast';
 import { Input } from '@/components/shared/ui/input';
 import {
   Dialog,
@@ -771,13 +772,6 @@ export function MediaLibraryPicker({
     [uploadsActive, onOpenChange]
   );
 
-  const handleAttachFromPreview = React.useCallback(() => {
-    if (!previewItem) return;
-    onSingleAttach(toComposerMedia(previewItem));
-    setPreviewItem(null);
-    handlePickerOpenChange(false);
-  }, [previewItem, onSingleAttach, handlePickerOpenChange]);
-
   const handleUpdateCaption = React.useCallback(
     (mediaId: string, captionText: string) => {
       updateCaptionMutation.mutate(
@@ -1046,6 +1040,52 @@ export function MediaLibraryPicker({
     setSelectionMessage(null);
     onOpenChange(false);
   }, [carouselAttach, orderedSelected, onOpenChange]);
+
+  // Preview "Attach this file" (P7): plain single mode attaches the
+  // previewed file and closes, exactly as before. Block-attach mode
+  // (spec 323) attaches through the same ordered path as the footer
+  // confirm: the previewed file appends after any ticked selection
+  // (or keeps its ticked position when already selected), and a
+  // file the carousel rules refuse — photo/video mix, 10-photo cap
+  // — is refused loudly (toast + the picker's selection message),
+  // never silently dropped or silently included.
+  const handleAttachFromPreview = React.useCallback(() => {
+    if (!previewItem) return;
+    if (!carouselAttach) {
+      onSingleAttach(toComposerMedia(previewItem));
+      setPreviewItem(null);
+      handlePickerOpenChange(false);
+      return;
+    }
+    if (selectedIds.includes(previewItem.id)) {
+      carouselAttach.onAttach(orderedSelected);
+    } else {
+      const refusal = selectionRefusal(previewItem.mediaType);
+      if (refusal) {
+        setSelectionMessage(refusal);
+        toast.error(refusal);
+        setPreviewItem(null);
+        return;
+      }
+      carouselAttach.onAttach([
+        ...orderedSelected,
+        toComposerMedia(previewItem),
+      ]);
+    }
+    setSelectedIds([]);
+    setUploadedItems([]);
+    setSelectionMessage(null);
+    setPreviewItem(null);
+    handlePickerOpenChange(false);
+  }, [
+    previewItem,
+    carouselAttach,
+    selectedIds,
+    orderedSelected,
+    selectionRefusal,
+    onSingleAttach,
+    handlePickerOpenChange,
+  ]);
 
   const handleBulkCarouselConfirm = React.useCallback(() => {
     if (!bulkCarousel || orderedSelected.length < CAROUSEL_MIN_PHOTOS) return;
@@ -2083,9 +2123,9 @@ export function MediaLibraryPicker({
 
         {/* The library's own preview: in multi mode it is view-only
             (tile clicks preview instead of selecting, exactly as in
-            the library); in single mode it carries the "Attach this
-            file" action (P7) — tapping a tile never attaches
-            instantly anymore. */}
+            the library); in single mode — including block-attach
+            mode, which is single mode with the carousel opt-in —
+            it carries the "Attach this file" action (P7). */}
         {previewItem && (
           <MediaPreviewModal
             item={previewItem}
@@ -2095,7 +2135,7 @@ export function MediaLibraryPicker({
               if (!next) setPreviewItem(null);
             }}
             primaryAction={
-              mode === 'single' && !isAttach
+              mode === 'single'
                 ? {
                     label: 'Attach this file',
                     onClick: handleAttachFromPreview,

@@ -21,6 +21,15 @@ const onSingleAttach = vi.fn();
 const onMultiAttach = vi.fn();
 const onAttach = vi.fn();
 const onCarouselAttach = vi.fn();
+const toastError = vi.fn();
+
+vi.mock('@/components/shared/ui/toast', () => ({
+  toast: {
+    error: (...args: unknown[]) => toastError(...args),
+    success: vi.fn(),
+    info: vi.fn(),
+  },
+}));
 
 vi.mock('@/lib/api', () => ({
   api: {
@@ -156,6 +165,20 @@ async function tickTile(name: string) {
   fireEvent.click(tile);
 }
 
+/** Open the preview overlay for the tile at `index` (library order)
+ *  and return its "Attach this file" action. */
+async function openPreviewAttach(index: number) {
+  const previewButtons = await screen.findAllByRole('button', {
+    name: 'Preview asset',
+  });
+  fireEvent.click(previewButtons[index]);
+  return screen.findByRole(
+    'button',
+    { name: 'Attach this file' },
+    { timeout: 5_000 }
+  );
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   libraryItems = [
@@ -239,6 +262,49 @@ describe('block-attach mode', () => {
     expect(
       await screen.findByTestId('media-picker-selection-message')
     ).toHaveTextContent(/up to 10 photos in total/);
+  });
+
+  it('preview "Attach this file" attaches a single photo and closes', async () => {
+    renderPicker({ mode: 'single', withAttach: true });
+    fireEvent.click(await openPreviewAttach(0));
+
+    expect(onAttach).toHaveBeenCalledTimes(1);
+    expect(
+      (onAttach.mock.calls[0][0] as ComposerMedia[]).map((m) => m.name)
+    ).toEqual(['photo-1.jpg']);
+    expect(onSingleAttach).not.toHaveBeenCalled();
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('preview attach appends after the ticked selection, in order', async () => {
+    renderPicker({ mode: 'single', withAttach: true });
+    await tickTile('photo-2.jpg');
+    fireEvent.click(await openPreviewAttach(0));
+
+    expect(onAttach).toHaveBeenCalledTimes(1);
+    expect(
+      (onAttach.mock.calls[0][0] as ComposerMedia[]).map((m) => m.name)
+    ).toEqual(['photo-2.jpg', 'photo-1.jpg']);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('preview attach refuses a video after ticked photos, loudly', async () => {
+    renderPicker({ mode: 'single', withAttach: true });
+    await tickTile('photo-1.jpg');
+    // Library order: photo-1, photo-2, photo-3, clip-4 (video).
+    fireEvent.click(await openPreviewAttach(3));
+
+    expect(onAttach).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledWith(
+      expect.stringMatching(/only contain photos/)
+    );
+    expect(
+      await screen.findByTestId('media-picker-selection-message')
+    ).toHaveTextContent(/only contain photos/);
+    expect(screen.getByTestId('media-picker-selection-count')).toHaveTextContent(
+      '1 photo selected'
+    );
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
   });
 
   it('device uploads join the ordered selection; a refused upload says why', async () => {
