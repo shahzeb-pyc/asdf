@@ -28,6 +28,7 @@ from caption_utils import normalize_reel_caption
 from db import (
     claim_buffer_downloads,
     claim_tiktok_buffer_downloads,
+    fetch_download_claimed_at,
     mark_download_failed,
     mark_downloaded,
     record_download_failure,
@@ -43,6 +44,138 @@ from tiktok_download import TikTokDeps, TikTokDownloadFailure, download_tiktok_r
 from tiktok_resolve import DownloadFailure, build_rotating_resolve_opener
 
 log = logging.getLogger(LOGGER_NAME)
+
+def _log_stale_reset(reset_data) -> None:
+    """Log one stale_reset line naming every row the reset touched
+    (spec 331: ids + platform + outcome + count). Tolerates the old
+    integer return shape so worker/migration rollout in either order
+    never crashes the loop; an unexpected shape is loud, not fatal."""
+    if isinstance(reset_data, bool):
+        log.error(json.dumps({"event": "stale_reset_unexpected_shape", "shape": "bool"}))
+    elif isinstance(reset_data, int):
+        if reset_data:
+            log.info(
+                json.dumps(
+                    {
+                        "event": "stale_reset",
+                        "count": reset_data,
+                        "stale_minutes": STALE_MINUTES,
+                    }
+                )
+            )
+    elif isinstance(reset_data, list):
+        if reset_data:
+            rows = [
+                {
+                    "reel_id": row.get("reel_id"),
+                    "source_platform": row.get("source_platform"),
+                    "outcome": row.get("outcome"),
+                }
+                if isinstance(row, dict)
+                else {"reel_id": None, "source_platform": None, "outcome": None}
+                for row in reset_data
+            ]
+            log.info(
+                json.dumps(
+                    {
+                        "event": "stale_reset",
+                        "count": len(rows),
+                        "stale_minutes": STALE_MINUTES,
+                        "rows": rows,
+                    }
+                )
+            )
+    elif reset_data:
+        log.error(
+            json.dumps(
+                {
+                    "event": "stale_reset_unexpected_shape",
+                    "shape": type(reset_data).__name__,
+                }
+            )
+        )
+
+
+def _attach_claim_tokens(claimed: list) -> None:
+    """Thread each claimed reel's download_claimed_at token into its
+    job dict (spec 331). The claim RPCs do not return the token, so
+    it is read back in one batched select immediately after claiming
+    — long before any stale window, so it is the claim this worker
+    just made. Readback failure or a missing/null token leaves the
+    token None (the settle RPC's status guard still protects the
+    row) and logs loudly; claiming itself never fails here."""
+    if not claimed:
+        return
+    reel_ids = [str(row["reel_id"]) for row in claimed]
+    try:
+        tokens = fetch_download_claimed_at(reel_ids)
+    except Exception as exc:
+        log.error(
+            json.dumps(
+                {
+                    "event": "claim_token_readback_failed",
+                    "count": len(reel_ids),
+                    "message": str(exc)[:500],
+                }
+            )
+        )
+        tokens = None
+    for row in claimed:
+        token = tokens.get(str(row["reel_id"])) if tokens is not None else None
+        row["download_claimed_at"] = token
+        if token is None and tokens is not None:
+            log.error(
+                json.dumps(
+                    {
+                        "event": "claim_token_missing",
+                        "reel_internal_id": row["reel_id"],
+                        "platform": row.get("source_platform"),
+                    }
+                )
+            )
+
+
+def _log_settle_rejected(reel_id, platform, settle: str) -> None:
+    """A settle RPC returned false: the row was no longer this
+    claim's to settle (stale-reset and re-claimed, or already
+    settled). Expected occasionally for stale threads — loud log
+    with reel id + platform, never a crash, never a retry loop."""
+    log.error(
+        json.dumps(
+            {
+                "event": "settle_rejected",
+                "settle": settle,
+                "reel_internal_id": reel_id,
+                "platform": platform,
+            }
+        )
+    )
+
+
+def _mark_download_failed(row: dict) -> None:
+    if mark_download_failed(row["reel_id"], row.get("download_claimed_at")) is False:
+        _log_settle_rejected(row["reel_id"], row.get("source_platform"), "mark_download_failed")
+
+
+def _mark_downloaded(row: dict, key, size_bytes, content_type, sha256, caption) -> bool:
+    """Settle a successful download. Returns False only when the RPC
+    explicitly rejected the settle (stale claim); True otherwise,
+    including the pre-migration void return (None)."""
+    result = mark_downloaded(
+        row["reel_id"],
+        key,
+        size_bytes,
+        content_type,
+        sha256,
+        caption,
+        public_url_for_key(key),
+        row.get("download_claimed_at"),
+    )
+    if result is False:
+        _log_settle_rejected(row["reel_id"], row.get("source_platform"), "mark_downloaded")
+        return False
+    return True
+
 
 
 def _build_tiktok_deps():
@@ -225,7 +358,7 @@ def _process_one_tiktok(row: dict, tiktok_deps) -> None:
             )
         except TikTokDownloadFailure as exc:
             _record_tiktok_failure(reel_id, exc.failure)
-            mark_download_failed(reel_id)
+            _mark_download_failed(row)
             return
         except Exception as exc:
             log.error(
@@ -242,7 +375,7 @@ def _process_one_tiktok(row: dict, tiktok_deps) -> None:
                 reel_id,
                 DownloadFailure("pipeline", "unexpected_error", detail=str(exc)[:200]),
             )
-            mark_download_failed(reel_id)
+            _mark_download_failed(row)
             return
 
     caption = normalize_reel_caption(caption, reel_external_id=reel_external_id)
@@ -254,7 +387,7 @@ def _process_one_tiktok(row: dict, tiktok_deps) -> None:
                 "stream_upload", "file_too_large", detail=f"cap_bytes={DOWNLOAD_MAX_BYTES}"
             ),
         )
-        mark_download_failed(reel_id)
+        _mark_download_failed(row)
         return
     try:
         size_bytes, content_type, sha256 = upload_file(local_path, key)
@@ -274,13 +407,10 @@ def _process_one_tiktok(row: dict, tiktok_deps) -> None:
             reel_id,
             DownloadFailure("stream_upload", "r2_put_error", detail=str(exc)[:200]),
         )
-        mark_download_failed(reel_id)
+        _mark_download_failed(row)
         return
     try:
-        mark_downloaded(
-            reel_id, key, size_bytes, content_type, sha256, caption,
-            public_url_for_key(key),
-        )
+        settled = _mark_downloaded(row, key, size_bytes, content_type, sha256, caption)
     except Exception as exc:
         # The bytes are already in R2 under a deterministic key, so a later
         # re-download overwrites them; leave the row `processing` and let
@@ -296,6 +426,10 @@ def _process_one_tiktok(row: dict, tiktok_deps) -> None:
                 }
             )
         )
+        return
+    if not settled:
+        # Stale claim: another claim owns the row now. Keep the cache
+        # for the re-claim; do not claim a download_ok we did not settle.
         return
     remove_cached(reel_external_id)
     log.info(
@@ -344,7 +478,7 @@ def process_one(row: dict, tiktok_deps=None) -> None:
 
     media = _ensure_media(reel_external_id, platform, url)
     if media is None:
-        mark_download_failed(reel_id)
+        _mark_download_failed(row)
         return
 
     local_path, caption = media
@@ -361,10 +495,12 @@ def process_one(row: dict, tiktok_deps=None) -> None:
             # The publisher fetches the buffer object by public URL, so
             # record media_url alongside the object key (old publisher
             # read R2 directly and had no media_url).
-            mark_downloaded(
-                reel_id, key, size_bytes, content_type, sha256, caption,
-                public_url_for_key(key),
-            )
+            settled = _mark_downloaded(row, key, size_bytes, content_type, sha256, caption)
+            if not settled:
+                # Stale claim: another claim owns the row now. Keep
+                # the cache, stop — retrying the upload cannot win
+                # the settle back.
+                return
             remove_cached(reel_external_id)
             log.info(
                 json.dumps(
@@ -408,7 +544,7 @@ def process_one(row: dict, tiktok_deps=None) -> None:
             }
         )
     )
-    mark_download_failed(reel_id)
+    _mark_download_failed(row)
 
 
 def _drain_completed(in_flight: set) -> None:
@@ -494,10 +630,7 @@ def run_loop() -> None:
         while True:
             try:
                 reset_result = reset_stale_reel_downloads(STALE_MINUTES)
-                reset_data = reset_result.data
-                reset_count = reset_data if isinstance(reset_data, int) else (reset_data or 0)
-                if reset_count:
-                    log.info(json.dumps({"event": "stale_reset", "count": reset_count, "stale_minutes": STALE_MINUTES}))
+                _log_stale_reset(reset_result.data)
 
                 if in_flight:
                     _wait_for_in_flight(in_flight, IN_FLIGHT_POLL_SECONDS)
@@ -526,6 +659,7 @@ def run_loop() -> None:
                     )
                     _log_claim_outcome(outcome)
                     claimed = outcome.rows
+                    _attach_claim_tokens(claimed)
                     if not claimed and not in_flight:
                         log.info(json.dumps({"event": "claim_empty"}))
 
