@@ -1,3 +1,5 @@
+import json
+import logging
 import threading
 import time
 from datetime import datetime, timezone
@@ -12,7 +14,10 @@ from config import (
     SUPABASE_SERVICE_ROLE_KEY,
     SUPABASE_URL,
 )
+from logging_setup import LOGGER_NAME
 from tiktok_resolve import DownloadFailure, failure_record
+
+log = logging.getLogger(LOGGER_NAME)
 
 _thread_local = threading.local()
 
@@ -105,6 +110,73 @@ def record_download_failure(reel_id: str, failure: DownloadFailure):
     )
 
 
+def fetch_download_claimed_at(reel_ids: list[str]) -> dict[str, str | None]:
+    """Claim-token readback (spec 331): the claim RPCs do not return
+    download_claimed_at (claim functions are spec 329's, untouched
+    here), so right after a claim batch the worker reads the tokens
+    back in one batched select and threads each token to that reel's
+    settle call. The settle guard then only accepts the claim this
+    worker actually made — a stale-reset thread settling late cannot
+    flip a row another claim has since downloaded. Returns
+    {reel_id: download_claimed_at} for the rows found; a missing row
+    is the caller's loud-log + null-token path."""
+    if not reel_ids:
+        return {}
+    result = _rpc_execute(
+        lambda: get_client()
+        .table("adu_reels")
+        .select("id,download_claimed_at")
+        .in_("id", reel_ids)
+        .execute()
+    )
+    tokens: dict[str, str | None] = {}
+    for row in result.data or []:
+        if isinstance(row, dict) and row.get("id") is not None:
+            tokens[str(row["id"])] = row.get("download_claimed_at")
+    return tokens
+
+
+def _is_missing_token_signature(exc: Exception) -> bool:
+    """True when PostgREST cannot find the settle RPC with the token
+    parameter — i.e. this worker deployed before the spec 331
+    migration applied. Only then is a tokenless retry correct: the
+    old RPC has no guard to bypass, and the status guard arrives
+    with the migration."""
+    text = f"{getattr(exc, 'code', '')} {exc}"
+    return "PGRST202" in text or "p_download_claimed_at" in text
+
+
+def _settle_rpc(fn: str, params: dict, download_claimed_at: str | None):
+    """Call a settle RPC, returning True/False for whether a row was
+    updated, or None when the RPC predates the boolean return
+    (pre-migration void). The token parameter is only sent when a
+    token exists: a null token is the RPC default, and omitting it
+    keeps the call resolving against the old signature during
+    rollout in either order."""
+    if download_claimed_at is None:
+        result = _rpc_execute(lambda: get_client().rpc(fn, params).execute())
+    else:
+        token_params = {**params, "p_download_claimed_at": download_claimed_at}
+        try:
+            result = _rpc_execute(lambda: get_client().rpc(fn, token_params).execute())
+        except Exception as exc:
+            if not _is_missing_token_signature(exc):
+                raise
+            log.error(
+                json.dumps(
+                    {
+                        "event": "settle_token_signature_missing",
+                        "rpc": fn,
+                        "reel_internal_id": params.get("p_reel_id"),
+                        "message": str(exc)[:500],
+                    }
+                )
+            )
+            result = _rpc_execute(lambda: get_client().rpc(fn, params).execute())
+    data = getattr(result, "data", None)
+    return data if isinstance(data, bool) else None
+
+
 def mark_downloaded(
     reel_id: str,
     object_key: str,
@@ -113,28 +185,30 @@ def mark_downloaded(
     sha256: str,
     caption: str,
     media_url: str,
+    download_claimed_at: str | None = None,
 ):
     # New ADU tables: reel ids are uuids (not old bigint), and the RPC
     # also records the public media_url the publisher fetches.
-    return _rpc_execute(
-        lambda: get_client()
-        .rpc(
-            "mark_adu_reel_downloaded",
-            {
-                "p_reel_id": reel_id,
-                "p_media_object_key": object_key,
-                "p_media_size_bytes": size_bytes,
-                "p_media_content_type": content_type,
-                "p_media_sha256": sha256,
-                "p_reel_caption": caption,
-                "p_media_url": media_url,
-            },
-        )
-        .execute()
+    # Returns True/False (row updated?) or None pre-migration.
+    return _settle_rpc(
+        "mark_adu_reel_downloaded",
+        {
+            "p_reel_id": reel_id,
+            "p_media_object_key": object_key,
+            "p_media_size_bytes": size_bytes,
+            "p_media_content_type": content_type,
+            "p_media_sha256": sha256,
+            "p_reel_caption": caption,
+            "p_media_url": media_url,
+        },
+        download_claimed_at,
     )
 
 
-def mark_download_failed(reel_id: str):
-    return _rpc_execute(
-        lambda: get_client().rpc("mark_adu_reel_download_failed", {"p_reel_id": reel_id}).execute()
+def mark_download_failed(reel_id: str, download_claimed_at: str | None = None):
+    # Returns True/False (row updated?) or None pre-migration.
+    return _settle_rpc(
+        "mark_adu_reel_download_failed",
+        {"p_reel_id": reel_id},
+        download_claimed_at,
     )
