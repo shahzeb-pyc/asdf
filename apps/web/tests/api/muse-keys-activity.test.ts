@@ -260,7 +260,7 @@ describe('Muse activity API', () => {
     );
     expect(res.status).toBe(200);
     const json = await res.json();
-    expect(json.today).toEqual({ videos: 1, images: 1, total: 2 });
+    expect(json.today).toEqual({ videos: 1, images: 1, texts: 0, total: 2 });
     expect(json.days.map((d: { label: string }) => d.label)).toEqual([
       'Today',
       'Yesterday',
@@ -373,7 +373,7 @@ describe('Muse activity API — ownership, labels, and auth', () => {
       new Date('2026-11-03T12:00:00.000Z')
     );
     const json = await res.json();
-    expect(json.today).toEqual({ videos: 0, images: 0, total: 0 });
+    expect(json.today).toEqual({ videos: 0, images: 0, texts: 0, total: 0 });
     expect(json.days).toEqual([]);
   });
 
@@ -401,7 +401,7 @@ describe('Muse activity API — ownership, labels, and auth', () => {
     );
     const json = await res.json();
     expect(json.days.map((d: { label: string }) => d.label)).toEqual(['30 Oct 2026']);
-    expect(json.today).toEqual({ videos: 0, images: 0, total: 0 });
+    expect(json.today).toEqual({ videos: 0, images: 0, texts: 0, total: 0 });
   });
 
   it('reports a plain not-set-up-yet 500 when the activity table is missing', async () => {
