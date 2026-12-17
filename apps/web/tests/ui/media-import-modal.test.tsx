@@ -253,7 +253,7 @@ describe('MediaImportModal — staging (Spec 072 behaviours, PB-2/PB-12)', () =>
 
   it('flags unsupported, empty and oversized files and excludes them from the count', () => {
     installFetchStub();
-    const unsupportedFile = new File(['text'], 'notes.txt', { type: 'text/plain' });
+    const unsupportedFile = new File(['text'], 'notes.pdf', { type: 'application/pdf' });
     const emptyFile = new File([], 'empty.mp4', { type: 'video/mp4' });
     const oversizedFile = new File([new Uint8Array(10)], 'huge.mp4', { type: 'video/mp4' });
     Object.defineProperty(oversizedFile, 'size', { value: 600 * 1024 * 1024 });
