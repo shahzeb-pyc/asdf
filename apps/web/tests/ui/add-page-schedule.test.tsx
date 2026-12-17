@@ -285,7 +285,7 @@ describe('AddPageModal steps 3–4', () => {
 
   it('import failure stays open on Step 4 with the inline error, and retry re-sends the same schedule then succeeds', async () => {
     fetchMock
-      .mockResolvedValueOnce(jsonResponse({ error: 'boom' }, 500))
+      .mockResolvedValueOnce(jsonResponse({}, 500))
       .mockResolvedValueOnce(
         jsonResponse({
           success: true,
@@ -459,6 +459,80 @@ describe('AddPageModal steps 3–4', () => {
         ) as HTMLInputElement
       ).value
     ).toBe('09:00');
+  });
+
+  // Spec 338: a server rejection with a plain-language reason must
+  // show that reason, not the generic banner. Before the fix only
+  // SCHEDULE_FAILED / PARTIAL_IMPORT passed through, so a 400
+  // validation rejection (Carousels post type) and a 403 cap
+  // refusal both read "Couldn't add the selected pages."
+  it('a validation rejection shows the server reason, not the generic banner', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(
+        {
+          error: 'Invalid request payload',
+          message:
+            "One of the selected post types isn't supported. Change the post types and try again.",
+        },
+        400
+      )
+    );
+    render(
+      <AddPageModal
+        subdomain="acme"
+        open={true}
+        onOpenChange={vi.fn()}
+        accounts={[activeAccount]}
+        initialStep="select-posting-times"
+        initialSelectedAccount={activeAccount}
+        initialDiscoveredPages={[]}
+        initialSelectedPageIds={['fb_page_201']}
+        initialSelectedTimezone="America/New_York"
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('confirm-add-pages-btn'));
+    const error = await screen.findByTestId('add-page-error');
+    expect(error.textContent).toContain(
+      "One of the selected post types isn't supported."
+    );
+    expect(error.textContent).not.toContain(
+      "Couldn't add the selected pages."
+    );
+  });
+
+  it('a cap refusal shows the server reason, not the generic banner', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(
+        {
+          error: 'SUBSCRIPTION_CAP_REACHED',
+          message:
+            'You have reached your page limit. Upgrade your plan to add more pages.',
+        },
+        403
+      )
+    );
+    render(
+      <AddPageModal
+        subdomain="acme"
+        open={true}
+        onOpenChange={vi.fn()}
+        accounts={[activeAccount]}
+        initialStep="select-posting-times"
+        initialSelectedAccount={activeAccount}
+        initialDiscoveredPages={[]}
+        initialSelectedPageIds={['fb_page_201']}
+        initialSelectedTimezone="America/New_York"
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('confirm-add-pages-btn'));
+    const error = await screen.findByTestId('add-page-error');
+    expect(error.textContent).toContain('You have reached your page limit.');
+    expect(error.textContent).not.toContain('SUBSCRIPTION_CAP_REACHED');
+    expect(error.textContent).not.toContain(
+      "Couldn't add the selected pages."
+    );
   });
 
   it('entering Step 3 focuses the timezone search and entering Step 4 focuses the first time input', async () => {

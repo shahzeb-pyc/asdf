@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { ValidatedTimezoneSchema } from './queue.js';
 import { ExternalReferenceSchema } from './connect-link.js';
+import { PostFormatSchema } from './publishing.js';
 
 export const FacebookAccountStatusSchema = z.enum([
   'active',
@@ -434,9 +435,12 @@ export const ImportPostingTimeSchema = z.object({
       /^([01]\d|2[0-3]):[0-5]\d$/,
       'Invalid time format. Expected HH:MM'
     ),
-  allowedFormats: z
-    .array(z.enum(['text', 'image', 'reel', 'video', 'story']))
-    .min(1),
+  // The canonical post-format list (publishing.ts), never a second
+  // hand-maintained copy: spec 323 added 'carousel' to the dialog
+  // and to PostFormatSchema but not to a hand enum here, so every
+  // dialog import with Carousels selected failed validation
+  // (spec 338).
+  allowedFormats: z.array(PostFormatSchema).min(1),
 });
 
 export type ImportPostingTime = z.infer<typeof ImportPostingTimeSchema>;

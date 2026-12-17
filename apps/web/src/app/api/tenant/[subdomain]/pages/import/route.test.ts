@@ -595,3 +595,87 @@ describe('Schedule import registers usage (spec 193)', () => {
     expect(destination['encrypted_destination_token']).toBeNull();
   });
 });
+
+describe('Schedule import with Carousels post type (spec 338)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.resolveWorkspaceIdFromSession.mockResolvedValue(WORKSPACE_ID);
+  });
+
+  function setup() {
+    const { client, tables, faults } = makeClient();
+    seedPaidPeriod(tables);
+    tables['workspaces'].push({ id: WORKSPACE_ID, owner_id: USER_ID });
+    tables['social_accounts'].push({
+      id: ACCOUNT_ID,
+      workspace_id: WORKSPACE_ID,
+      platform: 'facebook',
+      encrypted_access_token: 'enc:stored',
+    });
+    mocks.getSupabaseAdminClient.mockReturnValue(client);
+    mocks.getBillingAdminClient.mockReturnValue(client);
+    return { client, tables, faults };
+  }
+
+  // The exact dialog submit shape from the owner report 2026-12-17:
+  // America/New_York, 09:00, Reels/Photos/Carousels/Stories/Text
+  // Updates, Videos unselected. Before spec 338 the contracts enum
+  // had no 'carousel', so this returned 400 and the dialog showed
+  // only the generic banner.
+  function scheduleImportRequest(allowedFormats: string[]): NextRequest {
+    return new NextRequest('http://localhost/api/tenant/acme/pages/import', {
+      method: 'POST',
+      headers: {
+        cookie: 'fbup_session=test-session',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        accountId: ACCOUNT_ID,
+        selectedPageIds: ['111'],
+        timezone: 'America/New_York',
+        postingTimes: [{ slotTime: '09:00', allowedFormats }],
+      }),
+    });
+  }
+
+  it('imports the page and saves the slot with carousel allowed', async () => {
+    const { tables } = setup();
+    mocks.fetchAllFacebookPages.mockResolvedValue({
+      pages: [fbPage('111', 'Page One')],
+      truncated: false,
+    });
+
+    const res = await handleImportPages(
+      scheduleImportRequest(['reel', 'image', 'carousel', 'story', 'text']),
+      'acme'
+    );
+
+    expect(res.status).toBe(200);
+    expect((await res.json()).importedCount).toBe(1);
+    expect(tables['destinations']).toHaveLength(1);
+    expect(tables['destinations'][0]?.['timezone']).toBe('America/New_York');
+    expect(tables['posting_slots']).toHaveLength(1);
+    expect(tables['posting_slots'][0]?.['time_of_day']).toBe('09:00');
+    expect(tables['posting_slots'][0]?.['kind']).toContain('carousel');
+  });
+
+  it('rejects an unknown post type with a plain-language reason, logged', async () => {
+    const { tables } = setup();
+    const { logServerError } = await import('@/lib/server-analytics');
+
+    const res = await handleImportPages(
+      scheduleImportRequest(['reel', 'bogus']),
+      'acme'
+    );
+
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.message).toContain("post types isn't supported");
+    expect(tables['destinations']).toHaveLength(0);
+    expect(logServerError).toHaveBeenCalledWith(
+      '[pages/import] Invalid request payload',
+      expect.any(Error),
+      expect.objectContaining({ source: 'pages-import-validation' })
+    );
+  });
+});
