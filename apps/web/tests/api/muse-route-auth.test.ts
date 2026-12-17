@@ -74,6 +74,48 @@ function createFakeSupabase(store: {
     from(table: 'agent_keys' | 'users' | 'workspaces') {
       return builder(table);
     },
+    // Spec 332: auth resolves through the one resolve_agent_key
+    // RPC; mirror its outcome rules over the fixture rows.
+    async rpc(name: string, args: { p_key_hash: string; p_subdomain: string }) {
+      if (name !== 'resolve_agent_key') {
+        return { data: null, error: { code: 'PGRST202' } };
+      }
+      const keyRow = store.agent_keys.find((row) => row.key_hash === args.p_key_hash);
+      const user = keyRow
+        ? store.users.find((row) => row.id === keyRow.user_id)
+        : undefined;
+      let outcome = 'ok';
+      if (!keyRow) outcome = 'unauthorized';
+      else if (
+        keyRow.expires_at &&
+        new Date(keyRow.expires_at as string).getTime() <= Date.now()
+      )
+        outcome = 'unauthorized';
+      else if (!user || user.status !== 'active') outcome = 'unauthorized';
+      else if (user.role !== 'user' && user.role !== 'admin') outcome = 'forbidden';
+      else if (
+        user.role !== 'admin' &&
+        !store.workspaces.some(
+          (row) => row.owner_id === user.id && row.subdomain === args.p_subdomain
+        )
+      )
+        outcome = 'forbidden';
+      return {
+        data: [
+          {
+            outcome,
+            agent_key_id: keyRow?.id ?? null,
+            user_id: keyRow?.user_id ?? null,
+            email: user?.email ?? null,
+            role: user?.role ?? null,
+            status: user?.status ?? null,
+            brand: user?.brand ?? 'fbuploadpro',
+            last_used_at: keyRow?.last_used_at ?? null,
+          },
+        ],
+        error: null,
+      };
+    },
   } as never;
 }
 

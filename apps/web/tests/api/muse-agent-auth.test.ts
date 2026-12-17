@@ -32,6 +32,8 @@ interface Store {
   workspaces: Row[];
   errors: Partial<Record<'agent_keys' | 'users' | 'workspaces', boolean>>;
   failUpdate: boolean;
+  rpcCalls: number;
+  updateCalls: number;
 }
 
 function createFakeSupabase(store: Store) {
@@ -66,6 +68,7 @@ function createFakeSupabase(store: Store) {
       then(resolve: (v: unknown) => void, reject: (e: unknown) => void) {
         try {
           if (state.mode === 'update') {
+            store.updateCalls += 1;
             if (store.failUpdate) throw new Error('update failed');
             for (const row of store[table]) {
               if (state.filters.every(([col, val]) => row[col] === val)) {
@@ -90,11 +93,68 @@ function createFakeSupabase(store: Store) {
     from(table: 'agent_keys' | 'users' | 'workspaces') {
       return builder(table);
     },
+    // Spec 332: auth is one resolve_agent_key RPC. The fake
+    // mirrors the SQL outcome rules over the same fixture rows;
+    // the migration test proves the SQL itself. Any seeded table
+    // error becomes an RPC error, exactly as a pooler failure
+    // would surface in production.
+    async rpc(name: string, args: { p_key_hash: string; p_subdomain: string }) {
+      store.rpcCalls += 1;
+      if (name !== 'resolve_agent_key') {
+        return { data: null, error: { code: 'PGRST202' } };
+      }
+      if (store.errors.agent_keys || store.errors.users || store.errors.workspaces) {
+        return { data: null, error: { code: 'DBERR' } };
+      }
+      const key = store.agent_keys.find((row) => row.key_hash === args.p_key_hash);
+      const user = key
+        ? store.users.find((row) => row.id === key.user_id)
+        : undefined;
+      let outcome = 'ok';
+      if (!key) outcome = 'unauthorized';
+      else if (
+        key.expires_at &&
+        new Date(key.expires_at as string).getTime() <= Date.now()
+      )
+        outcome = 'unauthorized';
+      else if (!user || user.status !== 'active') outcome = 'unauthorized';
+      else if (user.role !== 'user' && user.role !== 'admin') outcome = 'forbidden';
+      else if (
+        user.role !== 'admin' &&
+        !store.workspaces.some(
+          (row) => row.owner_id === user.id && row.subdomain === args.p_subdomain
+        )
+      )
+        outcome = 'forbidden';
+      return {
+        data: [
+          {
+            outcome,
+            agent_key_id: key?.id ?? null,
+            user_id: key?.user_id ?? null,
+            email: user?.email ?? null,
+            role: user?.role ?? null,
+            status: user?.status ?? null,
+            brand: user?.brand ?? 'fbuploadpro',
+            last_used_at: key?.last_used_at ?? null,
+          },
+        ],
+        error: null,
+      };
+    },
   } as never;
 }
 
 function newStore(): Store {
-  return { agent_keys: [], users: [], workspaces: [], errors: {}, failUpdate: false };
+  return {
+    agent_keys: [],
+    users: [],
+    workspaces: [],
+    errors: {},
+    failUpdate: false,
+    rpcCalls: 0,
+    updateCalls: 0,
+  };
 }
 
 function seedUser(store: Store, overrides: Partial<Row> = {}): string {
@@ -313,7 +373,8 @@ describe('parseBearerKey through resolveTenantSession', () => {
     expect(await statusOf(res)).toBe(`ok:${ADMIN_ID}:44444444-4444-4444-8444-444444444444`);
   });
 
-  it('maps a key-query error to 401, a user-query error to 401, a workspace-query error to 403', async () => {
+  it('maps a database error during auth to 503, never 401/403 (spec 332)', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const key = seedKey(store, USER_ID);
     store.errors = { agent_keys: true };
     expect(
@@ -323,7 +384,7 @@ describe('parseBearerKey through resolveTenantSession', () => {
           dbClient: db,
         })
       )
-    ).toBe(401);
+    ).toBe(503);
     store.errors = { users: true };
     expect(
       await statusOf(
@@ -332,7 +393,7 @@ describe('parseBearerKey through resolveTenantSession', () => {
           dbClient: db,
         })
       )
-    ).toBe(401);
+    ).toBe(503);
     store.errors = { workspaces: true };
     expect(
       await statusOf(
@@ -341,10 +402,11 @@ describe('parseBearerKey through resolveTenantSession', () => {
           dbClient: db,
         })
       )
-    ).toBe(403);
+    ).toBe(503);
+    expect(errorSpy).toHaveBeenCalled();
   });
 
-  it('records last_used_at on success, and still succeeds when that update fails', async () => {
+  it('records last_used_at when stale, throttles fresh stamps, and survives update failure (spec 332)', async () => {
     const key = seedKey(store, USER_ID);
     const ok = await resolveTenantSession(bearerRequest(`Bearer ${key}`), SUBDOMAIN, {
       allowAgentKey: true,
@@ -352,14 +414,63 @@ describe('parseBearerKey through resolveTenantSession', () => {
     });
     expect(await statusOf(ok)).toContain('ok:');
     expect(store.agent_keys[0].last_used_at).not.toBeNull();
+    expect(store.updateCalls).toBe(1);
+    expect(store.rpcCalls).toBe(1);
 
+    // Fresh stamp: no second write, even though updates would fail.
     store.failUpdate = true;
+    const throttled = await resolveTenantSession(
+      bearerRequest(`Bearer ${key}`),
+      SUBDOMAIN,
+      { allowAgentKey: true, dbClient: db }
+    );
+    expect(await statusOf(throttled)).toContain('ok:');
+    expect(store.updateCalls).toBe(1);
+
+    // Stale stamp: the write is attempted again, and its failure
+    // is logged but never turns a valid key into a failure.
+    store.agent_keys[0].last_used_at = new Date(
+      Date.now() - 10 * 60 * 1000
+    ).toISOString();
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const again = await resolveTenantSession(bearerRequest(`Bearer ${key}`), SUBDOMAIN, {
       allowAgentKey: true,
       dbClient: db,
     });
     expect(await statusOf(again)).toContain('ok:');
+    expect(store.updateCalls).toBe(2);
+    expect(errorSpy).toHaveBeenCalled();
+  });
+
+  it('maps an unreadable RPC result and an RPC throw to 503 (spec 332)', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const key = seedKey(store, USER_ID);
+    const unreadable = {
+      from: (db as { from: unknown }).from,
+      rpc: async () => ({ data: [{ outcome: 'ok' }], error: null }),
+    };
+    expect(
+      await statusOf(
+        await resolveTenantSession(bearerRequest(`Bearer ${key}`), SUBDOMAIN, {
+          allowAgentKey: true,
+          dbClient: unreadable,
+        })
+      )
+    ).toBe(503);
+    const throwing = {
+      from: (db as { from: unknown }).from,
+      rpc: async () => {
+        throw new Error('connection reset');
+      },
+    };
+    expect(
+      await statusOf(
+        await resolveTenantSession(bearerRequest(`Bearer ${key}`), SUBDOMAIN, {
+          allowAgentKey: true,
+          dbClient: throwing,
+        })
+      )
+    ).toBe(503);
     expect(errorSpy).toHaveBeenCalled();
   });
 
@@ -371,7 +482,7 @@ describe('parseBearerKey through resolveTenantSession', () => {
     expect(await statusOf(res)).toBe(401);
   });
 
-  it('returns 500 when no database client can be resolved', async () => {
+  it('returns 503 when no database client can be resolved', async () => {
     delete process.env.NEXT_PUBLIC_SUPABASE_URL;
     delete process.env.SUPABASE_SERVICE_ROLE_KEY;
     delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
@@ -380,7 +491,7 @@ describe('parseBearerKey through resolveTenantSession', () => {
     const res = await resolveTenantSession(bearerRequest(`Bearer ${key}`), SUBDOMAIN, {
       allowAgentKey: true,
     });
-    expect(await statusOf(res)).toBe(500);
+    expect(await statusOf(res)).toBe(503);
   });
 });
 

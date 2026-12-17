@@ -150,6 +150,9 @@ class FakeQuery {
 
 class FakeSupabase {
   periodQueries = 0;
+  mediaQueries = 0;
+  usageRpcCalls = 0;
+  usageRpcError = false;
 
   constructor(
     private readonly periods: Row[],
@@ -158,7 +161,26 @@ class FakeSupabase {
 
   from(table: string): FakeQuery {
     if (table === 'subscription_periods') this.periodQueries += 1;
+    if (table === 'media_items') this.mediaQueries += 1;
     return new FakeQuery(table === 'subscription_periods' ? this.periods : this.media);
+  }
+
+  // Spec 332: usage is one RPC sum, never a paged row read. The
+  // fake sums the same fixture rows the old paging loop read, so
+  // the expected numbers below are unchanged.
+  async rpc(
+    name: string,
+    args: { p_user_id: string }
+  ): Promise<{ data: number | null; error: { code: string } | null }> {
+    if (name !== 'media_storage_usage') {
+      return { data: null, error: { code: 'PGRST202' } };
+    }
+    this.usageRpcCalls += 1;
+    if (this.usageRpcError) return { data: null, error: { code: 'DBERR' } };
+    const total = this.media
+      .filter((row) => row.user_id === args.p_user_id)
+      .reduce((sum, row) => sum + Number(row.file_size ?? 0), 0);
+    return { data: total, error: null };
   }
 
   asClient(): SupabaseClient {
@@ -246,7 +268,7 @@ describe('getStorageQuotaState with a passed-in period (R2)', () => {
     expect(reusedClient.periodQueries).toBe(0);
   });
 
-  it('usage is still summed from live rows across the 1,000-row pages', async () => {
+  it('usage for 2,500 rows is one RPC sum, with no media_items row read (spec 332)', async () => {
     const sizes = Array.from({ length: 2500 }, () => 1000);
     const client = new FakeSupabase([periodRow()], mediaRows(sizes));
 
@@ -256,6 +278,17 @@ describe('getStorageQuotaState with a passed-in period (R2)', () => {
 
     expect(state).toEqual({ quotaBytes: 10 * GIB, usedBytes: 2_500_000 });
     expect(client.periodQueries).toBe(0);
+    expect(client.usageRpcCalls).toBe(1);
+    expect(client.mediaQueries).toBe(0);
+  });
+
+  it('a usage RPC failure throws instead of failing the quota open (spec 332)', async () => {
+    const client = new FakeSupabase([periodRow()], mediaRows([10]));
+    client.usageRpcError = true;
+
+    await expect(
+      getStorageQuotaState(client.asClient(), USER_ID, { period: periodObject() })
+    ).rejects.toThrow('Media usage could not be checked');
   });
 
   it('omitting the period keeps the old behaviour: the period is read fresh', async () => {

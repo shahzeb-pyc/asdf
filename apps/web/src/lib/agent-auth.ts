@@ -49,7 +49,7 @@ function parseBearerKey(request: NextRequest): string | null {
   return candidate && isMuseKeyFormat(candidate) ? candidate : null;
 }
 
-type SupabaseLike = Pick<SupabaseClient, 'from'>;
+type SupabaseLike = Pick<SupabaseClient, 'from' | 'rpc'>;
 
 function resolveSupabase(
   dbClient: unknown
@@ -65,19 +65,26 @@ function resolveSupabase(
   return getSupabaseAdminClient() as SupabaseLike | null;
 }
 
-interface AgentKeyRow {
-  id: string;
-  user_id: string;
-  expires_at: string | null;
+interface ResolveAgentKeyRow {
+  outcome: string;
+  agent_key_id: string | null;
+  user_id: string | null;
+  email: string | null;
+  role: string | null;
+  status: string | null;
+  brand: string | null;
+  last_used_at: string | null;
 }
 
-interface UserRow {
-  id: string;
-  email: string;
-  role: string;
-  status: string;
-  brand?: string | null;
-}
+/**
+ * `last_used_at` is audit metadata, not auth. It is refreshed at
+ * most once per this window per key (spec 332): the old code
+ * awaited the UPDATE on every request, so bulk uploads paid a
+ * same-row write — and its lock contention at concurrency 32 — on
+ * every mint and confirm. Throttling keeps the stamp honest to
+ * within five minutes with no background-work machinery.
+ */
+const LAST_USED_THROTTLE_MS = 5 * 60 * 1000;
 
 async function resolveAgentSession(
   bearerKey: string,
@@ -90,79 +97,87 @@ async function resolveAgentSession(
   const supabase = resolveSupabase(dbClient);
   if (!supabase) return { error: 'unavailable' };
 
-  const { data: keyRow, error: keyError } = await supabase
-    .from('agent_keys')
-    .select('id, user_id, expires_at')
-    .eq('key_hash', hashAgentKey(bearerKey))
-    .maybeSingle();
-  if (keyError || !keyRow) return { error: 'unauthorized' };
-  const key = keyRow as AgentKeyRow;
-  if (key.expires_at && new Date(key.expires_at).getTime() <= Date.now()) {
-    return { error: 'unauthorized' };
+  // One RPC round trip (spec 332): key + user + workspace
+  // ownership in a single join, replacing three serial selects.
+  // The RPC returns an explicit outcome so a genuine bad/expired
+  // key (401) and a workspace/role refusal (403) stay distinct
+  // from infrastructure failure: if the RPC call itself errors,
+  // that is a database problem, never an auth verdict — it maps
+  // to 503 so clients retry instead of treating a valid key as
+  // dead. (The old code mapped any lookup error to 401/403, so
+  // pooler errors under concurrency read as "Unauthorized".)
+  let row: ResolveAgentKeyRow | null;
+  try {
+    const { data, error } = await supabase.rpc('resolve_agent_key', {
+      p_key_hash: hashAgentKey(bearerKey),
+      p_subdomain: subdomain.toLowerCase(),
+    });
+    if (error) {
+      console.error('[agent-auth] resolve_agent_key RPC failed', error);
+      return { error: 'unavailable' };
+    }
+    row = (Array.isArray(data) ? data[0] : data) as ResolveAgentKeyRow | null;
+  } catch (error) {
+    console.error('[agent-auth] resolve_agent_key RPC failed', error);
+    return { error: 'unavailable' };
   }
-
-  const { data: userRow, error: userError } = await supabase
-    .from('users')
-    .select('id, email, role, status, brand')
-    .eq('id', key.user_id)
-    .maybeSingle();
-  if (userError || !userRow) return { error: 'unauthorized' };
-  const user = userRow as UserRow;
-  if (user.status !== 'active') return { error: 'unauthorized' };
-  if (user.role !== 'user' && user.role !== 'admin') {
-    return { error: 'forbidden' };
+  if (!row || typeof row.outcome !== 'string') {
+    console.error('[agent-auth] resolve_agent_key returned an unreadable result');
+    return { error: 'unavailable' };
   }
-
-  // Tenant gate for agent keys: the user must own a workspace with
-  // this subdomain (admins are global, as with cookie sessions).
-  // Media itself is per-user, but the route is tenant-scoped, so
-  // an agent key for user A must never open user B's tenant URL.
-  if (user.role !== 'admin') {
-    const { data: workspace, error: workspaceError } = await supabase
-      .from('workspaces')
-      .select('id')
-      .eq('owner_id', user.id)
-      .eq('subdomain', subdomain.toLowerCase())
-      .maybeSingle();
-    if (workspaceError || !workspace) return { error: 'forbidden' };
+  if (row.outcome === 'unauthorized') return { error: 'unauthorized' };
+  if (row.outcome === 'forbidden') return { error: 'forbidden' };
+  if (
+    row.outcome !== 'ok' ||
+    !row.agent_key_id ||
+    !row.user_id ||
+    !row.email ||
+    (row.role !== 'user' && row.role !== 'admin')
+  ) {
+    console.error('[agent-auth] resolve_agent_key returned an unreadable result');
+    return { error: 'unavailable' };
   }
 
   const now = Math.floor(Date.now() / 1000);
   const session: SessionPayload = {
-    userId: user.id,
-    email: user.email,
+    userId: row.user_id,
+    email: row.email,
     name: null,
     subdomain: subdomain.toLowerCase(),
     allowedSubdomains: [subdomain.toLowerCase()],
-    role: user.role as SessionPayload['role'],
+    role: row.role as SessionPayload['role'],
     status: 'active',
     // Spec 191: an agent key session carries the key owner's brand.
-    brand: user.brand === 'nextrise' ? 'nextrise' : 'fbuploadpro',
+    brand: row.brand === 'nextrise' ? 'nextrise' : 'fbuploadpro',
     iat: now,
     exp: now + 3600,
   };
   const access = canAccessTenant(session, subdomain);
   if (!access.allowed) return { error: 'forbidden' };
 
-  // Best-effort telemetry only: a failed last-used update must
-  // never turn a valid upload into a failure.
-  try {
-    await supabase
-      .from('agent_keys')
-      .update({ last_used_at: new Date().toISOString() })
-      .eq('id', key.id);
-  } catch (error) {
-    // Logged, not fatal: last-used is audit metadata, not auth, so a
-    // failed update must never turn a valid upload into a failure.
-    // Only the key id is logged — never the key itself.
-    console.error(
-      '[agent-auth] Failed to update last_used_at for agent key',
-      key.id,
-      error
-    );
+  // Best-effort telemetry only, throttled (spec 332): refresh the
+  // stamp at most once per window per key, and a failed update
+  // must never turn a valid upload into a failure.
+  const lastUsedMs = row.last_used_at ? new Date(row.last_used_at).getTime() : 0;
+  if (Date.now() - lastUsedMs > LAST_USED_THROTTLE_MS) {
+    try {
+      const { error: updateError } = await supabase
+        .from('agent_keys')
+        .update({ last_used_at: new Date().toISOString() })
+        .eq('id', row.agent_key_id);
+      if (updateError) throw updateError;
+    } catch (error) {
+      // Logged, not fatal: last-used is audit metadata, not auth.
+      // Only the key id is logged — never the key itself.
+      console.error(
+        '[agent-auth] Failed to update last_used_at for agent key',
+        row.agent_key_id,
+        error
+      );
+    }
   }
 
-  return { session, agentKeyId: key.id };
+  return { session, agentKeyId: row.agent_key_id };
 }
 
 export interface ResolvedTenantSession {
@@ -264,10 +279,12 @@ export async function resolveTenantSession(
         };
       }
       if (resolved.error === 'unavailable') {
+        // Infrastructure failure, not an auth verdict (spec 332):
+        // 503 tells the client to retry with the same key.
         return {
           errorResponse: NextResponse.json(
             { error: 'Database service unavailable' },
-            { status: 500 }
+            { status: 503 }
           ),
         };
       }
