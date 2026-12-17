@@ -25,6 +25,8 @@ export function formatQueuePostType(postFormat: string): string {
       return 'Video';
     case 'story':
       return 'Story';
+    case 'carousel':
+      return 'Carousel';
     default:
       return 'Post';
   }

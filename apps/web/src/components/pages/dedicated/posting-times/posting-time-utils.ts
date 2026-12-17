@@ -10,6 +10,9 @@
 export const ALL_POST_FORMATS: Array<{ id: string; label: string }> = [
   { id: 'reel', label: 'Reels' },
   { id: 'image', label: 'Photos' },
+  // Spec 323: carousel is photo-family — it sits beside Photos, and
+  // existing slots that allow Photos were backfilled to allow it.
+  { id: 'carousel', label: 'Carousels' },
   { id: 'video', label: 'Videos' },
   { id: 'story', label: 'Stories' },
   { id: 'text', label: 'Text Updates' },

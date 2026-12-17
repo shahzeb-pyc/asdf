@@ -46,6 +46,14 @@
  * buttons), because the library's own versions bundle the
  * management actions the picker must not offer.
  *
+ * Spec 323 carousel additions are OPT-IN props only
+ * (`carouselAttach`, `bulkCarousel`): the Facebook Schedule
+ * composer passes them, every other caller (Publish Now,
+ * Instagram/Threads) passes neither and keeps today's behaviour
+ * byte-identically. In those modes selection order is publish
+ * order, so confirms hand back the click-ordered list; plain
+ * multi keeps its historical library-order list.
+ *
  * Captions: the media attached here carries its saved library
  * caption (`captionText`) through to the dialogue, which prefills
  * an empty block's text from it. Device uploads get their saved
@@ -59,6 +67,8 @@ import dynamic from 'next/dynamic';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { MediaFolder, MediaItemResponse } from '@fbuploadpro/contracts';
 import {
+  CAROUSEL_MAX_PHOTOS,
+  CAROUSEL_MIN_PHOTOS,
   FolderListResponseSchema,
   FolderResponseSchema,
   type ComposerMedia,
@@ -77,6 +87,7 @@ import {
 } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/shared/ui/alert';
 import { Button } from '@/components/shared/ui/button';
+import { toast } from '@/components/shared/ui/toast';
 import { Input } from '@/components/shared/ui/input';
 import {
   Dialog,
@@ -196,6 +207,40 @@ export interface MediaLibraryPickerProps {
   onSingleAttach: (media: ComposerMedia) => void;
   onMultiAttach: (media: ComposerMedia[]) => void;
   /**
+   * Spec 323 block-attach mode (Facebook Schedule composer only):
+   * instead of single-tap attach, the user ticks 1 video OR 1–10
+   * photos and confirms; the ordered list attaches to the target
+   * block. When the block already has photos, only photos can be
+   * ticked and they append after them, up to 10 in total. Unset
+   * for every other caller — single mode is then exactly as before.
+   */
+  carouselAttach?:
+    | {
+        /** Block the selection attaches to; changing it clears any
+         *  selection left over from another block. */
+        targetId: string;
+        /** Photos already on the block (0 for an empty block). */
+        existingPhotoCount: number;
+        onAttach: (media: ComposerMedia[]) => void;
+      }
+    | undefined;
+  /**
+   * Spec 323 bulk carousel choice (Facebook Schedule composer
+   * only, multi mode): shows the "Each file becomes its own post"
+   * vs "Selected photos become one carousel post" radio. Carousel
+   * mode ticks 2–10 photos in publish order and confirms through
+   * `onCarouselAttach`; each-file mode is today's multi behaviour.
+   */
+  bulkCarousel?:
+    | { onCarouselAttach: (media: ComposerMedia[]) => void }
+    | undefined;
+  /**
+   * Starting tab for this open (the carousel strip's "Upload from
+   * device" button). Applied when the picker opens; unset keeps
+   * the session-persisted tab exactly as before.
+   */
+  initialTab?: 'library' | 'device' | undefined;
+  /**
    * P11: the composer dialogue's session key. Browsing state
    * (folder, search, filters, selection, uploads) persists across
    * picker opens within one session and resets only when this key
@@ -230,6 +275,9 @@ export function MediaLibraryPicker({
   confirmSingleStagedUpload = false,
   onSingleAttach,
   onMultiAttach,
+  carouselAttach,
+  bulkCarousel,
+  initialTab,
   sessionKey = 0,
   onUploadsActiveChange,
 }: Readonly<MediaLibraryPickerProps>) {
@@ -305,6 +353,15 @@ export function MediaLibraryPicker({
   // Filters button instead of sitting out as always-visible
   // dropdowns. Closed by default, reset on every open.
   const [filtersOpen, setFiltersOpen] = React.useState(false);
+  // Spec 323: bulk mode choice ('each' is today's behaviour and the
+  // default on every bulk open) + the visible refusal/prune message
+  // for the carousel modes — refusals are never silent drops.
+  const [bulkMode, setBulkMode] = React.useState<'each' | 'carousel'>('each');
+  const [selectionMessage, setSelectionMessage] = React.useState<string | null>(
+    null
+  );
+  const prevOpenRef = React.useRef(false);
+  const lastOpenKindRef = React.useRef<string | null>(null);
 
   // The library's own queries, fetched only while the picker is
   // open (same keys + cache as the library page itself).
@@ -328,6 +385,77 @@ export function MediaLibraryPicker({
   const isError = itemsQuery.isError || foldersQuery.isError;
 
   const updateCaptionMutation = useUpdateItemCaption(subdomain);
+
+  // ---- Spec 323 carousel modes (opt-in; see props) ----
+  const isAttach = carouselAttach !== undefined;
+  const existingPhotoCount = carouselAttach?.existingPhotoCount ?? 0;
+  const isBulkCarouselMode =
+    bulkCarousel !== undefined && mode === 'multi' && bulkMode === 'carousel';
+  // Ordered modes: selection order is publish order and the
+  // photo/video/cap rules below apply. Plain single/multi are not
+  // ordered modes and keep every historical behaviour.
+  const orderedMode = isAttach || isBulkCarouselMode;
+  const effectiveMulti = mode === 'multi' || isAttach;
+  const mediaTypeById = React.useMemo(() => {
+    const map = new Map<string, 'image' | 'video'>();
+    mediaItems.forEach((item) => map.set(item.id, item.mediaType));
+    uploadedItems.forEach((item) => map.set(item.id, item.mediaType));
+    return map;
+  }, [mediaItems, uploadedItems]);
+  const selectedPhotoCount = selectedIds.filter(
+    (id) => mediaTypeById.get(id) === 'image'
+  ).length;
+  const hasSelectedVideo = selectedIds.some(
+    (id) => mediaTypeById.get(id) === 'video'
+  );
+  const hasSelectedPhoto = selectedPhotoCount > 0;
+
+  /**
+   * Why ticking this file would be refused in an ordered mode, in
+   * plain language — or null when it can be ticked. The same
+   * answer dims unselectable tiles and is shown when a tick is
+   * attempted, so a refusal is always visible, never a silent drop.
+   */
+  const selectionRefusal = React.useCallback(
+    (mediaType: 'image' | 'video'): string | null => {
+      if (isBulkCarouselMode) {
+        if (mediaType === 'video') {
+          return "Videos can't be in a carousel post — photos only.";
+        }
+        if (selectedPhotoCount >= CAROUSEL_MAX_PHOTOS) {
+          return `A carousel post can hold up to ${CAROUSEL_MAX_PHOTOS} photos.`;
+        }
+        return null;
+      }
+      if (!carouselAttach) return null;
+      const existing = carouselAttach.existingPhotoCount;
+      if (mediaType === 'video') {
+        if (existing > 0) {
+          return "This post already has photos — a video can't be added to it.";
+        }
+        if (hasSelectedPhoto) {
+          return 'A carousel post can only contain photos. Remove the photos to attach a video instead.';
+        }
+        return null;
+      }
+      if (hasSelectedVideo) {
+        return "A video post can't also contain photos. Remove the video to attach photos instead.";
+      }
+      if (existing + selectedPhotoCount >= CAROUSEL_MAX_PHOTOS) {
+        return existing > 0
+          ? `This post can hold up to ${CAROUSEL_MAX_PHOTOS} photos in total.`
+          : `A carousel post can hold up to ${CAROUSEL_MAX_PHOTOS} photos.`;
+      }
+      return null;
+    },
+    [
+      isBulkCarouselMode,
+      carouselAttach,
+      selectedPhotoCount,
+      hasSelectedPhoto,
+      hasSelectedVideo,
+    ]
+  );
 
   // P11: fresh state only when the composer dialogue itself opens
   // fresh (sessionKey change) — not on every picker open. Within
@@ -360,6 +488,9 @@ export function MediaLibraryPicker({
     singleAttachedRef.current = false;
     pendingInvalidationRef.current = false;
     prevActiveCountRef.current = 0;
+    setBulkMode('each');
+    setSelectionMessage(null);
+    lastOpenKindRef.current = null;
   }, [sessionKey]);
 
   // P1: the single-attach guard resets on every picker open, so a
@@ -368,6 +499,32 @@ export function MediaLibraryPicker({
   React.useEffect(() => {
     if (open) singleAttachedRef.current = false;
   }, [open ]);
+
+  // Spec 323 open transitions (only when a carousel prop is in
+  // play — other callers keep P11 persistence untouched): a
+  // selection made for one purpose (bulk, or attaching to block A)
+  // must never leak into another (attaching to block B), bulk
+  // always starts on "Each file becomes its own post", and an
+  // explicit starting tab wins for this open.
+  const openKind = carouselAttach
+    ? `attach:${carouselAttach.targetId}`
+    : bulkCarousel !== undefined && mode === 'multi'
+      ? 'bulk'
+      : mode;
+  React.useEffect(() => {
+    const wasOpen = prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (!open || wasOpen) return;
+    if (initialTab) setTab(initialTab);
+    if (carouselAttach === undefined && bulkCarousel === undefined) return;
+    if (lastOpenKindRef.current !== null && lastOpenKindRef.current !== openKind) {
+      setSelectedIds([]);
+      setUploadedItems([]);
+      setSelectionMessage(null);
+    }
+    lastOpenKindRef.current = openKind;
+    if (openKind === 'bulk') setBulkMode('each');
+  }, [open, openKind, initialTab, carouselAttach, bulkCarousel]);
 
   // P12: when a batch settles (active count drops to zero after
   // having been live) and at least one file succeeded, invalidate
@@ -503,9 +660,28 @@ export function MediaLibraryPicker({
   // instead of attaching instantly.
   const handleToggleSelect = React.useCallback(
     (mediaId: string, options?: { shiftKey?: boolean | undefined }) => {
-      if (mode === 'single') {
+      if (mode === 'single' && !isAttach) {
         const item = mediaItems.find((m) => m.id === mediaId);
         if (item) setPreviewItem(item);
+        return;
+      }
+      if (orderedMode) {
+        // Click order is publish order here: one file per tick, no
+        // shift-range (a range has no single click order), and a
+        // refused tick says why instead of doing nothing.
+        if (selectedIds.includes(mediaId)) {
+          setSelectedIds((prev) => prev.filter((id) => id !== mediaId));
+          setSelectionMessage(null);
+          return;
+        }
+        const mediaType = mediaTypeById.get(mediaId);
+        const refusal = mediaType ? selectionRefusal(mediaType) : null;
+        if (refusal) {
+          setSelectionMessage(refusal);
+          return;
+        }
+        setSelectedIds((prev) => [...prev, mediaId]);
+        setSelectionMessage(null);
         return;
       }
       const allIds = displayedMediaItems.map((m) => m.id);
@@ -513,7 +689,43 @@ export function MediaLibraryPicker({
         computeNextSelection(prev, mediaId, allIds, options?.shiftKey)
       );
     },
-    [mode, mediaItems, displayedMediaItems]
+    [
+      mode,
+      isAttach,
+      orderedMode,
+      mediaItems,
+      displayedMediaItems,
+      selectedIds,
+      mediaTypeById,
+      selectionRefusal,
+    ]
+  );
+
+  // Spec 323: switching bulk to carousel keeps the ticked photos
+  // (click order, first 10) and says plainly what was deselected —
+  // videos and overflow are never dropped silently.
+  const handleBulkModeChange = React.useCallback(
+    (next: 'each' | 'carousel') => {
+      setBulkMode(next);
+      if (next === 'each') {
+        setSelectionMessage(null);
+        return;
+      }
+      const photos = selectedIds.filter(
+        (id) => mediaTypeById.get(id) === 'image'
+      );
+      const kept = photos.slice(0, CAROUSEL_MAX_PHOTOS);
+      const dropped = selectedIds.length - kept.length;
+      if (dropped > 0) {
+        setSelectedIds(kept);
+        setSelectionMessage(
+          `Videos can't be in a carousel post, and a carousel holds up to ${CAROUSEL_MAX_PHOTOS} photos — ${dropped} file${dropped === 1 ? ' was' : 's were'} deselected.`
+        );
+      } else {
+        setSelectionMessage(null);
+      }
+    },
+    [selectedIds, mediaTypeById]
   );
 
   // Select-all compares MEMBERSHIP, not counts: selection persists
@@ -559,13 +771,6 @@ export function MediaLibraryPicker({
     },
     [uploadsActive, onOpenChange]
   );
-
-  const handleAttachFromPreview = React.useCallback(() => {
-    if (!previewItem) return;
-    onSingleAttach(toComposerMedia(previewItem));
-    setPreviewItem(null);
-    handlePickerOpenChange(false);
-  }, [previewItem, onSingleAttach, handlePickerOpenChange]);
 
   const handleUpdateCaption = React.useCallback(
     (mediaId: string, captionText: string) => {
@@ -644,6 +849,29 @@ export function MediaLibraryPicker({
     [pageFolderId, resolvePageFolder]
   );
 
+  // Spec 323: a device upload joins the ordered selection only
+  // when the carousel rules allow it; otherwise it is listed as
+  // uploaded, stays unticked, and the reason is shown — the file
+  // is never silently swallowed or silently included.
+  const joinOrderedSelection = React.useCallback(
+    (media: ComposerMedia) => {
+      setUploadedItems((prev) =>
+        prev.some((u) => u.id === media.id) ? prev : [...prev, media]
+      );
+      const refusal = selectionRefusal(media.mediaType);
+      if (refusal) {
+        setSelectionMessage(
+          `${media.name} was uploaded but not selected. ${refusal}`
+        );
+        return;
+      }
+      setSelectedIds((prev) =>
+        prev.includes(media.id) ? prev : [...prev, media.id]
+      );
+    },
+    [selectionRefusal]
+  );
+
   const handleImportSuccess = React.useCallback(
     (item: MediaItemResponse) => {
       const media = toComposerMedia(item);
@@ -659,6 +887,10 @@ export function MediaLibraryPicker({
         }
       );
       pendingInvalidationRef.current = true;
+      if (orderedMode) {
+        joinOrderedSelection(media);
+        return;
+      }
       if (mode === 'single') {
         // Single mode is one file: attach at once and close through
         // the uploads guard (P1). A second success after the close
@@ -679,7 +911,15 @@ export function MediaLibraryPicker({
         prev.includes(media.id) ? prev : [...prev, media.id]
       );
     },
-    [mode, onSingleAttach, handlePickerOpenChange, queryClient, listDefinition.queryKey]
+    [
+      mode,
+      orderedMode,
+      joinOrderedSelection,
+      onSingleAttach,
+      handlePickerOpenChange,
+      queryClient,
+      listDefinition.queryKey,
+    ]
   );
 
   const handleImportClose = React.useCallback(() => {
@@ -704,6 +944,10 @@ export function MediaLibraryPicker({
   // selected includes it.
   const handleStagedSuccess = React.useCallback(
     (media: ComposerMedia) => {
+      if (orderedMode) {
+        joinOrderedSelection(media);
+        return;
+      }
       if (mode === 'single' && !confirmSingleStagedUpload) {
         if (singleAttachedRef.current) return;
         singleAttachedRef.current = true;
@@ -721,6 +965,8 @@ export function MediaLibraryPicker({
     },
     [
       mode,
+      orderedMode,
+      joinOrderedSelection,
       confirmSingleStagedUpload,
       uploadedItems.length,
       onSingleAttach,
@@ -775,6 +1021,82 @@ export function MediaLibraryPicker({
     return [...byId.values()];
   }, [mediaItems, selectedIds, uploadedItems]);
 
+  // Spec 323: the ordered modes hand back click order (publish
+  // order), resolved against library + uploaded items alike.
+  const orderedSelected = React.useMemo(() => {
+    const byId = new Map<string, ComposerMedia>();
+    mediaItems.map(toComposerMedia).forEach((item) => byId.set(item.id, item));
+    uploadedItems.forEach((item) => byId.set(item.id, item));
+    return selectedIds
+      .map((id) => byId.get(id))
+      .filter((item): item is ComposerMedia => item !== undefined);
+  }, [mediaItems, uploadedItems, selectedIds]);
+
+  const handleAttachConfirm = React.useCallback(() => {
+    if (!carouselAttach || orderedSelected.length === 0) return;
+    carouselAttach.onAttach(orderedSelected);
+    setSelectedIds([]);
+    setUploadedItems([]);
+    setSelectionMessage(null);
+    onOpenChange(false);
+  }, [carouselAttach, orderedSelected, onOpenChange]);
+
+  // Preview "Attach this file" (P7): plain single mode attaches the
+  // previewed file and closes, exactly as before. Block-attach mode
+  // (spec 323) attaches through the same ordered path as the footer
+  // confirm: the previewed file appends after any ticked selection
+  // (or keeps its ticked position when already selected), and a
+  // file the carousel rules refuse — photo/video mix, 10-photo cap
+  // — is refused loudly (toast + the picker's selection message),
+  // never silently dropped or silently included.
+  const handleAttachFromPreview = React.useCallback(() => {
+    if (!previewItem) return;
+    if (!carouselAttach) {
+      onSingleAttach(toComposerMedia(previewItem));
+      setPreviewItem(null);
+      handlePickerOpenChange(false);
+      return;
+    }
+    if (selectedIds.includes(previewItem.id)) {
+      carouselAttach.onAttach(orderedSelected);
+    } else {
+      const refusal = selectionRefusal(previewItem.mediaType);
+      if (refusal) {
+        setSelectionMessage(refusal);
+        toast.error(refusal);
+        setPreviewItem(null);
+        return;
+      }
+      carouselAttach.onAttach([
+        ...orderedSelected,
+        toComposerMedia(previewItem),
+      ]);
+    }
+    setSelectedIds([]);
+    setUploadedItems([]);
+    setSelectionMessage(null);
+    setPreviewItem(null);
+    handlePickerOpenChange(false);
+  }, [
+    previewItem,
+    carouselAttach,
+    selectedIds,
+    orderedSelected,
+    selectionRefusal,
+    onSingleAttach,
+    handlePickerOpenChange,
+  ]);
+
+  const handleBulkCarouselConfirm = React.useCallback(() => {
+    if (!bulkCarousel || orderedSelected.length < CAROUSEL_MIN_PHOTOS) return;
+    bulkCarousel.onCarouselAttach(orderedSelected);
+    setSelectedIds([]);
+    setUploadedItems([]);
+    setSelectionMessage(null);
+    setBulkMode('each');
+    onOpenChange(false);
+  }, [bulkCarousel, orderedSelected, onOpenChange]);
+
   const handleMultiAdd = React.useCallback(() => {
     if (allSelected.length === 0) return;
     onMultiAttach(allSelected);
@@ -824,9 +1146,15 @@ export function MediaLibraryPicker({
         <DialogHeader>
           <DialogTitle>Choose media</DialogTitle>
           <DialogDescription>
-            {mode === 'single'
-              ? 'Pick one file from your Media Library, or upload one from your device.'
-              : 'Tick as many images, reels and videos as you want — each one becomes its own post.'}
+            {isAttach
+              ? existingPhotoCount > 0
+                ? 'Tick photos to add to this post — they publish after the photos already attached, in the order you pick them.'
+                : `Tick 1 video, or 1 to ${CAROUSEL_MAX_PHOTOS} photos for one post — photos publish in the order you pick them.`
+              : isBulkCarouselMode
+                ? 'Tick the photos for one carousel post — they publish in the order you pick them.'
+                : mode === 'single'
+                  ? 'Pick one file from your Media Library, or upload one from your device.'
+                  : 'Tick as many images, reels and videos as you want — each one becomes its own post.'}
           </DialogDescription>
         </DialogHeader>
 
@@ -867,6 +1195,63 @@ export function MediaLibraryPicker({
               Upload from device
             </button>
           </div>
+
+          {bulkCarousel !== undefined && mode === 'multi' && (
+            <div
+              data-testid="media-picker-bulk-mode"
+              role="radiogroup"
+              aria-label="How selected files become posts"
+              className="mt-4 flex flex-wrap gap-x-7 gap-y-3 rounded-md border border-line bg-panel px-4 py-3"
+            >
+              <label className="flex cursor-pointer items-start gap-2.5">
+                <input
+                  type="radio"
+                  name="bulk-mode"
+                  value="each"
+                  checked={bulkMode === 'each'}
+                  onChange={() => handleBulkModeChange('each')}
+                  className="mt-1 size-4 shrink-0 accent-primary"
+                />
+                <span>
+                  <span className="block text-body font-semibold text-ink">
+                    Each file becomes its own post
+                  </span>
+                  <span className="block text-metadata text-ink-sub">
+                    Today’s Bulk Post behaviour.
+                  </span>
+                </span>
+              </label>
+              <label className="flex cursor-pointer items-start gap-2.5">
+                <input
+                  type="radio"
+                  name="bulk-mode"
+                  value="carousel"
+                  checked={bulkMode === 'carousel'}
+                  onChange={() => handleBulkModeChange('carousel')}
+                  className="mt-1 size-4 shrink-0 accent-primary"
+                />
+                <span>
+                  <span className="block text-body font-semibold text-ink">
+                    Selected photos become one carousel post
+                  </span>
+                  <span className="block text-metadata text-ink-sub">
+                    {CAROUSEL_MIN_PHOTOS} to {CAROUSEL_MAX_PHOTOS} photos, in
+                    the order picked.
+                  </span>
+                </span>
+              </label>
+            </div>
+          )}
+
+          {selectionMessage && (
+            <p
+              data-testid="media-picker-selection-message"
+              role="status"
+              className="mt-3 text-body text-signal-critical"
+            >
+              {selectionMessage}
+            </p>
+          )}
 
           <TabsContent value="library" className="min-w-0">
             {/* Style A top section: one search field, a Filters
@@ -1066,7 +1451,9 @@ export function MediaLibraryPicker({
                 )}
               </span>
 
-              {mode === 'multi' && displayedMediaItems.length > 0 && (
+              {mode === 'multi' &&
+                !isBulkCarouselMode &&
+                displayedMediaItems.length > 0 && (
                 <Button
                   type="button"
                   variant="ghost"
@@ -1178,33 +1565,65 @@ export function MediaLibraryPicker({
                     data-testid="media-assets-grid"
                     className="mt-1 grid min-w-0 grid-cols-2 gap-4 md:grid-cols-3 md:gap-5 xl:grid-cols-4 2xl:grid-cols-5"
                   >
-                    {displayedMediaItems.map((item) => (
-                      /* min-w-0 wrapper: a grid item's automatic minimum
-                         is its content minimum, and a long nowrap
-                         filename would otherwise force its track wider
-                         than the card — the wrapper lets the tile shrink
-                         so its truncate works instead of overflowing. */
-                      <div key={item.id} className="min-w-0">
-                        <MediaAssetCard
-                          item={item}
-                          selected={selectedIds.includes(item.id)}
-                          folderPathLabel={
-                            debouncedSearch
-                              ? `in ${formatFolderAncestryPath(item.folderId, folders)}`
-                              : null
-                          }
-                          onNavigateFolder={navigateFolder}
-                          onToggleSelect={handleToggleSelect}
-                          onPreview={handlePreview}
-                          onTileClick={
-                            mode === 'multi'
-                              ? (item) => handleToggleSelect(item.id)
-                              : undefined
-                          }
-                          onUpdateCaption={handleUpdateCaption}
-                        />
-                      </div>
-                    ))}
+                    {displayedMediaItems.map((item) => {
+                      const selectionIndex = selectedIds.indexOf(item.id);
+                      const isSelected = selectionIndex !== -1;
+                      // Spec 323: in the ordered modes the badge is
+                      // the publish position (attach counts the
+                      // photos already on the post), and a file the
+                      // rules refuse is dimmed before it is ticked.
+                      const orderNumber =
+                        orderedMode && isSelected
+                          ? (isAttach
+                              ? existingPhotoCount
+                              : 0) +
+                            selectionIndex +
+                            1
+                          : null;
+                      const dimmed =
+                        orderedMode &&
+                        !isSelected &&
+                        selectionRefusal(item.mediaType) !== null;
+                      return (
+                        /* min-w-0 wrapper: a grid item's automatic minimum
+                           is its content minimum, and a long nowrap
+                           filename would otherwise force its track wider
+                           than the card — the wrapper lets the tile shrink
+                           so its truncate works instead of overflowing. */
+                        <div
+                          key={item.id}
+                          className={cn('relative min-w-0', dimmed && 'opacity-40')}
+                        >
+                          <MediaAssetCard
+                            item={item}
+                            selected={isSelected}
+                            folderPathLabel={
+                              debouncedSearch
+                                ? `in ${formatFolderAncestryPath(item.folderId, folders)}`
+                                : null
+                            }
+                            onNavigateFolder={navigateFolder}
+                            onToggleSelect={handleToggleSelect}
+                            onPreview={handlePreview}
+                            onTileClick={
+                              effectiveMulti
+                                ? (item) => handleToggleSelect(item.id)
+                                : undefined
+                            }
+                            onUpdateCaption={handleUpdateCaption}
+                          />
+                          {orderNumber !== null && (
+                            <span
+                              data-testid="media-picker-order-badge"
+                              aria-label={`Photo ${orderNumber} in this post`}
+                              className="pointer-events-none absolute top-12 left-2 z-10 flex h-6 min-w-6 items-center justify-center rounded-full bg-primary px-1.5 text-metadata font-bold text-on-primary tabular-nums"
+                            >
+                              {orderNumber}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 ) : (
                   <div data-testid="media-table-view" className="mt-1 w-full min-w-0">
@@ -1255,12 +1674,12 @@ export function MediaLibraryPicker({
                             onToggleSelect={handleToggleSelect}
                             onPreview={handlePreview}
                             onTileClick={
-                              mode === 'multi'
+                              effectiveMulti
                                 ? (item) => handleToggleSelect(item.id)
                                 : undefined
                             }
                             onNameClick={
-                              mode === 'multi'
+                              effectiveMulti
                                 ? (item) => handleToggleSelect(item.id)
                                 : handlePreview
                             }
@@ -1438,7 +1857,7 @@ export function MediaLibraryPicker({
             {deviceUploads === 'staged' ? (
               <ComposerStagedUpload
                 subdomain={subdomain}
-                mode={mode}
+                mode={effectiveMulti ? 'multi' : 'single'}
                 onSuccess={handleStagedSuccess}
                 onActiveChange={handleActiveUploadsChange}
               />
@@ -1455,7 +1874,7 @@ export function MediaLibraryPicker({
                   data-testid="media-library-device-input"
                   className="hidden"
                   accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm"
-                  multiple={mode === 'multi'}
+                  multiple={effectiveMulti}
                   onChange={(event) => {
                     void handleDeviceFiles(event.target.files);
                     event.target.value = '';
@@ -1532,6 +1951,18 @@ export function MediaLibraryPicker({
                     key={item.id}
                     className="flex items-center gap-3 rounded-sm border border-line px-3 py-2"
                   >
+                    {orderedMode && selectedIds.includes(item.id) && (
+                      <span
+                        data-testid="media-picker-order-badge"
+                        className="flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full bg-primary px-1.5 text-metadata font-bold text-on-primary tabular-nums"
+                      >
+                        {(isAttach
+                          ? existingPhotoCount
+                          : 0) +
+                          selectedIds.indexOf(item.id) +
+                          1}
+                      </span>
+                    )}
                     <span className="min-w-0 flex-1 truncate text-body text-ink">
                       {item.name}
                     </span>
@@ -1540,9 +1971,13 @@ export function MediaLibraryPicker({
                     </span>
                   </div>
                 ))}
-                {mode === 'multi' && (
+                {(mode === 'multi' || isAttach) && (
                   <p className="text-metadata text-ink-sub">
-                    These joined your selection — Add selected includes them.
+                    {isAttach
+                      ? 'These joined your selection — Attach includes them.'
+                      : isBulkCarouselMode
+                        ? 'These joined your selection — Add carousel post includes them.'
+                        : 'These joined your selection — Add selected includes them.'}
                   </p>
                 )}
               </div>
@@ -1552,7 +1987,8 @@ export function MediaLibraryPicker({
                 the finished batch's setup unnoticed. */}
             {/* In the || right side, mode is already narrowed to
                 'single', so the prop alone gates the single case. */}
-            {(mode === 'multi' || confirmSingleStagedUpload) &&
+            {((mode === 'multi' && !isBulkCarouselMode) ||
+              (confirmSingleStagedUpload && !isAttach)) &&
               uploadedItems.length > 0 &&
               !uploadsActive && (
                 <Button
@@ -1571,7 +2007,76 @@ export function MediaLibraryPicker({
           </TabsContent>
         </Tabs>
 
-        {mode === 'multi' && (
+        {isAttach ? (
+          <div className="sticky bottom-0 flex min-w-0 flex-wrap items-center justify-between gap-2 bg-panel pt-3">
+            <span
+              data-testid="media-picker-selection-count"
+              className="text-body font-medium text-ink-sub"
+            >
+              {orderedSelected.length === 0
+                ? 'Nothing selected yet'
+                : hasSelectedVideo
+                  ? '1 video selected'
+                  : `${orderedSelected.length} photo${orderedSelected.length === 1 ? '' : 's'} selected`}
+            </span>
+            <span className="flex gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={uploadsActive}
+                onClick={() => onOpenChange(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                data-testid="media-library-picker-attach-btn"
+                disabled={orderedSelected.length === 0 || uploadsActive}
+                onClick={handleAttachConfirm}
+              >
+                {hasSelectedVideo
+                  ? 'Attach video'
+                  : orderedSelected.length > 1 ||
+                      existingPhotoCount > 0
+                    ? 'Attach photos'
+                    : 'Attach photo'}
+              </Button>
+            </span>
+          </div>
+        ) : mode === 'multi' && isBulkCarouselMode ? (
+          <div className="sticky bottom-0 flex min-w-0 flex-wrap items-center justify-between gap-2 bg-panel pt-3">
+            <span
+              data-testid="media-picker-selection-count"
+              className="text-body font-medium text-ink-sub"
+            >
+              <span className="font-semibold text-ink">
+                {orderedSelected.length} photo
+                {orderedSelected.length === 1 ? '' : 's'}
+              </span>{' '}
+              selected for one carousel
+            </span>
+            <span className="flex gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={uploadsActive}
+                onClick={() => onOpenChange(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                data-testid="media-library-picker-add-carousel-btn"
+                disabled={
+                  orderedSelected.length < CAROUSEL_MIN_PHOTOS || uploadsActive
+                }
+                onClick={handleBulkCarouselConfirm}
+              >
+                Add carousel post
+              </Button>
+            </span>
+          </div>
+        ) : mode === 'multi' ? (
           <div className="sticky bottom-0 flex min-w-0 justify-end gap-2 bg-panel pt-3">
             <Button
               type="button"
@@ -1592,7 +2097,7 @@ export function MediaLibraryPicker({
                 : `Add selected (${allSelected.length})`}
             </Button>
           </div>
-        )}
+        ) : null}
 
         {/* The library's own import modal, nested inside the picker
             (library device-upload mode only — never mounted in
@@ -1612,15 +2117,15 @@ export function MediaLibraryPicker({
             onUploadSuccess={handleImportSuccess}
             onActiveUploadsChange={handleActiveUploadsChange}
             lockDestination
-            singleMode={mode === 'single'}
+            singleMode={mode === 'single' && !isAttach}
           />
         )}
 
         {/* The library's own preview: in multi mode it is view-only
             (tile clicks preview instead of selecting, exactly as in
-            the library); in single mode it carries the "Attach this
-            file" action (P7) — tapping a tile never attaches
-            instantly anymore. */}
+            the library); in single mode — including block-attach
+            mode, which is single mode with the carousel opt-in —
+            it carries the "Attach this file" action (P7). */}
         {previewItem && (
           <MediaPreviewModal
             item={previewItem}

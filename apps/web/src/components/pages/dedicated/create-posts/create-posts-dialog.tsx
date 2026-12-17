@@ -72,15 +72,11 @@ import Image from 'next/image';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
 import {
-  ComposerDraftBlockSchema,
-  composerTextLimitForBlock,
-  deriveComposerPostType,
+  CAROUSEL_MAX_PHOTOS,
   DestinationEnqueueResponseSchema,
   IDEMPOTENCY_KEY_HEADER,
   itemSlotFormat,
   slotMatchesFormat,
-  toComposerEnqueueItem,
-  type ComposerDraftBlock,
   type ComposerMedia,
 } from '@fbuploadpro/contracts';
 import { api, buildTenantApiPath, isApiError } from '@/lib/api';
@@ -114,7 +110,14 @@ import { LeavePageGuardDialog } from '@/components/media/leave-page-guard-dialog
 import { BulkTextDialog } from './bulk-text-dialog';
 import { MediaLibraryPicker } from './media-library-picker';
 import { PostBlock } from './post-block';
-import { FIRST_COMMENT_MAX_LENGTH } from './create-posts-types';
+import {
+  deriveScheduleBlockType,
+  FIRST_COMMENT_MAX_LENGTH,
+  scheduleBlockTextLimit,
+  toScheduleEnqueueItem,
+  validateScheduleBlock,
+  type ScheduleComposerBlock,
+} from './create-posts-types';
 
 export interface CreatePostsDialogProps {
   open: boolean;
@@ -123,11 +126,11 @@ export interface CreatePostsDialogProps {
   page: FacebookPageItem;
 }
 
-function newEmptyBlock(): ComposerDraftBlock {
+function newEmptyBlock(): ScheduleComposerBlock {
   return {
     id: typeof crypto !== 'undefined' ? crypto.randomUUID() : `block-${Date.now()}`,
     text: '',
-    media: null,
+    mediaItems: [],
   };
 }
 
@@ -201,8 +204,8 @@ function pageStatusGate(status: FacebookPageItem['status']): {
   }
 }
 
-function isBlockEmpty(block: ComposerDraftBlock): boolean {
-  return block.text.trim().length === 0 && block.media === null;
+function isBlockEmpty(block: ScheduleComposerBlock): boolean {
+  return block.text.trim().length === 0 && block.mediaItems.length === 0;
 }
 
 function errorText(error: unknown, fallback: string): string {
@@ -220,7 +223,7 @@ export function CreatePostsDialog({
   const queryClient = useQueryClient();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const [blocks, setBlocks] = React.useState<ComposerDraftBlock[]>([newEmptyBlock()]);
+  const [blocks, setBlocks] = React.useState<ScheduleComposerBlock[]>([newEmptyBlock()]);
   // First comments, composer-session only (no setting anywhere):
   // one composer-wide value, plus one optional value per block,
   // keyed by block id. Per-block values are deliberately NOT part
@@ -235,7 +238,7 @@ export function CreatePostsDialog({
   >({});
   // Spec 293: per-block AI content label, keyed by block id — the
   // same pattern as the first comment, for the same reason: the flag
-  // is dialogue state, not part of ComposerDraftBlock, and it is
+  // is dialogue state, not part of the draft block, and it is
   // only sent to the enqueue API when it is on (absent means off).
   // Default off everywhere; removing a block's media clears it.
   const [blockAiLabels, setBlockAiLabels] = React.useState<
@@ -244,6 +247,12 @@ export function CreatePostsDialog({
   const [pickerOpen, setPickerOpen] = React.useState(false);
   const [pickerMode, setPickerMode] = React.useState<'single' | 'multi'>('multi');
   const [pickerTargetId, setPickerTargetId] = React.useState<string | null>(null);
+  // Spec 323: the carousel strip's "Upload from device" button
+  // opens the picker on its device tab; every other open leaves
+  // the session-persisted tab alone.
+  const [pickerInitialTab, setPickerInitialTab] = React.useState<
+    'library' | 'device' | undefined
+  >(undefined);
   const [bulkTextOpen, setBulkTextOpen] = React.useState(false);
   const [isQueueing, setIsQueueing] = React.useState(false);
   // Idempotency keys, one stable key per post block for the life of
@@ -373,7 +382,7 @@ export function CreatePostsDialog({
    *  whenever the last block gains content, a fresh empty block
    *  appears below it. Editing a non-last block never appends. */
   const updateBlocks = React.useCallback(
-    (updater: (prev: ComposerDraftBlock[]) => ComposerDraftBlock[]) => {
+    (updater: (prev: ScheduleComposerBlock[]) => ScheduleComposerBlock[]) => {
       setBlocks((prev) => {
         const next = updater(prev);
         const last = next[next.length - 1];
@@ -395,44 +404,135 @@ export function CreatePostsDialog({
   );
 
   /**
-   * Attaching library media prefills the block's text from the
-   * item's saved library caption — but only when the block's text
-   * is still empty. Text the user already typed is never
-   * overwritten, and removing media leaves the text as it stands.
+   * Attaches the picker's ordered selection to a block (spec 323):
+   * one video onto an empty block, or photos appended after the
+   * photos already there, up to 10 in total. The picker enforces
+   * these rules at tick time; anything that still does not fit is
+   * refused with a message here, never silently dropped. Attaching
+   * prefills the block's text from the first attached item's saved
+   * library caption — but only when the block's text is still
+   * empty. Text the user already typed is never overwritten, and
+   * removing media leaves the text as it stands.
    */
-  const attachMediaToBlock = React.useCallback(
-    (id: string, media: ComposerMedia) => {
+  const attachMediaListToBlock = React.useCallback(
+    (id: string, mediaList: ComposerMedia[]) => {
+      if (mediaList.length === 0) return;
+      const target = blocks.find((block) => block.id === id);
+      if (!target) return;
+      const existing = target.mediaItems;
+      const incomingVideo = mediaList.some(
+        (item) => item.mediaType === 'video'
+      );
+      if (incomingVideo && (existing.length > 0 || mediaList.length > 1)) {
+        toast.error(
+          'A video post cannot also contain photos. Remove the photos first, then attach the video.'
+        );
+        return;
+      }
+      if (
+        !incomingVideo &&
+        existing.some((item) => item.mediaType === 'video')
+      ) {
+        toast.error(
+          'This post has a video — photos cannot be added to it. Remove the video first.'
+        );
+        return;
+      }
+      let taken = mediaList;
+      if (!incomingVideo && existing.length + mediaList.length > CAROUSEL_MAX_PHOTOS) {
+        taken = mediaList.slice(0, CAROUSEL_MAX_PHOTOS - existing.length);
+        const dropped = mediaList.length - taken.length;
+        toast.error(
+          `A post can hold up to ${CAROUSEL_MAX_PHOTOS} photos — ${dropped} photo${dropped === 1 ? ' was' : 's were'} not added.`
+        );
+        if (taken.length === 0) return;
+      }
       rotateKeyIfAttempted(id);
       updateBlocks((prev) =>
         prev.map((block) => {
           if (block.id !== id) return block;
-          const caption = media.captionText;
+          const caption = taken[0]?.captionText ?? null;
           const text =
             block.text.trim().length === 0 &&
             caption !== null &&
             caption.trim().length > 0
               ? caption
               : block.text;
-          return { ...block, media, text };
+          return { ...block, mediaItems: [...block.mediaItems, ...taken], text };
         })
       );
     },
-    [updateBlocks, rotateKeyIfAttempted]
+    [blocks, updateBlocks, rotateKeyIfAttempted]
   );
+
+  const clearAiLabel = React.useCallback((id: string) => {
+    // Spec 293: a block with no media has no label — the flag
+    // dies with the media, so it can never label a text post.
+    setBlockAiLabels((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  }, []);
 
   const removeMediaFromBlock = React.useCallback(
     (id: string) => {
       rotateKeyIfAttempted(id);
-      // Spec 293: a block with no media has no label — the flag
-      // dies with the media, so it can never label a text post.
-      setBlockAiLabels((prev) => {
-        if (!(id in prev)) return prev;
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
+      clearAiLabel(id);
       setBlocks((prev) =>
-        prev.map((block) => (block.id === id ? { ...block, media: null } : block))
+        prev.map((block) =>
+          block.id === id ? { ...block, mediaItems: [] } : block
+        )
+      );
+    },
+    [rotateKeyIfAttempted, clearAiLabel]
+  );
+
+  /** Spec 323: remove one carousel photo. Down to one photo the
+   *  block is an image post again; down to none it is a text post
+   *  (caption kept) and the AI label clears with the last photo. */
+  const removeMediaItemFromBlock = React.useCallback(
+    (id: string, index: number) => {
+      rotateKeyIfAttempted(id);
+      const target = blocks.find((block) => block.id === id);
+      if (target && target.mediaItems.length <= 1) clearAiLabel(id);
+      setBlocks((prev) =>
+        prev.map((block) =>
+          block.id === id
+            ? {
+                ...block,
+                mediaItems: block.mediaItems.filter((_, i) => i !== index),
+              }
+            : block
+        )
+      );
+    },
+    [blocks, rotateKeyIfAttempted, clearAiLabel]
+  );
+
+  /** Spec 323: carousel reorder — shown order is publish order,
+   *  so a reorder is an edit and rotates the idempotency key. */
+  const reorderMediaInBlock = React.useCallback(
+    (id: string, fromIndex: number, toIndex: number) => {
+      rotateKeyIfAttempted(id);
+      setBlocks((prev) =>
+        prev.map((block) => {
+          if (block.id !== id) return block;
+          if (
+            fromIndex < 0 ||
+            toIndex < 0 ||
+            fromIndex >= block.mediaItems.length ||
+            toIndex >= block.mediaItems.length ||
+            fromIndex === toIndex
+          ) {
+            return block;
+          }
+          const mediaItems = [...block.mediaItems];
+          const [moved] = mediaItems.splice(fromIndex, 1);
+          mediaItems.splice(toIndex, 0, moved);
+          return { ...block, mediaItems };
+        })
       );
     },
     [rotateKeyIfAttempted]
@@ -487,7 +587,7 @@ export function CreatePostsDialog({
    *  at the batch cap: bulk adds beyond the cap are refused with
    *  a message, never silently dropped and never queued past it. */
   const appendBlocks = React.useCallback(
-    (fresh: ComposerDraftBlock[]) => {
+    (fresh: ScheduleComposerBlock[]) => {
       if (fresh.length === 0) return;
       const currentReady = blocks.filter((block) => !isBlockEmpty(block)).length;
       const remaining = MAX_POSTS_PER_BATCH - currentReady;
@@ -514,9 +614,16 @@ export function CreatePostsDialog({
 
   const handleSingleAttach = React.useCallback(
     (media: ComposerMedia) => {
-      if (pickerTargetId) attachMediaToBlock(pickerTargetId, media);
+      if (pickerTargetId) attachMediaListToBlock(pickerTargetId, [media]);
     },
-    [pickerTargetId, attachMediaToBlock]
+    [pickerTargetId, attachMediaListToBlock]
+  );
+
+  const handleAttachList = React.useCallback(
+    (media: ComposerMedia[]) => {
+      if (pickerTargetId) attachMediaListToBlock(pickerTargetId, media);
+    },
+    [pickerTargetId, attachMediaListToBlock]
   );
 
   const handleMultiAttach = React.useCallback(
@@ -529,12 +636,30 @@ export function CreatePostsDialog({
           const caption = item.captionText;
           return {
             ...newEmptyBlock(),
-            media: item,
+            mediaItems: [item],
             text:
               caption !== null && caption.trim().length > 0 ? caption : '',
           };
         })
       );
+    },
+    [appendBlocks]
+  );
+
+  /** Spec 323 bulk carousel: the selected photos become ONE block,
+   *  in picked order, with one caption — prefilled from the first
+   *  photo's saved caption, like a single attach. */
+  const handleBulkCarouselAttach = React.useCallback(
+    (media: ComposerMedia[]) => {
+      if (media.length === 0) return;
+      const caption = media[0].captionText;
+      appendBlocks([
+        {
+          ...newEmptyBlock(),
+          mediaItems: media,
+          text: caption !== null && caption.trim().length > 0 ? caption : '',
+        },
+      ]);
     },
     [appendBlocks]
   );
@@ -622,6 +747,7 @@ export function CreatePostsDialog({
     const typeNouns = {
       text: 'text post',
       image: 'image post',
+      carousel: 'carousel post',
       reel: 'reel',
       video: 'video post',
     } as const;
@@ -629,7 +755,7 @@ export function CreatePostsDialog({
       .map((block, index) => {
         const isLast = index === blocks.length - 1;
         const label = isLast && isBlockEmpty(block) ? 'New post' : `Post ${index + 1}`;
-        const limit = composerTextLimitForBlock(block);
+        const limit = scheduleBlockTextLimit(block);
         const over = block.text.length - limit;
         return { block, label, limit, over };
       })
@@ -637,14 +763,7 @@ export function CreatePostsDialog({
     if (overLimit.length > 0) {
       const details = overLimit
         .map((entry) => {
-          const derived = deriveComposerPostType({
-            text: entry.block.text,
-            mediaType: entry.block.media?.mediaType ?? null,
-            aspectRatio: entry.block.media?.aspectRatio ?? null,
-            width: entry.block.media?.width ?? null,
-            height: entry.block.media?.height ?? null,
-            durationSeconds: entry.block.media?.durationSeconds ?? null,
-          });
+          const derived = deriveScheduleBlockType(entry.block);
           return `${entry.label} is over the ${entry.limit.toLocaleString('en-US')}-character ${typeNouns[derived]} limit by ${entry.over.toLocaleString('en-US')} characters`;
         })
         .join('; ');
@@ -676,9 +795,15 @@ export function CreatePostsDialog({
       toast.error(`${firstCommentOverLimit.join('; ')}. Shorten them and try again.`);
       return;
     }
-    const parsed = ComposerDraftBlockSchema.array().safeParse(readyBlocks);
-    if (!parsed.success) {
-      toast.error('One of the posts is too long. Shorten it and try again.');
+    // Shape backstop (spec 323): the picker prevents invalid media
+    // mixes and over-cap carousels, and the over-limit check above
+    // covers caption length — anything still invalid refuses here
+    // with its plain reason, before any network call.
+    const invalidBlock = readyBlocks
+      .map((block) => validateScheduleBlock(block))
+      .find((message) => message !== null);
+    if (invalidBlock) {
+      toast.error(invalidBlock);
       return;
     }
     // No-posting-times pre-check: when the page has zero ACTIVE
@@ -747,16 +872,22 @@ export function CreatePostsDialog({
       const unmatched: string[] = [];
       blocks.forEach((block, index) => {
         if (isBlockEmpty(block)) return;
-        const item = toComposerEnqueueItem(block);
+        const item = toScheduleEnqueueItem(block);
         if (!item) return;
         const format = itemSlotFormat(item.kind, item.platformFormat);
         const covered = activeSlots.some((slot) => slotMatchesFormat(format, slot.allowedFormats));
         if (!covered) {
           const label = `Post ${index + 1}`;
-          // Composer formats are exactly typeNouns' keys; anything
-          // else keeps its raw format name instead of "undefined".
+          // Composer formats are exactly typeNouns' keys (carousel
+          // included: itemSlotFormat('carousel', null) is
+          // 'carousel'); anything else keeps its raw format name
+          // instead of "undefined".
           const noun =
-            format === 'text' || format === 'image' || format === 'reel' || format === 'video'
+            format === 'text' ||
+            format === 'image' ||
+            format === 'carousel' ||
+            format === 'reel' ||
+            format === 'video'
               ? typeNouns[format]
               : `${format} post`;
           unmatched.push(`${label} (${noun}) has no posting time that allows it yet`);
@@ -819,7 +950,7 @@ export function CreatePostsDialog({
       // Sequential, in order: each enqueue resolves the next vacant
       // posting time from the queue as it stands, so parallel posts
       // could otherwise claim the same time.
-      for (const block of parsed.data) {
+      for (const block of readyBlocks) {
         // Stop is also checked BETWEEN posts: if Stop was pressed
         // after the previous post finished, the loop ends here
         // without starting another request. If Stop was pressed
@@ -827,7 +958,7 @@ export function CreatePostsDialog({
         // it into the catch below — either way the aborted block
         // is kept with its same key, so retry is duplicate-safe.
         if (abortQueueingRef.current) break;
-        const item = toComposerEnqueueItem(block);
+        const item = toScheduleEnqueueItem(block);
         if (!item) continue;
         // First-comment resolution: the block's own value wins, else
         // the composer-wide value, else nothing. The conditional
@@ -876,12 +1007,19 @@ export function CreatePostsDialog({
               ...(aiGenerated
                 ? { platformOptions: { isAiGenerated: true } }
                 : {}),
-              mediaItemIds: item.mediaItemIds,
-              // Staged media (device uploads from the composer):
+              // Spec 323: a carousel sends its ordered photo list
+              // and NEVER mediaItemIds/stagedMedia alongside (the
+              // enqueue contract refuses that combination). Every
+              // other kind keeps today's exact fields: staged
+              // media (device uploads from the composer) is
               // post-owned bytes, adopted by the route — never a
-              // library link. Undefined for library blocks, so the
-              // request shape for them is unchanged.
-              stagedMedia: item.stagedMedia ?? undefined,
+              // library link — and is undefined for library blocks.
+              ...(item.kind === 'carousel'
+                ? { carouselMedia: item.carouselMedia }
+                : {
+                    mediaItemIds: item.mediaItemIds,
+                    stagedMedia: item.stagedMedia ?? undefined,
+                  }),
               intent: 'queue',
             },
             {
@@ -932,7 +1070,7 @@ export function CreatePostsDialog({
         // Settle: queueing is sequential and in order, and every
         // input is disabled while queueing, so the first `queued`
         // ready blocks are exactly the ones already queued (a
-        // ready block is never skipped: toComposerEnqueueItem
+        // ready block is never skipped: toScheduleEnqueueItem
         // returns null only for empty blocks, which readyBlocks
         // already excludes). Drop them, so a retry sends only the
         // blocks still unqueued instead of duplicating the queued
@@ -1077,6 +1215,8 @@ export function CreatePostsDialog({
                   disabled={isQueueing}
                   onClick={() => {
                     setPickerMode('multi');
+                    setPickerTargetId(null);
+                    setPickerInitialTab(undefined);
                     setPickerOpen(true);
                   }}
                 >
@@ -1197,12 +1337,19 @@ export function CreatePostsDialog({
                   isDraft={isDraft}
                   disabled={isQueueing}
                   onTextChange={(text) => updateBlockText(block.id, text)}
-                  onAttachRequest={() => {
+                  onAttachRequest={(tab) => {
                     setPickerMode('single');
                     setPickerTargetId(block.id);
+                    setPickerInitialTab(tab);
                     setPickerOpen(true);
                   }}
                   onRemoveMedia={() => removeMediaFromBlock(block.id)}
+                  onRemoveMediaItem={(index) =>
+                    removeMediaItemFromBlock(block.id, index)
+                  }
+                  onReorderMedia={(fromIndex, toIndex) =>
+                    reorderMediaInBlock(block.id, fromIndex, toIndex)
+                  }
                   onRemove={() => removeBlock(block.id)}
                   firstComment={blockFirstComments[block.id] ?? ''}
                   onFirstCommentChange={(value) =>
@@ -1290,6 +1437,26 @@ export function CreatePostsDialog({
         confirmSingleStagedUpload
         onSingleAttach={handleSingleAttach}
         onMultiAttach={handleMultiAttach}
+        carouselAttach={
+          pickerMode === 'single' && pickerTargetId
+            ? {
+                targetId: pickerTargetId,
+                existingPhotoCount:
+                  blocks
+                    .find((block) => block.id === pickerTargetId)
+                    ?.mediaItems.filter(
+                      (item) => item.mediaType === 'image'
+                    ).length ?? 0,
+                onAttach: handleAttachList,
+              }
+            : undefined
+        }
+        bulkCarousel={
+          pickerMode === 'multi'
+            ? { onCarouselAttach: handleBulkCarouselAttach }
+            : undefined
+        }
+        initialTab={pickerInitialTab}
         sessionKey={pickerSession}
         onUploadsActiveChange={handlePickerUploadsChange}
       />

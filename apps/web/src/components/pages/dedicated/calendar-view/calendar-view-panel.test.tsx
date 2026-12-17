@@ -503,4 +503,23 @@ describe('CalendarViewPanel', () => {
       expect(screen.getByTestId('calendar-filter-all')).toHaveTextContent('All (5)'),
     );
   });
+
+  it('shows a ×N badge on a queued carousel entry (spec 323)', async () => {
+    seed = [
+      item({
+        id: ID_A,
+        caption: 'Carousel post',
+        postFormat: 'carousel',
+        mediaCount: 4,
+        status: 'queued',
+      }),
+      item({ id: ID_B, caption: 'Image post', postFormat: 'image', mediaCount: 1, status: 'queued' }),
+    ];
+    renderPanel();
+    const badge = await screen.findByTestId('calendar-entry-media-count-badge');
+    expect(badge.textContent).toBe('×4');
+    expect(badge.getAttribute('aria-label')).toBe('Carousel, 4 photos');
+    // Exactly one badge: the image entry carries none.
+    expect(screen.getAllByTestId('calendar-entry-media-count-badge')).toHaveLength(1);
+  });
 });

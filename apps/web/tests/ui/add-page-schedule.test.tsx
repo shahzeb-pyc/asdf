@@ -49,6 +49,7 @@ describe('Add Page schedule helpers', () => {
     expect(createAddPagePostingTime().allowedFormats).toEqual([
       'reel',
       'image',
+      'carousel',
       'video',
       'story',
       'text',
@@ -81,7 +82,7 @@ describe('Add Page schedule helpers', () => {
     expect(
       nextAddPagePostingTime([createAddPagePostingTime('09:00')])
         .allowedFormats
-    ).toEqual(['reel', 'image', 'video', 'story', 'text']);
+    ).toEqual(['reel', 'image', 'carousel', 'video', 'story', 'text']);
   });
 
   it('a fifth row after the four defaults is a genuinely free time, not a duplicate fallback', () => {
@@ -99,8 +100,8 @@ describe('Add Page schedule helpers', () => {
   it('deselect-then-reselect keeps the canonical format order', () => {
     expect(sortAddPageFormats(['text', 'reel'])).toEqual(['reel', 'text']);
     expect(
-      sortAddPageFormats(['story', 'text', 'reel', 'image', 'video'])
-    ).toEqual(['reel', 'image', 'video', 'story', 'text']);
+      sortAddPageFormats(['story', 'text', 'reel', 'carousel', 'image', 'video'])
+    ).toEqual(['reel', 'image', 'carousel', 'video', 'story', 'text']);
   });
 });
 
@@ -157,7 +158,7 @@ describe('AddPageModal steps 3–4', () => {
       ).value
     ).toBe('09:00');
     expect(screen.getByText(/Posts will go out at 09:00 AM/)).toBeTruthy();
-    for (const format of ['reel', 'image', 'video', 'story', 'text']) {
+    for (const format of ['reel', 'image', 'carousel', 'video', 'story', 'text']) {
       expect(
         screen
           .getByTestId(`add-page-format-toggle-0-${format}`)
@@ -202,7 +203,7 @@ describe('AddPageModal steps 3–4', () => {
     expect(screen.getByTestId('remove-posting-time-1')).toBeTruthy();
 
     // Deselect every format on the second time: Add blocks.
-    for (const format of ['reel', 'image', 'video', 'story', 'text']) {
+    for (const format of ['reel', 'image', 'carousel', 'video', 'story', 'text']) {
       fireEvent.click(screen.getByTestId(`add-page-format-toggle-1-${format}`));
     }
     expect(screen.getByText('Choose at least one post type.')).toBeTruthy();
@@ -346,7 +347,7 @@ describe('AddPageModal steps 3–4', () => {
       postingTimes: [
         {
           slotTime: '09:00',
-          allowedFormats: ['reel', 'image', 'video', 'story', 'text'],
+          allowedFormats: ['reel', 'image', 'carousel', 'video', 'story', 'text'],
         },
       ],
     });
@@ -412,7 +413,7 @@ describe('AddPageModal steps 3–4', () => {
     );
     expect(
       JSON.parse(String(importCall?.[1]?.body)).postingTimes[0].allowedFormats
-    ).toEqual(['reel', 'image', 'video', 'story', 'text']);
+    ).toEqual(['reel', 'image', 'carousel', 'video', 'story', 'text']);
   });
 
   it('a schedule failure shows the distinct message in an alert banner and keeps the schedule', async () => {
