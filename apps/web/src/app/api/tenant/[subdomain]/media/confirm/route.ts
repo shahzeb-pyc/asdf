@@ -193,6 +193,13 @@ export async function handleConfirmUpload(
 
   let verifier: MediaStorageVerifier;
   let objectMetadata: StorageObjectMetadata | null;
+  // Assigned inside the try below before verifyObject runs; every
+  // path that reaches the quota verdict has passed that assignment
+  // (the catch and the thumbnail-key refusal both return first).
+  let quotaResultPromise!: Promise<
+    | { state: StorageQuotaState | null; error?: undefined }
+    | { state?: undefined; error: unknown }
+  >;
   let verifiedUrl: string;
   let verifiedThumbnailKey: string | null = null;
   let verifiedThumbnailUrl: string | null = null;
@@ -212,6 +219,27 @@ export async function handleConfirmUpload(
       verifiedThumbnailKey = body.thumbnailKey;
       verifiedThumbnailUrl = verifier.getPublicUrl(body.thumbnailKey);
     }
+
+    // Spec 332: the quota read is independent of storage
+    // verification, so it runs alongside verifyObject instead of
+    // after it. The result is wrapped so a quota failure cannot
+    // become an unhandled rejection while verification is in
+    // flight, and error precedence is unchanged: an unverifiable
+    // upload still answers 400 before quota is consulted.
+    quotaResultPromise = (async (): Promise<
+      | { state: StorageQuotaState | null; error?: undefined }
+      | { state?: undefined; error: unknown }
+    > => {
+      try {
+        const state = await (quotaStateProvider ??
+          ((userId: string) => defaultConfirmQuotaState(dbClient, userId)))(
+          session.userId
+        );
+        return { state };
+      } catch (error) {
+        return { error };
+      }
+    })();
 
     objectMetadata = await verifier.verifyObject(body.storageKey);
     verifiedUrl = verifier.getPublicUrl(body.storageKey);
@@ -243,22 +271,12 @@ export async function handleConfirmUpload(
   // Upload start only saw the client-declared size, which a caller
   // can understate; nothing lands here over quota. No active period
   // → quota 0 → refused. Usage sums live rows only, so deleting a
-  // file frees its quota immediately.
-  try {
-    const quotaState = await (quotaStateProvider ?? ((userId: string) => defaultConfirmQuotaState(dbClient, userId)))(
-      session.userId
-    );
-    if (quotaState && session.role !== 'admin') {
-      const check = checkStorageQuota(quotaState, verifiedFileSize);
-      if (!check.allowed) {
-        return NextResponse.json(
-          { error: 'STORAGE_QUOTA_EXCEEDED', message: check.message },
-          { status: check.noQuota ? 403 : 413 }
-        );
-      }
-    }
-  } catch (err) {
-    logServerError('[media/confirm] Failed to check storage quota', err, {
+  // file frees its quota immediately. The read itself started
+  // alongside verifyObject above (spec 332); only the verdict is
+  // applied here, after the verified size is known.
+  const quotaResult = await quotaResultPromise;
+  if (quotaResult.error) {
+    logServerError('[media/confirm] Failed to check storage quota', quotaResult.error, {
       source: 'media-confirm',
       subdomain,
     });
@@ -266,6 +284,15 @@ export async function handleConfirmUpload(
       { error: 'INTERNAL_ERROR', message: 'Failed to confirm media upload' },
       { status: 500 }
     );
+  }
+  if (quotaResult.state && session.role !== 'admin') {
+    const check = checkStorageQuota(quotaResult.state, verifiedFileSize);
+    if (!check.allowed) {
+      return NextResponse.json(
+        { error: 'STORAGE_QUOTA_EXCEEDED', message: check.message },
+        { status: check.noQuota ? 403 : 413 }
+      );
+    }
   }
 
   try {

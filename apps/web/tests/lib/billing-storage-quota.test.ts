@@ -120,6 +120,17 @@ function fakeSupabase(periods: Row[], media: Row[]) {
       if (table === 'media_items') return new FakeSupabaseBuilder(media);
       throw new Error(`unexpected table ${table}`);
     },
+    // Spec 332: usage comes from the one-query RPC sum over the
+    // same fixture rows (deleting a row frees quota immediately).
+    async rpc(name: string, args: { p_user_id: string }) {
+      if (name !== 'media_storage_usage') {
+        return { data: null, error: { code: 'PGRST202' } };
+      }
+      const total = media
+        .filter((row) => row.user_id === args.p_user_id)
+        .reduce((sum, row) => sum + Number(row.file_size ?? 0), 0);
+      return { data: total, error: null };
+    },
   };
 }
 
@@ -195,7 +206,7 @@ describe('storage quota math', () => {
     expect(checkStorageQuota(after, 10 * GB).allowed).toBe(true);
   });
 
-  it('usage sums past 1,000 rows (no PostgREST truncation)', async () => {
+  it('usage sums past 1,000 rows in one RPC (no PostgREST truncation)', async () => {
     const media: Row[] = Array.from({ length: 1500 }, () => ({
       user_id: 'user-1',
       file_size: 1024 * 1024,

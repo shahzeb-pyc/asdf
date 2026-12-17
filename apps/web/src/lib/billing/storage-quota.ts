@@ -107,39 +107,42 @@ function quotaUnitsFromPeriod(period: SubscriptionPeriodRow | null): number {
   return period ? totalUnits(period.counts) : 0;
 }
 
+async function supabaseUsageBytes(
+  client: SupabaseClient,
+  userId: string
+): Promise<number> {
+  // One RPC round trip (spec 332): the SUM runs in Postgres over the
+  // covering (user_id, file_size) index. The old path paged through
+  // every media_items row 1,000 at a time, serially — 12 queries per
+  // quota check at 11,915 rows, twice per upload, growing linearly.
+  const { data, error } = await client.rpc('media_storage_usage', {
+    p_user_id: userId,
+  });
+  if (error) {
+    logServerError('[billing] media usage query failed', error, { source: 'billing' });
+    throw new Error('Media usage could not be checked');
+  }
+  return numberField(data);
+}
+
 async function supabaseQuotaState(
   client: SupabaseClient,
   userId: string,
   options: StorageQuotaOptions = {}
 ): Promise<StorageQuotaState> {
-  const period =
+  // The period read and the usage sum are independent: run them
+  // together instead of one after another (spec 332). A passed-in
+  // period (R2) still skips the period query entirely.
+  const [period, usedBytes] = await Promise.all([
     options.period !== undefined
-      ? options.period
-      : await getActivePeriod(client, userId, new Date());
-  const quotaBytes = quotaUnitsFromPeriod(period) * STORAGE_BYTES_PER_UNIT;
-  // Paged, never unbounded: PostgREST silently truncates at 1,000
-  // rows, which would under-report usage and fail the quota open.
-  let usedBytes = 0;
-  let from = 0;
-  const PAGE_SIZE = 1000;
-  for (;;) {
-    const { data, error } = await client
-      .from('media_items')
-      .select('file_size')
-      .eq('user_id', userId)
-      .range(from, from + PAGE_SIZE - 1);
-    if (error) {
-      logServerError('[billing] media usage query failed', error, { source: 'billing' });
-      throw new Error('Media usage could not be checked');
-    }
-    const rows = Array.isArray(data) ? data : [];
-    for (const row of rows) {
-      usedBytes += numberField((row as { file_size?: unknown }).file_size);
-    }
-    if (rows.length < PAGE_SIZE) break;
-    from += PAGE_SIZE;
-  }
-  return { quotaBytes, usedBytes };
+      ? Promise.resolve(options.period)
+      : getActivePeriod(client, userId, new Date()),
+    supabaseUsageBytes(client, userId),
+  ]);
+  return {
+    quotaBytes: quotaUnitsFromPeriod(period) * STORAGE_BYTES_PER_UNIT,
+    usedBytes,
+  };
 }
 
 async function sqlPeriodUnits(client: DatabaseClient, userId: string): Promise<number> {
@@ -179,14 +182,16 @@ async function sqlQuotaState(
   userId: string,
   options: StorageQuotaOptions = {}
 ): Promise<StorageQuotaState> {
-  const units =
+  // Same independence as the Supabase path: period ∥ usage.
+  const [units, usageRows] = await Promise.all([
     options.period !== undefined
-      ? quotaUnitsFromPeriod(options.period)
-      : await sqlPeriodUnits(client, userId);
-  const usageRows = await client.query<{ total: unknown }>(
-    `SELECT COALESCE(SUM(file_size), 0) AS total FROM media_items WHERE user_id = $1`,
-    [userId]
-  );
+      ? Promise.resolve(quotaUnitsFromPeriod(options.period))
+      : sqlPeriodUnits(client, userId),
+    client.query<{ total: unknown }>(
+      `SELECT COALESCE(SUM(file_size), 0) AS total FROM media_items WHERE user_id = $1`,
+      [userId]
+    ),
+  ]);
   return {
     quotaBytes: units * STORAGE_BYTES_PER_UNIT,
     usedBytes: numberField(usageRows[0]?.total),
