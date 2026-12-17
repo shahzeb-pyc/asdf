@@ -441,8 +441,8 @@
       "/tenant/[subdomain]/instagram/publish-now": {
         "firstLoadGzipBytes": 166491,
         "firstLoadRawBytes": 559515,
-        "routeSpecificGzipBytes": 26212,
-        "routeSpecificRawBytes": 86411
+        "routeSpecificGzipBytes": 28489,
+        "routeSpecificRawBytes": 91869
       },
       "/tenant/[subdomain]/settings": {
         "firstLoadGzipBytes": 180051,

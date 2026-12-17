@@ -59,14 +59,18 @@ function contrast(fg: string, bg: string): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-/** Every file switched by spec 256, with its bronze-pattern count. */
+/** Every file switched by spec 256, with its bronze-pattern count.
+ *  Spec 336: folder icons now render in both layouts from the shared
+ *  subfolders section (card + row = 2); the picker's duplicated
+ *  folder markup was deleted, so its count is 0 (the bare-gold guard
+ *  below still applies to it). */
 const SWITCHED: Array<{ file: string; bronzeUses: number }> = [
   { file: 'workspace-switcher-list.tsx', bronzeUses: 1 },
   { file: '../../app/tenant/[subdomain]/connect/[platform]/page.tsx', bronzeUses: 1 },
   { file: '../accounts/platform-accounts-shell.tsx', bronzeUses: 1 },
   { file: '../studio/fdola-studio-gate.tsx', bronzeUses: 1 },
-  { file: '../media/media-library-subfolders.tsx', bronzeUses: 1 },
-  { file: '../pages/dedicated/create-posts/media-library-picker.tsx', bronzeUses: 1 },
+  { file: '../media/media-library-subfolders.tsx', bronzeUses: 2 },
+  { file: '../pages/dedicated/create-posts/media-library-picker.tsx', bronzeUses: 0 },
   { file: '../prompts/prompt-detail-section.tsx', bronzeUses: 3 },
   { file: '../prompts/prompt-guide-dialog.tsx', bronzeUses: 1 },
   { file: '../prompts/prompt-top-section.tsx', bronzeUses: 3 },
