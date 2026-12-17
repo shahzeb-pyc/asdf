@@ -104,7 +104,7 @@ export async function handleConfirmBatchUpload(
   // Existing rows first: idempotent re-confirms resolve without a
   // storage probe or a quota charge. A row owned by someone else is
   // never revealed — it fails with the same plain verification
-  // message as any other unverifiable item.
+  // message given for every other unverifiable item.
   let existingById: Map<string, MediaItemRow>;
   try {
     const existingRows = await fetchMediaItemsByIds(
