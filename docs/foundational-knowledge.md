@@ -899,7 +899,7 @@ Spec 067 comprehensively redesigns the Media Library (`/tenant/[subdomain]/media
 * **Strict Decoupling from Downloader**: The Media Library and Cloud Downloader are completely decoupled. The Media Library contains zero downloader panels, tabs, or background scraper triggers.
 
 ### 32.2 View Modes & Component Hierarchy
-* **Subfolder Rows**: Rendered as clean, single-level horizontal rows under section label `FOLDERS (n)` displaying folder icon, name, and secondary text (e.g. `"1 subfolder · 0 files"`). Rows and breadcrumb ancestors act as interactive drop targets for moving assets or subfolders.
+* **Subfolders Follow the View Toggle** (spec 336): Rendered under section label `FOLDERS (n)` displaying folder icon, name, and secondary text (e.g. `"1 subfolder · 0 files"`) — cards in the media grid's geometry in grid view, clean single-level horizontal rows aligned to the media table in list view. Folder cards/rows and breadcrumb ancestors act as interactive drop targets for moving assets or subfolders.
 * **Asset Grid**: Rounded thumbnail tiles with metadata rendered directly underneath on the page canvas (file name, size · upload date from `created_at` e.g. `"10.3 KB · Oct 18, 2026"`, caption status line), top-left hover checkbox, bottom-right aspect ratio badge, hover Preview and overflow menu (Move, Delete), and no video playback on hover or scroll — tiles show the still thumbnail only.
 * **Table View**: Unboxed plain table with sticky header, merged Details column (`ratio · duration`), dedicated Upload Date column, click-to-edit caption, and hover actions (Preview, Move, Delete).
 * **Breadcrumbs & Reparenting**: Plain-text breadcrumbs row with clickable ancestors and drag-and-drop drop targets for folder reparenting.
@@ -998,7 +998,7 @@ Spec 071 restores the Media Library to a full-width explorer canvas by removing 
 
 ### 36.1 Full-Width Explorer Canvas & Sidebar Rail Removal
 * **Sidebar Rail Deprecation**: Completely eliminated `<aside data-testid="media-views-rail">` and the `MediaViewsRail` component, returning the Media Library to a full-width canvas.
-* **Unified Folder Navigation**: Folder ancestry navigation is cleanly consolidated into the breadcrumb context row (`Library / Subfolder`) and inline subfolder rows (`FOLDERS (n)`), eliminating visual duplication and maximizing horizontal screen real estate for asset grids and tables.
+* **Unified Folder Navigation**: Folder ancestry navigation is cleanly consolidated into the breadcrumb context row (`Library / Subfolder`) and the inline subfolders section (`FOLDERS (n)`, cards or rows per the view toggle), eliminating visual duplication and maximizing horizontal screen real estate for asset grids and tables.
 
 ### 36.2 Comprehensive Action State Hardening & Double-Click Protection
 * **Folder Operations**:

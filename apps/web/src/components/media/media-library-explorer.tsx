@@ -719,7 +719,6 @@ export function MediaLibraryExplorer({
         selectedIds={selectedIds}
         currentSubfolders={currentSubfolders}
         folders={folders}
-        mediaItems={mediaItems}
         scopeTotal={scopeTotal}
         debouncedSearch={debouncedSearch}
         viewMode={viewMode}

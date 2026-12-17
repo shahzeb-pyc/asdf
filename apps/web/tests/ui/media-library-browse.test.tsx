@@ -22,7 +22,7 @@ import { MediaToolbar } from '@/components/media/media-library-toolbar';
 import { MediaAssetCard } from '@/components/media/media-asset-card';
 import { MediaTableRow } from '@/components/media/media-table-row';
 import { MediaCanvas } from '@/components/media/media-library-grid';
-import { SubfolderRowsSection } from '@/components/media/media-library-subfolders';
+import { SubfoldersSection } from '@/components/media/media-library-subfolders';
 import { MediaLibraryExplorer } from '@/components/media/media-library-explorer';
 
 vi.mock('next/navigation', () => ({
@@ -476,8 +476,8 @@ describe('MediaCanvas empty states (spec §8.3)', () => {
   });
 });
 
-describe('SubfolderRowsSection (PB-15)', () => {
-  it('row click navigates; action buttons fire without navigating', async () => {
+describe('SubfoldersSection (PB-15, layout per spec 336)', () => {
+  it('table view: row click navigates; action buttons fire without navigating', async () => {
     const user = userEvent.setup();
     const onSelectFolder = vi.fn();
     const onStartRename = vi.fn();
@@ -488,10 +488,10 @@ describe('SubfolderRowsSection (PB-15)', () => {
       name: 'Reels',
     };
     render(
-      <SubfolderRowsSection
+      <SubfoldersSection
         currentSubfolders={[FOLDER]}
         folders={[FOLDER, childFolder]}
-        mediaItems={[]}
+        viewMode="table"
         isLocked={false}
         onSelectFolder={onSelectFolder}
         onStartRename={onStartRename}
@@ -511,6 +511,96 @@ describe('SubfolderRowsSection (PB-15)', () => {
 
     await user.click(screen.getByTestId(`folder-name-${FOLDER.id}`));
     expect(onSelectFolder).toHaveBeenCalledWith(FOLDER.id);
+  });
+
+  it('grid view: folder card with comma counts; actions fire without navigating', async () => {
+    const user = userEvent.setup();
+    const onSelectFolder = vi.fn();
+    const onStartDelete = vi.fn();
+    const bigFolder: MediaFolder = { ...FOLDER, itemCount: 1998 };
+    render(
+      <SubfoldersSection
+        currentSubfolders={[bigFolder]}
+        folders={[bigFolder]}
+        viewMode="grid"
+        isLocked={false}
+        onSelectFolder={onSelectFolder}
+        onStartRename={vi.fn()}
+        onStartMove={vi.fn()}
+        onStartDelete={onStartDelete}
+        onFilesDrop={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId(`folder-card-${FOLDER.id}`)).toHaveTextContent(
+      '0 subfolders · 1,998 files'
+    );
+    expect(screen.queryByTestId(`folder-row-${FOLDER.id}`)).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId(`delete-folder-${FOLDER.id}`));
+    expect(onStartDelete).toHaveBeenCalledWith(bigFolder);
+    expect(onSelectFolder).not.toHaveBeenCalled();
+
+    await user.click(screen.getByTestId(`folder-card-${FOLDER.id}`));
+    expect(onSelectFolder).toHaveBeenCalledWith(FOLDER.id);
+  });
+
+  it('picker shape: no action handlers means no action buttons, either layout', () => {
+    const { rerender } = render(
+      <SubfoldersSection
+        currentSubfolders={[FOLDER]}
+        folders={[FOLDER]}
+        viewMode="grid"
+        onSelectFolder={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId(`folder-card-${FOLDER.id}`)).toBeInTheDocument();
+    expect(screen.queryByTestId(`rename-folder-${FOLDER.id}`)).not.toBeInTheDocument();
+
+    rerender(
+      <SubfoldersSection
+        currentSubfolders={[FOLDER]}
+        folders={[FOLDER]}
+        viewMode="table"
+        onSelectFolder={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId(`folder-row-${FOLDER.id}`)).toBeInTheDocument();
+    expect(screen.queryByTestId(`delete-folder-${FOLDER.id}`)).not.toBeInTheDocument();
+  });
+});
+
+describe('Folders follow the view toggle (spec 336)', () => {
+  it('toggling grid/table switches folder cards and rows with the media', async () => {
+    const user = userEvent.setup();
+    const client = createQueryClient('acme');
+    render(
+      <QueryClientProvider client={client}>
+        <MediaLibraryExplorer
+          subdomain="acme"
+          initialFolders={[FOLDER]}
+          initialMediaItems={[VIDEO_ITEM]}
+          initialCurrentFolderId={null}
+          initialViewMode="grid"
+        />
+      </QueryClientProvider>
+    );
+
+    // Grid view: folders are cards, media are tiles.
+    expect(screen.getByTestId(`folder-card-${FOLDER.id}`)).toBeInTheDocument();
+    expect(screen.queryByTestId(`folder-row-${FOLDER.id}`)).not.toBeInTheDocument();
+    expect(screen.getByTestId('media-assets-grid')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('view-mode-table-btn'));
+
+    // Table view: folders are rows, media are table rows.
+    expect(screen.getByTestId(`folder-row-${FOLDER.id}`)).toBeInTheDocument();
+    expect(screen.queryByTestId(`folder-card-${FOLDER.id}`)).not.toBeInTheDocument();
+    expect(screen.getByTestId('media-table-view')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('view-mode-grid-btn'));
+
+    expect(screen.getByTestId(`folder-card-${FOLDER.id}`)).toBeInTheDocument();
+    expect(screen.queryByTestId(`folder-row-${FOLDER.id}`)).not.toBeInTheDocument();
   });
 });
 

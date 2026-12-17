@@ -177,9 +177,9 @@ describe('Media Library scoped paging (spec 335)', () => {
       <MediaLibraryExplorer subdomain="acme" initialCurrentFolderId={null} />
     );
 
-    // Root is empty; the folder row is there, the button is not.
+    // Root is empty; the folder card is there, the button is not.
     expect(
-      await screen.findByTestId(`folder-row-${FOLDER_ID}`)
+      await screen.findByTestId(`folder-card-${FOLDER_ID}`)
     ).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.queryByTestId('load-more-media-btn')).not.toBeInTheDocument();
@@ -264,13 +264,13 @@ describe('Media Library scoped paging (spec 335)', () => {
       />
     );
 
-    fireEvent.click(await screen.findByTestId(`folder-row-${FOLDER_ID}`));
+    fireEvent.click(await screen.findByTestId(`folder-card-${FOLDER_ID}`));
     fireEvent.click(
       await screen.findByRole('button', { name: 'Preview Alpha.png' })
     );
 
     fireEvent.click(screen.getByTestId('breadcrumb-root'));
-    fireEvent.click(await screen.findByTestId(`folder-row-${FOLDER_B_ID}`));
+    fireEvent.click(await screen.findByTestId(`folder-card-${FOLDER_B_ID}`));
     fireEvent.click(
       await screen.findByRole('button', { name: 'Preview Beta.png' })
     );

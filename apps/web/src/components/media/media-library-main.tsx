@@ -7,13 +7,14 @@ import { Button } from '@/components/shared/ui/button';
 import { cn } from '@/lib/utils';
 import type { MediaSmartViewKey, MediaViewMode } from './media-types';
 import { MediaCanvas } from './media-library-grid';
-import { SubfolderRowsSection } from './media-library-subfolders';
+import { SubfoldersSection } from './media-library-subfolders';
 
 /**
  * Main explorer canvas (spec 133 §6.2): the plain-text breadcrumb
  * context row (root is "Library", ancestors clickable, drag-onto-crumb
  * reparenting with the Move-dialog twin), the "Select all" control in
- * the same row, the subfolder rows, and the media canvas. Rebuilt on
+ * the same row, the subfolders (cards or rows per the view toggle,
+ * spec 336), and the media canvas. Rebuilt on
  * token utilities — no box, no panel (PB-1).
  */
 
@@ -30,7 +31,6 @@ export interface MediaLibraryMainProps {
   selectedIds: string[];
   currentSubfolders: MediaFolder[];
   folders: MediaFolder[];
-  mediaItems: MediaItemResponse[];
   /** Total items in the current scope (spec 335), for the
    *  loaded/total line. Undefined until the first page lands. */
   scopeTotal?: number | undefined;
@@ -67,7 +67,6 @@ export function MediaLibraryMain({
   selectedIds,
   currentSubfolders,
   folders,
-  mediaItems,
   scopeTotal,
   debouncedSearch,
   viewMode,
@@ -181,12 +180,12 @@ export function MediaLibraryMain({
         )}
       </div>
 
-      {/* Subfolders as ROWS (NOT cards) */}
+      {/* Subfolders follow the grid/list toggle (spec 336) */}
       {currentSubfolders.length > 0 && !debouncedSearch && !activeSmartView && (
-        <SubfolderRowsSection
+        <SubfoldersSection
           currentSubfolders={currentSubfolders}
           folders={folders}
-          mediaItems={mediaItems}
+          viewMode={viewMode}
           isLocked={isLocked}
           onSelectFolder={(id) => onNavigateFolder(id)}
           onStartRename={onStartRename}

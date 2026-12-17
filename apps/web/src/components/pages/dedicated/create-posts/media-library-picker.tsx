@@ -80,7 +80,6 @@ import { setPreference, preferences } from '@/lib/storage/preferences';
 import { cn } from '@/lib/utils';
 import {
   CircleAlertIcon,
-  FolderIcon,
   ImageIcon,
   LayoutGridIcon,
   ListIcon,
@@ -121,6 +120,7 @@ import {
   type MediaListInfiniteData,
 } from '@/components/media/media-data';
 import { MediaAssetCard } from '@/components/media/media-asset-card';
+import { SubfoldersSection } from '@/components/media/media-library-subfolders';
 import { MediaTableRow } from '@/components/media/media-table-row';
 import {
   buildFolderBreadcrumbs,
@@ -1503,63 +1503,19 @@ export function MediaLibraryPicker({
               )}
             </div>
 
-            {/* Subfolder rows, as in the library — rows, never
-                cards — but without the library's rename / move /
-                delete buttons: the picker is browse + select only,
-                and those actions live on the library page. Hidden
-                while searching, exactly as in the library. */}
+            {/* Subfolders, as in the library — cards or rows per
+                the view toggle (spec 336) — but without the
+                library's rename / move / delete buttons: the picker
+                is browse + select only, and those actions live on
+                the library page. Hidden while searching, exactly as
+                in the library. */}
             {currentSubfolders.length > 0 && !debouncedSearch && (
-              <section
-                aria-label="Subfolders"
-                data-testid="subfolders-grid"
-                className="mb-6 flex flex-col gap-0.5"
-              >
-                <span className="mb-1.5 text-xs font-semibold tracking-wide text-ink-dim uppercase">
-                  Folders ({currentSubfolders.length})
-                </span>
-                <div className="flex flex-col border-t border-line">
-                  {currentSubfolders.map((folder) => {
-                    const childSubfolders = folders.filter(
-                      (f) => f.parentId === folder.id
-                    );
-                    const subCount = childSubfolders.length;
-                    const fileCount = folder.itemCount;
-                    return (
-                      <div
-                        key={folder.id}
-                        data-testid={`folder-row-${folder.id}`}
-                        role="button"
-                        tabIndex={0}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            navigateFolder(folder.id);
-                          }
-                        }}
-                        onClick={() => navigateFolder(folder.id)}
-                        className="flex cursor-pointer items-center justify-between gap-2 border-b border-line px-1 py-2 transition-colors outline-none hover:bg-hover focus-visible:outline-2 focus-visible:outline-link"
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <FolderIcon
-                            className="size-5 shrink-0 text-brand-bronze dark:text-primary"
-                            aria-hidden
-                          />
-                          <span
-                            data-testid={`folder-name-${folder.id}`}
-                            className="truncate text-body font-medium text-ink"
-                          >
-                            {folder.name}
-                          </span>
-                          <span className="shrink-0 text-xs whitespace-nowrap text-ink-dim">
-                            {subCount} subfolder{subCount === 1 ? '' : 's'} ·{' '}
-                            {fileCount} file{fileCount === 1 ? '' : 's'}
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
+              <SubfoldersSection
+                currentSubfolders={currentSubfolders}
+                folders={folders}
+                viewMode={viewMode}
+                onSelectFolder={(id) => navigateFolder(id)}
+              />
             )}
 
             {/* The browse canvas: the library's own tiles / rows,
