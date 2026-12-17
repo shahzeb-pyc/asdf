@@ -65,7 +65,7 @@ export type AgentKeyListResponse = z.infer<typeof AgentKeyListResponseSchema>;
 export const AgentActivityRowSchema = z.object({
   id: z.string().uuid(),
   mediaId: z.string().uuid(),
-  mediaType: z.enum(['video', 'image']),
+  mediaType: z.enum(['video', 'image', 'text']),
   folderId: z.string().uuid().nullable(),
   name: z.string(),
   createdAt: z.string(),
@@ -76,6 +76,7 @@ export const MuseActivityResponseSchema = z.object({
   today: z.object({
     videos: z.number().int().nonnegative(),
     images: z.number().int().nonnegative(),
+    texts: z.number().int().nonnegative(),
     total: z.number().int().nonnegative(),
   }),
   days: z.array(
