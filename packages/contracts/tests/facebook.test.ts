@@ -9,6 +9,7 @@ import {
   FacebookPageStatusEnum,
   FacebookPageStatusSchema,
   FacebookPageViewSchema,
+  ImportPagesRequestSchema,
   fetchAllFacebookPages,
 } from '../src/domain/facebook.js';
 import { evaluateGraphApiError } from '../src/domain/facebook-health.js';
@@ -619,5 +620,38 @@ describe('Facebook Account & Page Domain Schemas', () => {
       expect(evalRes?.requiresReauth).toBe(false);
       expect(evalRes?.message).toContain('link URL');
     });
+  });
+});
+
+describe('ImportPagesRequestSchema posting-time formats (spec 338)', () => {
+  // The exact dialog submit shape from the owner report 2026-12-17:
+  // America/New_York, 09:00, Reels/Photos/Carousels/Stories/Text
+  // Updates selected, Videos unselected. Spec 323 added Carousels to
+  // the dialog's format list; the import boundary must accept it.
+  const dialogPayload = {
+    accountId: '34111f37-665e-45a3-a924-f4da7d3a0e85',
+    selectedPageIds: ['123456789'],
+    timezone: 'America/New_York',
+    postingTimes: [
+      {
+        slotTime: '09:00',
+        allowedFormats: ['reel', 'image', 'carousel', 'story', 'text'],
+      },
+    ],
+  };
+
+  it('accepts the Carousels post type the dialog sends', () => {
+    const parsed = ImportPagesRequestSchema.parse(dialogPayload);
+    expect(parsed.postingTimes?.[0]?.allowedFormats).toContain('carousel');
+  });
+
+  it('still rejects an unknown post type', () => {
+    const result = ImportPagesRequestSchema.safeParse({
+      ...dialogPayload,
+      postingTimes: [
+        { slotTime: '09:00', allowedFormats: ['reel', 'bogus'] },
+      ],
+    });
+    expect(result.success).toBe(false);
   });
 });

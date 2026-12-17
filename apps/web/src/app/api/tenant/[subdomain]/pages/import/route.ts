@@ -82,8 +82,38 @@ export async function handleImportPages(
 
   const parseResult = ImportPagesRequestSchema.safeParse(bodyJson);
   if (!parseResult.success) {
+    // Spec 338: a validation rejection used to return no plain
+    // reason and log nothing, so the dialog showed a generic
+    // banner and telemetry recorded no cause. Name the problem in
+    // plain language and log it — fail loud, never generic when
+    // the server knows the reason.
+    const firstIssue = parseResult.error.issues[0];
+    const issuePath = firstIssue?.path.join('.') ?? '';
+    const message = issuePath.includes('allowedFormats')
+      ? "One of the selected post types isn't supported. Change the post types and try again."
+      : issuePath.includes('slotTime')
+        ? "One of the posting times isn't a valid time. Check the times and try again."
+        : issuePath.startsWith('timezone')
+          ? "That timezone isn't recognised. Pick a timezone and try again."
+          : firstIssue &&
+              (firstIssue.message.includes('at once') ||
+                firstIssue.message.includes('provided together') ||
+                firstIssue.message.includes('must be different'))
+            ? firstIssue.message
+            : "The pages couldn't be added because the request wasn't valid. Check the selections and try again.";
+    logServerError(
+      '[pages/import] Invalid request payload',
+      new Error(
+        `Validation failed at ${issuePath || 'request'}: ${firstIssue?.message ?? 'unknown'}`
+      ),
+      { source: 'pages-import-validation', subdomain }
+    );
     return NextResponse.json(
-      { error: 'Invalid request payload', details: parseResult.error.format() },
+      {
+        error: 'Invalid request payload',
+        message,
+        details: parseResult.error.format(),
+      },
       { status: 400 }
     );
   }

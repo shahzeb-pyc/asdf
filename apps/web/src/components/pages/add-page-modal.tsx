@@ -275,33 +275,34 @@ async function executeImportPages(
     };
   } catch (error) {
     reportError(error, { source: 'add-page-import' });
-    // A schedule failure carries its own server signal and message:
-    // the timezone and times are kept for retry, so the user must
-    // hear that, not the generic import failure. A partial import
-    // (BG8) likewise names the pages that were not added, so its
-    // server message is passed through verbatim. Anything else
-    // keeps the generic import message.
-    if (
-      isApiError(error) &&
-      error.kind === 'http' &&
-      (error.code === 'SCHEDULE_FAILED' ||
-        error.code === 'PARTIAL_IMPORT')
-    ) {
+    // Spec 338: the server's plain-language reason is passed
+    // through verbatim — a schedule failure (timezone and times
+    // kept for retry), a partial import naming the pages that
+    // were not added, a cap refusal, a validation rejection.
+    // The generic banner is only for when the server sent no
+    // usable message (the api client's status fallback, or a
+    // bare machine code with no sentence): hiding a known reason
+    // behind "please try again" is the bug this fixes.
+    if (isApiError(error) && error.kind === 'http') {
+      const serverMessage = error.message.trim();
+      const usable =
+        serverMessage.length > 0 &&
+        !/^Request failed with status \d+$/.test(serverMessage) &&
+        !/^[A-Z][A-Z0-9_]*$/.test(serverMessage);
       return {
         success: false as const,
         importedCount: 0,
         importedPageIds: [] as string[],
-        error: error.message,
+        error: usable
+          ? serverMessage
+          : "Couldn't add the selected pages. Please try again.",
       };
     }
     return {
       success: false as const,
       importedCount: 0,
       importedPageIds: [] as string[],
-      error:
-        isApiError(error) && error.kind === 'http'
-          ? "Couldn't add the selected pages. Please try again."
-          : 'An error occurred while adding your pages. Please try again.',
+      error: 'An error occurred while adding your pages. Please try again.',
     };
   }
 }
