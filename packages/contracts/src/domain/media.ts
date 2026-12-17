@@ -87,6 +87,56 @@ export type ConfirmUploadRequest = z.infer<typeof ConfirmUploadRequestSchema>;
 export const ConfirmMediaUploadRequestSchema = ConfirmUploadRequestSchema;
 export type ConfirmMediaUploadRequest = z.infer<typeof ConfirmMediaUploadRequestSchema>;
 
+// Batch upload (spec 333): bulk mint/confirm for agent uploaders.
+// Auth and the quota check run once per batch instead of once per
+// file; per-item results make partial failure explicit, never
+// silent. The cap bounds one request's work: confirm verifies each
+// object against storage (bounded-parallel) and bulk-inserts, so 50
+// keeps a single request's verify fan-out and payload modest while
+// still amortizing the fixed auth/quota cost 50×. Results are in
+// request order; `clientKey` (mint) and `mediaId` (confirm) let the
+// caller correlate each result with its input.
+export const MAX_BATCH_UPLOAD_ITEMS = 50;
+
+export const BatchUploadUrlItemRequestSchema = UploadUrlRequestSchema.extend({
+  clientKey: z.string().min(1).max(128).optional(),
+});
+export type BatchUploadUrlItemRequest = z.infer<typeof BatchUploadUrlItemRequestSchema>;
+
+export const BatchUploadUrlRequestSchema = z.object({
+  items: z.array(BatchUploadUrlItemRequestSchema).min(1).max(MAX_BATCH_UPLOAD_ITEMS),
+});
+export type BatchUploadUrlRequest = z.infer<typeof BatchUploadUrlRequestSchema>;
+
+export const BatchUploadUrlItemResultSchema = z.discriminatedUnion('ok', [
+  UploadUrlResponseSchema.extend({
+    ok: z.literal(true),
+    clientKey: z.string().min(1).max(128).nullable(),
+  }),
+  z.object({
+    ok: z.literal(false),
+    clientKey: z.string().min(1).max(128).nullable(),
+    error: z.string().min(1),
+    message: z.string().min(1),
+  }),
+]);
+export type BatchUploadUrlItemResult = z.infer<typeof BatchUploadUrlItemResultSchema>;
+
+export const BatchUploadUrlResponseSchema = z.object({
+  results: z.array(BatchUploadUrlItemResultSchema),
+});
+export type BatchUploadUrlResponse = z.infer<typeof BatchUploadUrlResponseSchema>;
+
+export const BatchConfirmUploadRequestSchema = z
+  .object({
+    items: z.array(ConfirmUploadRequestSchema).min(1).max(MAX_BATCH_UPLOAD_ITEMS),
+  })
+  .refine(
+    (body) => new Set(body.items.map((item) => item.mediaId)).size === body.items.length,
+    { message: 'items must not repeat a mediaId', path: ['items'] }
+  );
+export type BatchConfirmUploadRequest = z.infer<typeof BatchConfirmUploadRequestSchema>;
+
 // Multipart (resumable) upload — single source of truth for the
 // media/multipart routes and the import engine. The initiate
 // request enforces the same bounds as the single-PUT upload-url
@@ -180,6 +230,31 @@ export const MediaItemResponseSchema = z.object({
 });
 
 export type MediaItemResponse = z.infer<typeof MediaItemResponseSchema>;
+
+// Batch confirm results (spec 333). `alreadyExisted` marks an
+// idempotent re-confirm: the mediaId was already in the library, so
+// the existing row is returned and nothing was inserted or charged
+// against quota again.
+export const BatchConfirmUploadItemResultSchema = z.discriminatedUnion('ok', [
+  z.object({
+    ok: z.literal(true),
+    mediaId: z.string().uuid(),
+    alreadyExisted: z.boolean(),
+    item: MediaItemResponseSchema,
+  }),
+  z.object({
+    ok: z.literal(false),
+    mediaId: z.string().uuid(),
+    error: z.string().min(1),
+    message: z.string().min(1),
+  }),
+]);
+export type BatchConfirmUploadItemResult = z.infer<typeof BatchConfirmUploadItemResultSchema>;
+
+export const BatchConfirmUploadResponseSchema = z.object({
+  results: z.array(BatchConfirmUploadItemResultSchema),
+});
+export type BatchConfirmUploadResponse = z.infer<typeof BatchConfirmUploadResponseSchema>;
 
 export const AllowedAspectRatios = ['9:16', '16:9', '1:1', '4:5'] as const;
 export type AllowedAspectRatio = (typeof AllowedAspectRatios)[number];
