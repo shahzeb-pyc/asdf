@@ -15,6 +15,7 @@ import TenantThreadsAccountsPage from '../../src/app/tenant/[subdomain]/threads/
 import WorkspaceSettingsPage from '../../src/app/tenant/[subdomain]/settings/page';
 import TenantMediaLibraryPage from '../../src/app/tenant/[subdomain]/media/page';
 import { queryKeys } from '../../src/lib/data';
+import { buildMediaListScope } from '../../src/components/media/media-data';
 import { createMockSupabasePages } from '../helpers/mock-supabase-pages';
 import * as authClients from '@/lib/auth/clients';
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -518,30 +519,46 @@ describe('spec 286 — converted prefetches never self-fetch', () => {
       },
     ]);
 
-    const listEntry = findQuery(state, tenant.media.list);
+    // Spec 335: the list entry is the root scope's first page in
+    // infinite-query shape, keyed by that scope.
+    const rootScope = buildMediaListScope({
+      currentFolderId: null,
+      searchQuery: '',
+      mediaTypeFilter: 'all',
+      sortOption: 'created_at:desc',
+    });
+    const listEntry = findQuery(state, [...tenant.media.list, rootScope]);
     expect(listEntry?.state.status).toBe('success');
-    expect(listEntry?.state.data).toEqual([
-      {
-        id: mediaItemId,
-        userId,
-        folderId: mediaFolderId,
-        name: 'sunset-reel.mp4',
-        fileSize: 123456,
-        mimeType: 'video/mp4',
-        mediaType: 'video',
-        storageKey: 'users/acme/media/sunset-reel.mp4',
-        url: 'https://example.com/media/sunset-reel.mp4',
-        thumbnailKey: 'users/acme/thumbnails/sunset-reel.jpg',
-        thumbnailUrl: 'https://example.com/media/sunset-reel-thumb.jpg',
-        durationSeconds: 45,
-        aspectRatio: '9:16',
-        captionText: 'Sunset vibes',
-        width: 1080,
-        height: 1920,
-        createdAt: '2026-12-01T10:00:00.000Z',
-        updatedAt: '2026-12-01T10:00:00.000Z',
-      },
-    ]);
+    expect(listEntry?.state.data).toEqual({
+      pages: [
+        {
+          total: 1,
+          items: [
+            {
+              id: mediaItemId,
+              userId,
+              folderId: mediaFolderId,
+              name: 'sunset-reel.mp4',
+              fileSize: 123456,
+              mimeType: 'video/mp4',
+              mediaType: 'video',
+              storageKey: 'users/acme/media/sunset-reel.mp4',
+              url: 'https://example.com/media/sunset-reel.mp4',
+              thumbnailKey: 'users/acme/thumbnails/sunset-reel.jpg',
+              thumbnailUrl: 'https://example.com/media/sunset-reel-thumb.jpg',
+              durationSeconds: 45,
+              aspectRatio: '9:16',
+              captionText: 'Sunset vibes',
+              width: 1080,
+              height: 1920,
+              createdAt: '2026-12-01T10:00:00.000Z',
+              updatedAt: '2026-12-01T10:00:00.000Z',
+            },
+          ],
+        },
+      ],
+      pageParams: [0],
+    });
 
     expect(fetchSpy).not.toHaveBeenCalled();
   });
