@@ -14,7 +14,9 @@ import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { QueryClientProvider, type QueryClient } from '@tanstack/react-query';
 import { createQueryClient } from '@/lib/data/query-client';
 import {
+  buildMediaListScope,
   checkMediaDuplicates,
+  flattenMediaPages,
   useCreateFolder,
   useMediaFolders,
   useMediaItems,
@@ -113,11 +115,20 @@ function renderWithClient(client: QueryClient, ui: React.ReactElement) {
   return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
 }
 
+const ROOT_SCOPE = buildMediaListScope({
+  currentFolderId: null,
+  searchQuery: '',
+  mediaTypeFilter: 'all',
+  sortOption: 'created_at:desc',
+});
+
 function ItemsProbe() {
-  const query = useMediaItems('acme');
+  const query = useMediaItems('acme', ROOT_SCOPE);
   return (
     <span data-testid="items">
-      {(query.data ?? []).map((i) => `${i.name}:${i.captionText ?? ''}`).join(',')}
+      {flattenMediaPages(query.data)
+        .map((i) => `${i.name}:${i.captionText ?? ''}`)
+        .join(',')}
     </span>
   );
 }

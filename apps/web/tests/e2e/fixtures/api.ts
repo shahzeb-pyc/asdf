@@ -505,24 +505,58 @@ export async function installApiFixtures(
     state.media = [item, ...state.media.filter((m) => m.id !== item.id)];
     return json(route, item);
   });
-  await page.route(/\/api\/tenant\/[^/]+\/media\?/, (route) =>
-    json(route, {
-      items: state.media,
-      total: state.media.length,
-      limit: 500,
-      offset: 0,
+  // Spec 335: the library queries are scoped server-side, so the
+  // fixture answers by scope like the real endpoint — folder
+  // ('unorganized' = root), library-wide search, type/ratio/caption
+  // filters, sort, and limit/offset paging with the filtered total.
+  const mediaList = (route: Route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const folderId = params.get('folderId');
+    const search = params.get('search')?.toLowerCase();
+    const mediaType = params.get('mediaType');
+    const aspectRatio = params.get('aspectRatio');
+    const captionStatus = params.get('captionStatus');
+    const sortBy = params.get('sortBy') ?? 'created_at';
+    const sortOrder = params.get('sortOrder') ?? 'desc';
+    const limit = Number(params.get('limit') ?? 500);
+    const offset = Number(params.get('offset') ?? 0);
+    const filtered = state.media.filter((item) => {
+      if (folderId === 'unorganized' && item.folderId !== null) return false;
+      if (folderId && folderId !== 'unorganized' && item.folderId !== folderId) {
+        return false;
+      }
+      if (search) {
+        const name = String(item.name ?? '').toLowerCase();
+        const caption = String(item.captionText ?? '').toLowerCase();
+        if (!name.includes(search) && !caption.includes(search)) return false;
+      }
+      if (mediaType && item.mediaType !== mediaType) return false;
+      if (aspectRatio && item.aspectRatio !== aspectRatio) return false;
+      if (captionStatus === 'empty_caption' && item.captionText) return false;
+      if (captionStatus === 'has_caption' && !item.captionText) return false;
+      return true;
+    });
+    const sorted = [...filtered].sort((a, b) => {
+      const key =
+        sortBy === 'name'
+          ? String(a.name ?? '').localeCompare(String(b.name ?? ''))
+          : sortBy === 'file_size'
+            ? Number(a.fileSize ?? 0) - Number(b.fileSize ?? 0)
+            : String(a.createdAt ?? '').localeCompare(
+                String(b.createdAt ?? '')
+              );
+      return sortOrder === 'asc' ? key : -key;
+    });
+    return json(route, {
+      items: sorted.slice(offset, offset + limit),
+      total: sorted.length,
+      limit,
+      offset,
       nextCursor: null,
-    })
-  );
-  await page.route(`**/api/tenant/${SUB}/media`, (route) =>
-    json(route, {
-      items: state.media,
-      total: state.media.length,
-      limit: 500,
-      offset: 0,
-      nextCursor: null,
-    })
-  );
+    });
+  };
+  await page.route(/\/api\/tenant\/[^/]+\/media\?/, mediaList);
+  await page.route(`**/api/tenant/${SUB}/media`, mediaList);
   // Single-item PATCH (caption edits — inline, preview save, and the
   // batch-caption flow, which PATCHes each selected item; PR-133-3).
   // Registered after the collection routes above; non-PATCH requests

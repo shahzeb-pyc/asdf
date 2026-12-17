@@ -31,6 +31,9 @@ export interface MediaLibraryMainProps {
   currentSubfolders: MediaFolder[];
   folders: MediaFolder[];
   mediaItems: MediaItemResponse[];
+  /** Total items in the current scope (spec 335), for the
+   *  loaded/total line. Undefined until the first page lands. */
+  scopeTotal?: number | undefined;
   debouncedSearch: string;
   viewMode: MediaViewMode;
   isLoading: boolean;
@@ -65,6 +68,7 @@ export function MediaLibraryMain({
   currentSubfolders,
   folders,
   mediaItems,
+  scopeTotal,
   debouncedSearch,
   viewMode,
   isLoading,
@@ -201,7 +205,7 @@ export function MediaLibraryMain({
         debouncedSearch={debouncedSearch}
         folders={folders}
         activeSmartView={activeSmartView}
-        totalMediaCount={mediaItems.length}
+        totalMediaCount={scopeTotal}
         activeFilterCount={activeFilterCount}
         activeFilterLabels={activeFilterLabels}
         currentFolderName={currentFolderName}

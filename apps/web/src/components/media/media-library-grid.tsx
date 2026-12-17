@@ -29,7 +29,7 @@ export interface MediaCanvasProps {
   debouncedSearch: string;
   folders: MediaFolder[];
   activeSmartView: MediaSmartViewKey | null;
-  /** Total assets in the library (unfiltered), for the loaded/total line. */
+  /** Total assets in the current scope (spec 335), for the loaded/total line. */
   totalMediaCount?: number | undefined;
   /** Number of active local filters (Type/Ratio/Captions). */
   activeFilterCount?: number | undefined;
