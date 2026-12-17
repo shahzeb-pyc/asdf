@@ -13,6 +13,7 @@ import {
   type BatchCaptionMode,
 } from './media-types';
 import { queryKeys } from '@/lib/data';
+import type { MediaListInfiniteData } from './media-data';
 
 import {
   computeNextSelection,
@@ -24,9 +25,10 @@ import {
   type MediaLibraryExplorerProps,
 } from './media-library-helpers';
 import {
+  buildMediaListScope,
+  flattenMediaPages,
   invalidateMediaAll,
-  MEDIA_LIST_LIMIT,
-  toMediaItemResponse,
+  mediaScopeTotal,
   useBatchCaptionMedia,
   useBatchDeleteMedia,
   useBatchMoveMedia,
@@ -41,8 +43,6 @@ import {
 } from './media-data';
 import { useQueryClient } from '@tanstack/react-query';
 import { reportError } from '@/lib/report-error';
-import { api, buildTenantApiPath } from '@/lib/api';
-import { MediaListResponseSchema } from '@/lib/api/schemas/media';
 import { Button } from '@/components/shared/ui/button';
 import { setPreference, preferences } from '@/lib/storage/preferences';
 export { MEDIA_VIEW_MODE_STORAGE_KEY } from './media-library-helpers';
@@ -101,7 +101,6 @@ export function MediaLibraryExplorer({
   // remain as the test/seed API and feed the queries' initial data.
   const queryClient = useQueryClient();
   const foldersQuery = useMediaFolders(subdomain, { initialFolders });
-  const itemsQuery = useMediaItems(subdomain, { initialItems: initialMediaItems });
   // Storage meter: same quota/usage source as upload enforcement, so
   // display and enforcement cannot disagree. On fetch failure the
   // meter hides and the server gates remain the backstop; the
@@ -110,68 +109,6 @@ export function MediaLibraryExplorer({
   const storageDisplay = storageQuery.data ?? null;
   const storageReadOnly = storageDisplay?.state === 'over';
   const folders = useMemo<MediaFolder[]>(() => foldersQuery.data ?? [], [foldersQuery.data]);
-  // Load more (P1-15): the shared list query fetches only the first
-  // MEDIA_LIST_LIMIT items, so libraries past 500 were silently
-  // truncated in this view. Extra pages are fetched here with
-  // offset paging (the picker's pattern) and appended to the base
-  // page; client-side folder/search/type filtering then runs over
-  // everything loaded, and over the full set once every page is
-  // loaded. The shared query shape is deliberately unchanged: the
-  // picker spreads mediaListQuery into useQuery and the server
-  // hydrates the same key with the first page.
-  const [extraMediaItems, setExtraMediaItems] = useState<MediaItemResponse[]>([]);
-  const [extraTotal, setExtraTotal] = useState<number | null>(null);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const mediaItems = useMemo<MediaItemResponse[]>(() => {
-    const base = itemsQuery.data ?? [];
-    if (extraMediaItems.length === 0) return base;
-    const seen = new Set(base.map((m) => m.id));
-    return [...base, ...extraMediaItems.filter((m) => !seen.has(m.id))];
-  }, [itemsQuery.data, extraMediaItems]);
-  // Extra pages belong to the base page they extend: whenever the
-  // base list refetches (mutation, refresh, focus), the offsets
-  // shift, so extras are dropped and re-loaded from the new base.
-  // Load-more fetches below never touch itemsQuery, so they never
-  // trigger this reset.
-  const itemsUpdatedAtRef = useRef<number | null>(null);
-  useEffect(() => {
-    const updatedAt = itemsQuery.dataUpdatedAt;
-    if (itemsUpdatedAtRef.current === null) {
-      itemsUpdatedAtRef.current = updatedAt;
-      return;
-    }
-    if (updatedAt !== itemsUpdatedAtRef.current) {
-      itemsUpdatedAtRef.current = updatedAt;
-      setExtraMediaItems([]);
-      setExtraTotal(null);
-    }
-  }, [itemsQuery.dataUpdatedAt]);
-  const handleLoadMore = useCallback(async () => {
-    if (loadingMore) return;
-    setLoadingMore(true);
-    try {
-      const res = await api.get(buildTenantApiPath(subdomain, '/media'), {
-        schema: MediaListResponseSchema,
-        query: {
-          limit: MEDIA_LIST_LIMIT,
-          offset: MEDIA_LIST_LIMIT + extraMediaItems.length,
-        },
-      });
-      setExtraTotal(res.total);
-      setExtraMediaItems((prev) => {
-        const seen = new Set(prev.map((item) => item.id));
-        const fresh = res.items
-          .map(toMediaItemResponse)
-          .filter((item) => !seen.has(item.id));
-        return [...prev, ...fresh];
-      });
-    } catch (error) {
-      reportError(error, { source: 'media-library-load-more' });
-    } finally {
-      setLoadingMore(false);
-    }
-  }, [loadingMore, subdomain, extraMediaItems.length]);
-  const isLoading = itemsQuery.isPending || foldersQuery.isPending;
 
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(
     initialCurrentFolderId
@@ -218,6 +155,96 @@ export function MediaLibraryExplorer({
     }, 250);
     return () => clearTimeout(timer);
   }, [searchInput]);
+
+  // Scoped paging (spec 335): the list query is scoped to the
+  // current view — folder, search, smart view, filters, and sort
+  // all go to the endpoint — so the loaded items, the total, and
+  // Load more all describe the directory on screen. The old
+  // whole-library paging (newest 500 of everything, filtered
+  // client-side) is deleted.
+  const scope = useMemo(
+    () =>
+      buildMediaListScope({
+        currentFolderId,
+        activeSmartView,
+        searchQuery: debouncedSearch,
+        mediaTypeFilter,
+        aspectRatioFilter,
+        captionStatusFilter,
+        sortOption,
+      }),
+    [
+      currentFolderId,
+      activeSmartView,
+      debouncedSearch,
+      mediaTypeFilter,
+      aspectRatioFilter,
+      captionStatusFilter,
+      sortOption,
+    ]
+  );
+  // The seed props are the initial view's first page (tests / server
+  // props; the route hydrates the cache instead). The seed is a
+  // whole-library first page in the legacy seed contract, so it is
+  // narrowed to the initial scope before seeding, and it only ever
+  // seeds that scope — navigating elsewhere fetches that scope.
+  const initialScope = useMemo(
+    () =>
+      buildMediaListScope({
+        currentFolderId: initialCurrentFolderId,
+        activeSmartView: initialActiveSmartView,
+        searchQuery: initialSearchQuery,
+        mediaTypeFilter: initialMediaTypeFilter,
+        aspectRatioFilter: initialAspectRatioFilter,
+        captionStatusFilter: initialCaptionStatusFilter,
+        sortOption: initialSortOption,
+      }),
+    [
+      initialCurrentFolderId,
+      initialActiveSmartView,
+      initialSearchQuery,
+      initialMediaTypeFilter,
+      initialAspectRatioFilter,
+      initialCaptionStatusFilter,
+      initialSortOption,
+    ]
+  );
+  const isInitialScope = JSON.stringify(scope) === JSON.stringify(initialScope);
+  const seedItems = useMemo(
+    () =>
+      initialMediaItems && isInitialScope
+        ? filterAndSortMediaItems(initialMediaItems, {
+            currentFolderId: initialCurrentFolderId,
+            activeSmartView: initialActiveSmartView,
+            searchQuery: initialSearchQuery,
+            mediaTypeFilter: initialMediaTypeFilter,
+            aspectRatioFilter: initialAspectRatioFilter,
+            captionStatusFilter: initialCaptionStatusFilter,
+            sortOption: initialSortOption,
+          })
+        : undefined,
+    [
+      initialMediaItems,
+      isInitialScope,
+      initialCurrentFolderId,
+      initialActiveSmartView,
+      initialSearchQuery,
+      initialMediaTypeFilter,
+      initialAspectRatioFilter,
+      initialCaptionStatusFilter,
+      initialSortOption,
+    ]
+  );
+  const itemsQuery = useMediaItems(subdomain, scope, {
+    initialItems: seedItems,
+    initialTotal: isInitialScope ? initialTotalMediaCount : undefined,
+  });
+  const mediaItems = useMemo(
+    () => flattenMediaPages(itemsQuery.data),
+    [itemsQuery.data]
+  );
+  const scopeTotal = mediaScopeTotal(itemsQuery.data);
+  const isLoading = itemsQuery.isPending || foldersQuery.isPending;
 
   // Modals
   const [isNewFolderOpen, setIsNewFolderOpen] = useState(false);
@@ -519,14 +546,36 @@ export function MediaLibraryExplorer({
   // waiting on a refetch round-trip, then refresh to pick up server fields.
   const handleUploadSuccess = useCallback(
     (item: MediaItemResponse) => {
-      queryClient.setQueryData<MediaItemResponse[]>(
-        queryKeys.tenant(subdomain).media.list,
-        (prev) =>
-          prev?.some((m) => m.id === item.id) ? prev : [item, ...(prev ?? [])]
-      );
+      // Show the confirmed item immediately in the current scope
+      // when it belongs there (same folder, or a whole-library
+      // view), then refresh to pick up server fields and totals.
+      const belongsHere =
+        scope.folderId === null ||
+        (scope.folderId === 'unorganized'
+          ? item.folderId === null
+          : item.folderId === scope.folderId);
+      if (belongsHere && !scope.search) {
+        queryClient.setQueriesData<MediaListInfiniteData>(
+          { queryKey: [...queryKeys.tenant(subdomain).media.list, scope], exact: true },
+          (prev) => {
+            if (!prev || prev.pages.length === 0) return prev;
+            if (prev.pages.some((page) => page.items.some((m) => m.id === item.id))) {
+              return prev;
+            }
+            const [first, ...rest] = prev.pages;
+            return {
+              ...prev,
+              pages: [
+                { items: [item, ...first!.items], total: first!.total + 1 },
+                ...rest,
+              ],
+            };
+          }
+        );
+      }
       void refreshLibraryData();
     },
-    [queryClient, subdomain, refreshLibraryData]
+    [queryClient, subdomain, refreshLibraryData, scope]
   );
 
   // Breadcrumbs
@@ -540,36 +589,19 @@ export function MediaLibraryExplorer({
     return folders.filter((f) => (f.parentId ?? null) === (currentFolderId ?? null));
   }, [folders, currentFolderId]);
 
-  // Filtered & Sorted Media Items
-  const displayedMediaItems = useMemo(() => {
-    return filterAndSortMediaItems(mediaItems, {
-      currentFolderId,
-      activeSmartView,
-      searchQuery: debouncedSearch,
-      mediaTypeFilter,
-      aspectRatioFilter,
-      captionStatusFilter,
-      sortOption,
-    });
-  }, [
-    mediaItems,
-    currentFolderId,
-    activeSmartView,
-    debouncedSearch,
-    mediaTypeFilter,
-    aspectRatioFilter,
-    captionStatusFilter,
-    sortOption,
-  ]);
+  // The loaded pages ARE the current view: scoping, filtering, and
+  // sorting happened server-side (spec 335), so display is the
+  // flattened pages as they arrive.
+  const displayedMediaItems = mediaItems;
 
-  // Load-more visibility: the route's total once known (extraTotal
-  // after the first extra page, or the seed prop in tests); before
-  // any total is known, a full first page means there may be more.
-  const knownTotalMediaCount = extraTotal ?? initialTotalMediaCount;
+  // Load more iff the scope has more than is loaded, and never
+  // while the first page is loading or the query is in error —
+  // an empty directory (0 of 0) shows no button.
   const canLoadMore =
-    knownTotalMediaCount !== undefined
-      ? mediaItems.length < knownTotalMediaCount
-      : (itemsQuery.data ?? []).length >= MEDIA_LIST_LIMIT;
+    !isLoading &&
+    scopeTotal !== undefined &&
+    displayedMediaItems.length < scopeTotal &&
+    !(itemsQuery.isError && displayedMediaItems.length === 0);
 
   // Selection handlers
   const handleToggleSelect = (
@@ -618,7 +650,11 @@ export function MediaLibraryExplorer({
     setDebouncedSearch('');
   };
 
-  const isError = itemsQuery.isError || foldersQuery.isError;
+  // A failed next page keeps the loaded grid (the button stays for
+  // retry); the error canvas is for a failed first load.
+  const isError =
+    (itemsQuery.isError && displayedMediaItems.length === 0) ||
+    foldersQuery.isError;
   const handleRetryLoad = () => {
     void itemsQuery.refetch();
     void foldersQuery.refetch();
@@ -684,6 +720,7 @@ export function MediaLibraryExplorer({
         currentSubfolders={currentSubfolders}
         folders={folders}
         mediaItems={mediaItems}
+        scopeTotal={scopeTotal}
         debouncedSearch={debouncedSearch}
         viewMode={viewMode}
         isLoading={isLoading}
@@ -780,11 +817,9 @@ export function MediaLibraryExplorer({
         showToast={showToast}
       />
 
-      {/* Load more: real offset paging past the shared 500-item
-          first page (P1-15). The button shows while the loaded set
-          is smaller than the route's total, and loads the next page
-          on tap; the previous hidden test-only anchor never loaded
-          anything. */}
+      {/* Load more (spec 335): pages within the current scope.
+          The label's numerator and denominator are both this
+          view's — loaded in scope of scope total. */}
       {canLoadMore && (
         <div className="flex justify-center py-4">
           <div data-testid="infinite-scroll-sentinel" aria-hidden="true" />
@@ -792,12 +827,14 @@ export function MediaLibraryExplorer({
             type="button"
             variant="outline"
             data-testid="load-more-media-btn"
-            onClick={() => void handleLoadMore()}
-            disabled={loadingMore}
+            onClick={() => {
+              itemsQuery.fetchNextPage({ throwOnError: true }).catch((error: unknown) => {
+                reportError(error, { source: 'media-library-load-more' });
+              });
+            }}
+            disabled={itemsQuery.isFetchingNextPage}
           >
-            {knownTotalMediaCount !== undefined
-              ? `Load more (Showing ${displayedMediaItems.length} of ${knownTotalMediaCount})`
-              : 'Load more'}
+            {`Load more (Showing ${displayedMediaItems.length} of ${scopeTotal})`}
           </Button>
         </div>
       )}

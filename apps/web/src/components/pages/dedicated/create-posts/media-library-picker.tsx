@@ -13,10 +13,11 @@
  *     toolbar pieces (search, Type / Ratio / Captions, sort,
  *     grid/table switch — Style A arrangement: one search field
  *     plus a Filters button, with the filter/sort menus behind
- *     that button), its client-side filter/sort, its breadcrumb trail,
- *     its subfolder rows, and its grid tiles / table rows — over
- *     the library's own React Query data (same queries, same
- *     500-item list, same cache as the library page). It opens at
+ *     that button), its scoped server-side filter/sort (spec 335),
+ *     its breadcrumb trail, its subfolder rows, and its grid tiles /
+ *     table rows — over the library's own React Query data (same
+ *     scoped queries, same 500-per-page paging, same cache as the
+ *     library page). It opens at
  *     the library root, and the user moves to ANY folder exactly
  *     as in the library; nothing confines browsing to one folder.
  *   - The Upload from device tab has two modes (see the
@@ -107,16 +108,18 @@ import {
 } from '@/components/shared/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/shared/ui/tabs';
 import {
-  MEDIA_LIST_LIMIT,
+  buildMediaListScope,
+  flattenMediaPages,
   mediaFoldersQuery,
   mediaListQuery,
+  mediaScopeTotal,
   invalidateMediaAll,
   invalidateMediaList,
   toMediaFolder,
-  toMediaItemResponse,
+  useMediaItems,
   useUpdateItemCaption,
+  type MediaListInfiniteData,
 } from '@/components/media/media-data';
-import { MediaListResponseSchema } from '@/lib/api/schemas/media';
 import { MediaAssetCard } from '@/components/media/media-asset-card';
 import { MediaTableRow } from '@/components/media/media-table-row';
 import {
@@ -124,7 +127,6 @@ import {
   formatFolderAncestryPath,
 } from '@/components/media/media-library-breadcrumbs';
 import {
-  filterAndSortMediaItems,
   getEmptyStateInfo,
   getScopeTagLabel,
   ASPECT_RATIO_SHORT_VALUES,
@@ -287,7 +289,6 @@ export function MediaLibraryPicker({
     [pageName]
   );
   const foldersPath = buildTenantApiPath(subdomain, '/media/folders');
-  const listDefinition = React.useMemo(() => mediaListQuery(subdomain), [subdomain]);
   const foldersDefinition = React.useMemo(
     () => mediaFoldersQuery(subdomain),
     [subdomain]
@@ -343,12 +344,12 @@ export function MediaLibraryPicker({
     React.useState<CaptionStatusFilterKey>('all');
   const [sortOption, setSortOption] = React.useState<SortOptionKey>('created_at:desc');
   const [previewItem, setPreviewItem] = React.useState<MediaItemResponse | null>(null);
-  // Picker-local Load more: pages beyond the shared 500-item list,
-  // kept out of the library page's shared cache (its query key is
-  // untouched). Reset with the rest of the picker session below.
-  const [extraMediaItems, setExtraMediaItems] = React.useState<MediaItemResponse[]>([]);
-  const [extraTotal, setExtraTotal] = React.useState<number | null>(null);
-  const [loadingMore, setLoadingMore] = React.useState(false);
+  // Selection survives folder navigation (spec 335): with scoped
+  // paging the loaded items are only the current view, so every
+  // ticked library item is remembered here for confirm resolution.
+  const [selectedItemsById, setSelectedItemsById] = React.useState<
+    Map<string, MediaItemResponse>
+  >(new Map());
   // Style A top section: the filter/sort controls live behind the
   // Filters button instead of sitting out as always-visible
   // dropdowns. Closed by default, reset on every open.
@@ -363,26 +364,45 @@ export function MediaLibraryPicker({
   const prevOpenRef = React.useRef(false);
   const lastOpenKindRef = React.useRef<string | null>(null);
 
-  // The library's own queries, fetched only while the picker is
-  // open (same keys + cache as the library page itself).
-  const itemsQuery = useQuery({ ...listDefinition, enabled: open });
+  // The library's own scoped query (spec 335), fetched only while
+  // the picker is open — same scope keys + cache as the library
+  // page itself, so a folder browsed there opens warm here.
+  const scope = React.useMemo(
+    () =>
+      buildMediaListScope({
+        currentFolderId,
+        activeSmartView: null,
+        searchQuery: debouncedSearch,
+        mediaTypeFilter,
+        aspectRatioFilter,
+        captionStatusFilter,
+        sortOption,
+      }),
+    [
+      currentFolderId,
+      debouncedSearch,
+      mediaTypeFilter,
+      aspectRatioFilter,
+      captionStatusFilter,
+      sortOption,
+    ]
+  );
+  const itemsQuery = useMediaItems(subdomain, scope, { enabled: open });
   const foldersQuery = useQuery({ ...foldersDefinition, enabled: open });
   const folders = React.useMemo<MediaFolder[]>(
     () => foldersQuery.data ?? [],
     [foldersQuery.data]
   );
-  const sharedMediaItems = React.useMemo<MediaItemResponse[]>(
-    () => itemsQuery.data ?? [],
+  const mediaItems = React.useMemo<MediaItemResponse[]>(
+    () => flattenMediaPages(itemsQuery.data),
     [itemsQuery.data]
   );
-  const mediaItems = React.useMemo<MediaItemResponse[]>(() => {
-    if (extraMediaItems.length === 0) return sharedMediaItems;
-    const seen = new Set(sharedMediaItems.map((item) => item.id));
-    const extra = extraMediaItems.filter((item) => !seen.has(item.id));
-    return [...sharedMediaItems, ...extra];
-  }, [sharedMediaItems, extraMediaItems]);
+  const scopeTotal = mediaScopeTotal(itemsQuery.data);
   const isLoading = itemsQuery.isPending || foldersQuery.isPending;
-  const isError = itemsQuery.isError || foldersQuery.isError;
+  // A failed next page keeps the loaded grid (Load more stays for
+  // retry); the error state is for a failed first load.
+  const isError =
+    (itemsQuery.isError && mediaItems.length === 0) || foldersQuery.isError;
 
   const updateCaptionMutation = useUpdateItemCaption(subdomain);
 
@@ -398,10 +418,11 @@ export function MediaLibraryPicker({
   const effectiveMulti = mode === 'multi' || isAttach;
   const mediaTypeById = React.useMemo(() => {
     const map = new Map<string, 'image' | 'video'>();
+    selectedItemsById.forEach((item) => map.set(item.id, item.mediaType));
     mediaItems.forEach((item) => map.set(item.id, item.mediaType));
     uploadedItems.forEach((item) => map.set(item.id, item.mediaType));
     return map;
-  }, [mediaItems, uploadedItems]);
+  }, [selectedItemsById, mediaItems, uploadedItems]);
   const selectedPhotoCount = selectedIds.filter(
     (id) => mediaTypeById.get(id) === 'image'
   ).length;
@@ -482,9 +503,7 @@ export function MediaLibraryPicker({
     setSortOption('created_at:desc');
     setPreviewItem(null);
     setFiltersOpen(false);
-    setExtraMediaItems([]);
-    setExtraTotal(null);
-    setLoadingMore(false);
+    setSelectedItemsById(new Map());
     singleAttachedRef.current = false;
     pendingInvalidationRef.current = false;
     prevActiveCountRef.current = 0;
@@ -558,27 +577,9 @@ export function MediaLibraryPicker({
     () => folders.filter((f) => (f.parentId ?? null) === (currentFolderId ?? null)),
     [folders, currentFolderId]
   );
-  const displayedMediaItems = React.useMemo(
-    () =>
-      filterAndSortMediaItems(mediaItems, {
-        currentFolderId,
-        activeSmartView: null,
-        mediaTypeFilter,
-        aspectRatioFilter,
-        captionStatusFilter,
-        searchQuery: debouncedSearch,
-        sortOption,
-      }),
-    [
-      mediaItems,
-      currentFolderId,
-      mediaTypeFilter,
-      aspectRatioFilter,
-      captionStatusFilter,
-      debouncedSearch,
-      sortOption,
-    ]
-  );
+  // The loaded pages ARE the current view: scoping, filtering, and
+  // sorting happened server-side (spec 335).
+  const displayedMediaItems = mediaItems;
   const activeFilterCount = computeActiveFilterCount(
     mediaTypeFilter,
     aspectRatioFilter,
@@ -628,31 +629,25 @@ export function MediaLibraryPicker({
     void foldersQuery.refetch();
   }, [itemsQuery, foldersQuery]);
 
-  const handleLoadMore = React.useCallback(async () => {
-    if (loadingMore) return;
-    setLoadingMore(true);
-    try {
-      const res = await api.get(buildTenantApiPath(subdomain, '/media'), {
-        schema: MediaListResponseSchema,
-        query: {
-          limit: MEDIA_LIST_LIMIT,
-          offset: MEDIA_LIST_LIMIT + extraMediaItems.length,
-        },
-      });
-      setExtraTotal(res.total);
-      setExtraMediaItems((prev) => {
-        const seen = new Set(prev.map((item) => item.id));
-        const fresh = res.items
-          .map(toMediaItemResponse)
-          .filter((item) => !seen.has(item.id));
-        return [...prev, ...fresh];
-      });
-    } catch (error) {
+  const handleLoadMore = React.useCallback(() => {
+    itemsQuery.fetchNextPage({ throwOnError: true }).catch((error: unknown) => {
       reportError(error, { source: 'media-picker-load-more' });
-    } finally {
-      setLoadingMore(false);
-    }
-  }, [loadingMore, subdomain, extraMediaItems.length]);
+    });
+  }, [itemsQuery]);
+
+  // Remember ticked library items for confirm resolution after
+  // folder navigation (scoped paging loads only the current view).
+  const rememberSelected = React.useCallback(
+    (items: MediaItemResponse[]) => {
+      if (items.length === 0) return;
+      setSelectedItemsById((prev) => {
+        const next = new Map(prev);
+        items.forEach((item) => next.set(item.id, item));
+        return next;
+      });
+    },
+    []
+  );
 
   // Selection: the library's own model (checkbox + shift-range).
   // Single mode previews first (P7): every select/preview gesture
@@ -680,14 +675,22 @@ export function MediaLibraryPicker({
           setSelectionMessage(refusal);
           return;
         }
+        rememberSelected(mediaItems.filter((m) => m.id === mediaId));
         setSelectedIds((prev) => [...prev, mediaId]);
         setSelectionMessage(null);
         return;
       }
       const allIds = displayedMediaItems.map((m) => m.id);
-      setSelectedIds((prev) =>
-        computeNextSelection(prev, mediaId, allIds, options?.shiftKey)
+      const next = computeNextSelection(
+        selectedIds,
+        mediaId,
+        allIds,
+        options?.shiftKey
       );
+      rememberSelected(
+        displayedMediaItems.filter((item) => next.includes(item.id))
+      );
+      setSelectedIds(next);
     },
     [
       mode,
@@ -698,6 +701,7 @@ export function MediaLibraryPicker({
       selectedIds,
       mediaTypeById,
       selectionRefusal,
+      rememberSelected,
     ]
   );
 
@@ -749,7 +753,8 @@ export function MediaLibraryPicker({
         .filter((id) => !prev.includes(id));
       return [...prev, ...missing];
     });
-  }, [displayedMediaItems]);
+    rememberSelected(displayedMediaItems);
+  }, [displayedMediaItems, rememberSelected]);
 
   const handlePreview = React.useCallback(
     (item: MediaItemResponse) => {
@@ -879,13 +884,33 @@ export function MediaLibraryPicker({
       // optimistic cache insert; the full refetch is deferred until
       // the batch settles (see the importActiveCount effect above),
       // instead of one refetch per file.
-      queryClient.setQueryData<MediaItemResponse[]>(
-        listDefinition.queryKey,
-        (prev) => {
-          if (!prev) return [item];
-          return prev.some((m) => m.id === item.id) ? prev : [...prev, item];
-        }
-      );
+      if (item.folderId === currentFolderId && !debouncedSearch) {
+        queryClient.setQueriesData<MediaListInfiniteData>(
+          {
+            queryKey: mediaListQuery(subdomain, scope).queryKey,
+            exact: true,
+          },
+          (prev) => {
+            if (!prev || prev.pages.length === 0) return prev;
+            if (
+              prev.pages.some((page) =>
+                page.items.some((m) => m.id === item.id)
+              )
+            ) {
+              return prev;
+            }
+            const [first, ...rest] = prev.pages;
+            return {
+              ...prev,
+              pages: [
+                { items: [...first!.items, item], total: first!.total + 1 },
+                ...rest,
+              ],
+            };
+          }
+        );
+      }
+      rememberSelected([item]);
       pendingInvalidationRef.current = true;
       if (orderedMode) {
         joinOrderedSelection(media);
@@ -918,7 +943,11 @@ export function MediaLibraryPicker({
       onSingleAttach,
       handlePickerOpenChange,
       queryClient,
-      listDefinition.queryKey,
+      subdomain,
+      scope,
+      currentFolderId,
+      debouncedSearch,
+      rememberSelected,
     ]
   );
 
@@ -1007,10 +1036,15 @@ export function MediaLibraryPicker({
     [onUploadsActiveChange]
   );
 
-  // Selection resolved against the whole library (not just the
+  // Selection resolved against every remembered tick (not just the
   // displayed view), so files picked across folders all queue.
   const allSelected = React.useMemo(() => {
     const byId = new Map<string, ComposerMedia>();
+    selectedItemsById.forEach((item) => {
+      if (selectedIds.includes(item.id)) {
+        byId.set(item.id, toComposerMedia(item));
+      }
+    });
     mediaItems
       .filter((item) => selectedIds.includes(item.id))
       .map(toComposerMedia)
@@ -1019,18 +1053,21 @@ export function MediaLibraryPicker({
       .filter((item) => selectedIds.includes(item.id))
       .forEach((item) => byId.set(item.id, item));
     return [...byId.values()];
-  }, [mediaItems, selectedIds, uploadedItems]);
+  }, [selectedItemsById, mediaItems, selectedIds, uploadedItems]);
 
   // Spec 323: the ordered modes hand back click order (publish
   // order), resolved against library + uploaded items alike.
   const orderedSelected = React.useMemo(() => {
     const byId = new Map<string, ComposerMedia>();
+    selectedItemsById.forEach((item) =>
+      byId.set(item.id, toComposerMedia(item))
+    );
     mediaItems.map(toComposerMedia).forEach((item) => byId.set(item.id, item));
     uploadedItems.forEach((item) => byId.set(item.id, item));
     return selectedIds
       .map((id) => byId.get(id))
       .filter((item): item is ComposerMedia => item !== undefined);
-  }, [mediaItems, uploadedItems, selectedIds]);
+  }, [selectedItemsById, mediaItems, uploadedItems, selectedIds]);
 
   const handleAttachConfirm = React.useCallback(() => {
     if (!carouselAttach || orderedSelected.length === 0) return;
@@ -1135,7 +1172,7 @@ export function MediaLibraryPicker({
   }, [uploadedItems, onSingleAttach, onOpenChange]);
 
   const emptyState = getEmptyStateInfo(null, debouncedSearch);
-  const totalMediaCount = mediaItems.length;
+  const totalMediaCount = scopeTotal ?? mediaItems.length;
 
   return (
     <Dialog open={open} onOpenChange={handlePickerOpenChange}>
@@ -1485,11 +1522,8 @@ export function MediaLibraryPicker({
                     const childSubfolders = folders.filter(
                       (f) => f.parentId === folder.id
                     );
-                    const folderItems = mediaItems.filter(
-                      (m) => m.folderId === folder.id
-                    );
                     const subCount = childSubfolders.length;
-                    const fileCount = folder.itemCount ?? folderItems.length;
+                    const fileCount = folder.itemCount;
                     return (
                       <div
                         key={folder.id}
@@ -1697,29 +1731,27 @@ export function MediaLibraryPicker({
                   Showing {displayedMediaItems.length} of {totalMediaCount}{' '}
                   {totalMediaCount === 1 ? 'file' : 'files'}
                 </p>
-                {/* Truncation is disclosed, never hidden: the shared
-                    list stops at 500, so a larger library shows a
-                    Load more instead of a count that pretends the
-                    first 500 are everything. */}
-                {sharedMediaItems.length >= MEDIA_LIST_LIMIT &&
-                  (extraTotal === null || totalMediaCount < extraTotal) && (
+                {/* Load more pages within the current scope
+                    (spec 335): shown iff this view has more than
+                    is loaded — an empty directory shows none. */}
+                {scopeTotal !== undefined &&
+                  displayedMediaItems.length < scopeTotal && (
                     <div className="flex flex-wrap items-center gap-2 pt-2">
                       <p className="text-xs text-ink-dim">
-                        Showing the first {totalMediaCount} files
-                        {extraTotal !== null
-                          ? ` of ${extraTotal} in your library`
-                          : ' — older files are not loaded yet'}
-                        .
+                        Showing {displayedMediaItems.length} of {scopeTotal}{' '}
+                        files in this view.
                       </p>
                       <Button
                         type="button"
                         variant="outline"
                         size="sm"
                         data-testid="media-picker-load-more-btn"
-                        disabled={loadingMore}
-                        onClick={() => void handleLoadMore()}
+                        disabled={itemsQuery.isFetchingNextPage}
+                        onClick={handleLoadMore}
                       >
-                        {loadingMore ? 'Loading…' : 'Load more'}
+                        {itemsQuery.isFetchingNextPage
+                          ? 'Loading…'
+                          : 'Load more'}
                       </Button>
                     </div>
                   )}

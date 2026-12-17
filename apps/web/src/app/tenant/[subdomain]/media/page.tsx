@@ -13,9 +13,12 @@ import { verifySessionCookie } from '@/lib/server/tenant-session';
 import { DataHydration } from '@/lib/data/provider';
 import { MediaLibraryExplorer } from '@/components/media/media-library-explorer';
 import {
+  buildMediaListScope,
   MEDIA_LIST_LIMIT,
+  mediaListQuery,
   toMediaFolder,
   toMediaItemResponse,
+  type MediaListInfiniteData,
 } from '@/components/media/media-data';
 
 /**
@@ -25,9 +28,9 @@ import {
  * through the `lib/server` media functions (spec 286 slice 4 — no
  * loopback self-fetch) and dehydrate into the client cache under
  * `queryKeys.media`; the explorer island reads the cache — no
- * fetch-on-mount for initial data. Loading scope per OD-133-2's
- * default: the legacy single-fetch `limit=500` semantics are
- * preserved.
+ * fetch-on-mount for initial data. Scoped paging (spec 335): the
+ * prefetched list is the initial view's first page (the deep-linked
+ * folder, or root), seeded in the scoped infinite query's shape.
  */
 export default async function TenantMediaLibraryPage({
   params,
@@ -50,7 +53,24 @@ export default async function TenantMediaLibraryPage({
   // id falls back to root instead of rendering an empty folder view.
   const search = await searchParams;
   const requestedFolder =
-    search?.folder && typeof search.folder === 'string' ? search.folder : null;
+    search?.folder &&
+    typeof search.folder === 'string' &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      search.folder
+    )
+      ? search.folder
+      : null;
+
+  // Initial scope: the deep-linked folder when given, else root.
+  // The id is validated against the fetched folders below; an
+  // unknown id falls back to root in the explorer, which then
+  // fetches the root scope itself (this seed is simply unused).
+  const initialScope = buildMediaListScope({
+    currentFolderId: requestedFolder,
+    searchQuery: '',
+    mediaTypeFilter: 'all',
+    sortOption: 'created_at:desc',
+  });
 
   const dehydratedState = await prefetchServerQueries(queryClient, [
     {
@@ -64,21 +84,27 @@ export default async function TenantMediaLibraryPage({
       },
     },
     {
-      queryKey: tenant.media.list,
-      queryFn: async () => {
+      queryKey: mediaListQuery(subdomain, initialScope).queryKey,
+      queryFn: async (): Promise<MediaListInfiniteData> => {
         const data = await fetchServerFirst({
           serverFn: () =>
             listMediaItems({
               session,
               subdomain,
-              sortBy: 'created_at',
-              sortOrder: 'desc',
+              folderId: initialScope.folderId ?? undefined,
+              sortBy: initialScope.sortBy,
+              sortOrder: initialScope.sortOrder,
               limit: MEDIA_LIST_LIMIT,
               offset: 0,
             }),
           schema: MediaListResponseSchema,
         });
-        return data.items.map(toMediaItemResponse);
+        return {
+          pages: [
+            { items: data.items.map(toMediaItemResponse), total: data.total },
+          ],
+          pageParams: [0],
+        };
       },
     },
   ]);

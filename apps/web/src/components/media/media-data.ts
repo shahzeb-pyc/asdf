@@ -25,9 +25,11 @@
  */
 
 import {
+  useInfiniteQuery,
   useMutation,
   useQuery,
   useQueryClient,
+  type InfiniteData,
   type QueryClient,
 } from '@tanstack/react-query';
 import type { MediaFolder, MediaItemResponse } from '@fbuploadpro/contracts';
@@ -49,9 +51,17 @@ import {
   type MediaItem as ApiMediaItem,
 } from '@/lib/api/schemas/media';
 import { queryKeys } from '@/lib/data/query-keys';
-import type { BatchCaptionMode } from './media-types';
+import type {
+  AspectRatioFilterKey,
+  BatchCaptionMode,
+  CaptionStatusFilterKey,
+  MediaSmartViewKey,
+  MediaTypeFilterKey,
+  SortOptionKey,
+} from './media-types';
 
-/** Initial-list scope (OD-133-2 default: preserve the legacy semantics). */
+/** Page size for scoped list paging (spec 335, owner pick): 500 on
+ *  first visit and 500 per Load more, within the current view. */
 export const MEDIA_LIST_LIMIT = 500;
 
 /* ------------------------------------------------------------------ */
@@ -100,17 +110,168 @@ export function toMediaFolder(folder: ApiMediaFolder): MediaFolder {
 /* Query definitions (shared by the hooks and the server prefetch).    */
 /* ------------------------------------------------------------------ */
 
-export function mediaListQuery(subdomain: string) {
+/**
+ * Scoped paging (spec 335): the list query is scoped to the current
+ * view — folder, search, smart view, filters, and sort all go to
+ * the endpoint, which already supports every one of them — instead
+ * of paging the whole library and filtering client-side. One query
+ * key per scope; Load more offsets within the scope; the response
+ * total is the scope total, so "Showing X of Y" and the button's
+ * visibility describe the directory on screen.
+ */
+export interface MediaListScope {
+  /** Exact folder, `'unorganized'` for root, or null for the whole
+   *  library (search / everything / needs-caption views). */
+  folderId: string | 'unorganized' | null;
+  search?: string | undefined;
+  mediaType?: Exclude<MediaTypeFilterKey, 'all'> | undefined;
+  aspectRatio?: Exclude<AspectRatioFilterKey, 'all'> | undefined;
+  captionStatus?: Exclude<CaptionStatusFilterKey, 'all'> | undefined;
+  sortBy: 'created_at' | 'name' | 'file_size';
+  sortOrder: 'asc' | 'desc';
+  /** The view contradicts itself (needs-caption smart view plus a
+   *  has-caption filter): the scope is empty by construction and no
+   *  request is made. */
+  impossible?: boolean | undefined;
+}
+
+/** The browsing state a scope is derived from (explorer + picker). */
+export interface MediaListViewState {
+  currentFolderId: string | null;
+  activeSmartView?: MediaSmartViewKey | null | undefined;
+  searchQuery: string;
+  mediaTypeFilter: MediaTypeFilterKey;
+  aspectRatioFilter?: AspectRatioFilterKey | undefined;
+  captionStatusFilter?: CaptionStatusFilterKey | undefined;
+  sortOption: SortOptionKey;
+}
+
+export function buildMediaListScope(view: MediaListViewState): MediaListScope {
+  const [sortBy, sortOrder] = view.sortOption.split(':') as [
+    MediaListScope['sortBy'],
+    MediaListScope['sortOrder'],
+  ];
+  const search = view.searchQuery.trim().toLowerCase();
+  const captionFilter =
+    view.captionStatusFilter && view.captionStatusFilter !== 'all'
+      ? view.captionStatusFilter
+      : undefined;
+  const scope: MediaListScope = {
+    folderId: null,
+    sortBy,
+    sortOrder,
+    ...(view.mediaTypeFilter !== 'all'
+      ? { mediaType: view.mediaTypeFilter }
+      : {}),
+    ...(view.aspectRatioFilter && view.aspectRatioFilter !== 'all'
+      ? { aspectRatio: view.aspectRatioFilter }
+      : {}),
+    ...(captionFilter ? { captionStatus: captionFilter } : {}),
+  };
+  // Search looks across the whole library and ignores folder and
+  // smart view (the historical semantics, now server-side).
+  if (search.length > 0) {
+    return { ...scope, search };
+  }
+  if (view.activeSmartView === 'everything') {
+    return scope;
+  }
+  if (view.activeSmartView === 'needs_caption') {
+    if (captionFilter === 'has_caption') {
+      return { ...scope, captionStatus: 'empty_caption', impossible: true };
+    }
+    return { ...scope, captionStatus: 'empty_caption' };
+  }
+  return { ...scope, folderId: view.currentFolderId ?? 'unorganized' };
+}
+
+/** One page of a scoped list: the items plus the scope total. */
+export interface MediaListPage {
+  items: MediaItemResponse[];
+  total: number;
+}
+
+export type MediaListInfiniteData = InfiniteData<MediaListPage, number>;
+
+/** Flatten loaded pages into the displayed item list (deduped: an
+ *  item confirmed mid-paging can shift offsets between pages). */
+export function flattenMediaPages(
+  data: MediaListInfiniteData | undefined
+): MediaItemResponse[] {
+  if (!data) return [];
+  const seen = new Set<string>();
+  const items: MediaItemResponse[] = [];
+  for (const page of data.pages) {
+    for (const item of page.items) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        items.push(item);
+      }
+    }
+  }
+  return items;
+}
+
+/** The scope total from the freshest loaded page. */
+export function mediaScopeTotal(
+  data: MediaListInfiniteData | undefined
+): number | undefined {
+  return data?.pages.at(-1)?.total;
+}
+
+async function fetchMediaListPage(
+  subdomain: string,
+  scope: MediaListScope,
+  offset: number,
+  signal: AbortSignal
+): Promise<MediaListPage> {
+  if (scope.impossible) {
+    return { items: [], total: 0 };
+  }
+  const data = await api.get(buildTenantApiPath(subdomain, '/media'), {
+    schema: MediaListResponseSchema,
+    query: {
+      limit: MEDIA_LIST_LIMIT,
+      offset,
+      folderId: scope.folderId ?? undefined,
+      search: scope.search,
+      mediaType: scope.mediaType,
+      aspectRatio: scope.aspectRatio,
+      captionStatus: scope.captionStatus,
+      sortBy: scope.sortBy,
+      sortOrder: scope.sortOrder,
+    },
+    signal,
+  });
+  return { items: data.items.map(toMediaItemResponse), total: data.total };
+}
+
+/**
+ * The scoped infinite-list query definition, shared by the explorer,
+ * the picker, and the route's server prefetch (which seeds the first
+ * page of the initial scope in the same shape). The key extends the
+ * list prefix with the scope, so the named list invalidations below
+ * still reach every scope.
+ */
+export function mediaListQuery(subdomain: string, scope: MediaListScope) {
   const tenant = queryKeys.tenant(subdomain);
   return {
-    queryKey: tenant.media.list,
-    queryFn: async ({ signal }: { signal: AbortSignal }): Promise<MediaItemResponse[]> => {
-      const data = await api.get(buildTenantApiPath(subdomain, '/media'), {
-        schema: MediaListResponseSchema,
-        query: { limit: MEDIA_LIST_LIMIT },
-        signal,
-      });
-      return data.items.map(toMediaItemResponse);
+    queryKey: [...tenant.media.list, scope],
+    queryFn: ({
+      pageParam,
+      signal,
+    }: {
+      pageParam: number;
+      signal: AbortSignal;
+    }): Promise<MediaListPage> =>
+      fetchMediaListPage(subdomain, scope, pageParam, signal),
+    initialPageParam: 0,
+    getNextPageParam: (
+      lastPage: MediaListPage,
+      allPages: MediaListPage[]
+    ): number | undefined => {
+      const loaded = allPages.reduce((sum, page) => sum + page.items.length, 0);
+      return loaded < lastPage.total ? loaded : undefined;
     },
   };
 }
@@ -165,18 +326,46 @@ export function invalidateMediaAll(client: QueryClient, subdomain: string): Prom
 
 export interface MediaDataOptions {
   /** Seed for the first render (tests / server props); the server
-   *  route hydrates the cache instead and passes nothing. */
+   *  route hydrates the cache instead and passes nothing. The seed
+   *  is the initial scope's first page, already scoped by the
+   *  caller; `initialTotal` is that scope's total. */
   initialItems?: MediaItemResponse[] | undefined;
+  initialTotal?: number | undefined;
   initialFolders?: MediaFolder[] | undefined;
+  /** Fetch only while true (the picker fetches only while open). */
+  enabled?: boolean | undefined;
 }
 
-export function useMediaItems(subdomain: string, options: MediaDataOptions = {}) {
-  const definition = mediaListQuery(subdomain);
-  return useQuery({
+export function useMediaItems(
+  subdomain: string,
+  scope: MediaListScope,
+  options: MediaDataOptions = {}
+) {
+  const definition = mediaListQuery(subdomain, scope);
+  return useInfiniteQuery<
+    MediaListPage,
+    Error,
+    MediaListInfiniteData,
+    unknown[],
+    number
+  >({
     queryKey: definition.queryKey,
     queryFn: definition.queryFn,
+    initialPageParam: definition.initialPageParam,
+    getNextPageParam: definition.getNextPageParam,
+    ...(options.enabled !== undefined ? { enabled: options.enabled } : {}),
     ...(options.initialItems !== undefined
-      ? { initialData: options.initialItems }
+      ? {
+          initialData: {
+            pages: [
+              {
+                items: options.initialItems,
+                total: options.initialTotal ?? options.initialItems.length,
+              },
+            ],
+            pageParams: [0],
+          },
+        }
       : {}),
   });
 }
@@ -320,17 +509,36 @@ export function useUpdateItemCaption(subdomain: string) {
     },
     onMutate: async (input) => {
       await client.cancelQueries({ queryKey: listKey });
-      const previous = client.getQueryData<MediaItemResponse[]>(listKey);
-      client.setQueryData<MediaItemResponse[]>(listKey, (prev) =>
-        (prev ?? []).map((m) =>
-          m.id === input.mediaId ? { ...m, captionText: input.captionText } : m
-        )
+      // Scoped paging (spec 335): the item can sit in any loaded
+      // scope's pages, so the optimistic caption patches every
+      // cached list query and rollback restores each one.
+      const previous = client.getQueriesData<MediaListInfiniteData>({
+        queryKey: listKey,
+      });
+      client.setQueriesData<MediaListInfiniteData>(
+        { queryKey: listKey },
+        (prev) =>
+          prev
+            ? {
+                ...prev,
+                pages: prev.pages.map((page) => ({
+                  ...page,
+                  items: page.items.map((m) =>
+                    m.id === input.mediaId
+                      ? { ...m, captionText: input.captionText }
+                      : m
+                  ),
+                })),
+              }
+            : prev
       );
       return { previous };
     },
     onError: (_error, _input, context) => {
-      if (context?.previous) {
-        client.setQueryData(listKey, context.previous);
+      for (const [key, data] of context?.previous ?? []) {
+        if (data) {
+          client.setQueryData(key, data);
+        }
       }
     },
     onSuccess: () => invalidateMediaList(client, subdomain),
