@@ -63,6 +63,7 @@ function MediaThumbnail({ item, isVideo, previewSrc }: Readonly<MediaThumbnailPr
         width={640}
         height={360}
         sizes="(max-width: 768px) 50vw, (max-width: 1280px) 33vw, 20vw"
+        unoptimized
         onError={() => setImgError(true)}
         className="block h-full w-full object-cover"
       />

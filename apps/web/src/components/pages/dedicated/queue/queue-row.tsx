@@ -170,6 +170,7 @@ export function QueueRow({
             src={thumbnailSrc}
             alt={media?.name ?? 'Post media'}
             fill
+            unoptimized
             className="object-cover"
           />
         ) : (
