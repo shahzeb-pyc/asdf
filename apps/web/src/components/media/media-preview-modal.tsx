@@ -52,6 +52,8 @@ export { resolvePreviewImageSrc } from './media-preview-viewer';
 
 export interface MediaPreviewModalProps {
   item: MediaItemResponse | null;
+  /** Tenant subdomain, forwarded to the viewer for text preview. */
+  subdomain?: string | undefined;
   open: boolean;
   hasPrevious?: boolean | undefined;
   hasNext?: boolean | undefined;
@@ -85,6 +87,7 @@ export interface MediaPreviewModalProps {
 
 export function MediaPreviewModal({
   item,
+  subdomain,
   open,
   hasPrevious,
   hasNext,
@@ -169,6 +172,7 @@ export function MediaPreviewModal({
           <div className="grid min-h-0 flex-1 md:grid-cols-5">
             <MediaPreviewViewer
               item={item}
+              subdomain={subdomain}
               isBusy={isBusy}
               className="md:col-span-3"
               hasPrevious={hasPrevious}

@@ -3,7 +3,7 @@
 import React, { useState, useRef } from 'react';
 import Image from 'next/image';
 import type { MediaItemResponse } from '@fbuploadpro/contracts';
-import { CheckIcon, CircleAlertIcon, FilmIcon, ImageIcon, MoreVerticalIcon } from 'lucide-react';
+import { CheckIcon, CircleAlertIcon, FileTextIcon, FilmIcon, ImageIcon, MoreVerticalIcon } from 'lucide-react';
 
 import { Checkbox } from '@/components/shared/ui/checkbox';
 import {
@@ -49,10 +49,11 @@ export interface MediaAssetCardProps {
 interface MediaThumbnailProps {
   item: MediaItemResponse;
   isVideo: boolean;
+  isText: boolean;
   previewSrc: string | null;
 }
 
-function MediaThumbnail({ item, isVideo, previewSrc }: Readonly<MediaThumbnailProps>) {
+function MediaThumbnail({ item, isVideo, isText, previewSrc }: Readonly<MediaThumbnailProps>) {
   const [imgError, setImgError] = useState(false);
 
   if (previewSrc && !imgError) {
@@ -72,7 +73,9 @@ function MediaThumbnail({ item, isVideo, previewSrc }: Readonly<MediaThumbnailPr
 
   return (
     <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-subtle text-ink-dim">
-      {isVideo ? (
+      {isText ? (
+        <FileTextIcon className="size-7" aria-hidden />
+      ) : isVideo ? (
         <FilmIcon className="size-7" aria-hidden />
       ) : (
         <ImageIcon className="size-7" aria-hidden />
@@ -111,7 +114,12 @@ export function MediaAssetCard({
   const shiftKeyRef = useRef(false);
 
   const isVideo = item.mediaType === 'video';
-  const previewSrc = item.thumbnailUrl || (!isVideo ? item.url : null);
+  const isText = item.mediaType === 'text';
+  // Text tiles are document icons (spec 337): never feed the .txt
+  // URL to next/image.
+  const previewSrc = isText
+    ? null
+    : item.thumbnailUrl || (!isVideo ? item.url : null);
   const hasCaption = Boolean(item.captionText && item.captionText.trim().length > 0);
 
   return (
@@ -145,6 +153,7 @@ export function MediaAssetCard({
           <MediaThumbnail
             item={item}
             isVideo={isVideo}
+            isText={isText}
             previewSrc={previewSrc}
           />
         </button>
@@ -230,8 +239,16 @@ export function MediaAssetCard({
           </Menu>
         </div>
 
-        {/* Bottom-Right Aspect Ratio Badge */}
-        {item.aspectRatio && item.aspectRatio !== 'unknown' && (
+        {/* Bottom-Right badge: TXT for text files, aspect ratio else */}
+        {isText ? (
+          <div
+            data-testid={`media-txt-badge-${item.id}`}
+            className="pointer-events-none absolute right-1 bottom-1 rounded-xs border border-line bg-neutral-black/75 px-1.5 py-0.5 text-xs font-semibold text-neutral-white backdrop-blur-sm"
+          >
+            TXT
+          </div>
+        ) : null}
+        {!isText && item.aspectRatio && item.aspectRatio !== 'unknown' && (
           <div
             data-testid={`media-ratio-badge-${item.id}`}
             className="pointer-events-none absolute right-1 bottom-1 rounded-xs border border-line bg-neutral-black/75 px-1.5 py-0.5 text-xs font-semibold text-neutral-white tabular-nums backdrop-blur-sm"

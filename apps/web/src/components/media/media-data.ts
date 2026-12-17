@@ -125,6 +125,9 @@ export interface MediaListScope {
   folderId: string | 'unorganized' | null;
   search?: string | undefined;
   mediaType?: Exclude<MediaTypeFilterKey, 'all'> | undefined;
+  /** Exclude one type server-side (spec 337): the composer picker
+   *  lists the library minus text files. */
+  excludeMediaType?: Exclude<MediaTypeFilterKey, 'all'> | undefined;
   aspectRatio?: Exclude<AspectRatioFilterKey, 'all'> | undefined;
   captionStatus?: Exclude<CaptionStatusFilterKey, 'all'> | undefined;
   sortBy: 'created_at' | 'name' | 'file_size';
@@ -144,6 +147,8 @@ export interface MediaListViewState {
   aspectRatioFilter?: AspectRatioFilterKey | undefined;
   captionStatusFilter?: CaptionStatusFilterKey | undefined;
   sortOption: SortOptionKey;
+  /** Picker only (spec 337): text files never appear for posting. */
+  excludeText?: boolean | undefined;
 }
 
 export function buildMediaListScope(view: MediaListViewState): MediaListScope {
@@ -167,6 +172,7 @@ export function buildMediaListScope(view: MediaListViewState): MediaListScope {
       ? { aspectRatio: view.aspectRatioFilter }
       : {}),
     ...(captionFilter ? { captionStatus: captionFilter } : {}),
+    ...(view.excludeText ? { excludeMediaType: 'text' as const } : {}),
   };
   // Search looks across the whole library and ignores folder and
   // smart view (the historical semantics, now server-side).
@@ -236,6 +242,7 @@ async function fetchMediaListPage(
       folderId: scope.folderId ?? undefined,
       search: scope.search,
       mediaType: scope.mediaType,
+      excludeMediaType: scope.excludeMediaType,
       aspectRatio: scope.aspectRatio,
       captionStatus: scope.captionStatus,
       sortBy: scope.sortBy,

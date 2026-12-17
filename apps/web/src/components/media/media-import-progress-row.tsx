@@ -19,7 +19,7 @@
  */
 
 import React from 'react';
-import { CheckIcon, FilmIcon, ImageIcon, XIcon } from 'lucide-react';
+import { CheckIcon, FileTextIcon, FilmIcon, ImageIcon, XIcon } from 'lucide-react';
 
 import { Button } from '@/components/shared/ui/button';
 import { cn } from '@/lib/utils';
@@ -74,6 +74,8 @@ export function ImportProgressRow({
             />
           ) : item.mediaType === 'video' ? (
             <FilmIcon className="size-5 text-link" aria-hidden />
+          ) : item.mediaType === 'text' ? (
+            <FileTextIcon className="size-5 text-link" aria-hidden />
           ) : (
             <ImageIcon className="size-5 text-link" aria-hidden />
           )}

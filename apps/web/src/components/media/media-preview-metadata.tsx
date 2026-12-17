@@ -72,6 +72,7 @@ export function MediaPreviewMetadata({
   readOnly = false,
 }: Readonly<MediaPreviewMetadataProps>) {
   const isVideo = item.mediaType === 'video';
+  const isText = item.mediaType === 'text';
   const isBusy = isSaving || isDeleting;
   const fieldsDisabled = isBusy || readOnly;
 
@@ -80,11 +81,15 @@ export function MediaPreviewMetadata({
       <DialogTitle>Asset Details</DialogTitle>
 
       <div className="flex flex-col gap-2 border-b border-line pb-3">
-        <MetadataRow label="Type">{isVideo ? 'Video' : 'Image'}</MetadataRow>
-        <MetadataRow label="Size">{formatBytes(item.fileSize)}</MetadataRow>
-        <MetadataRow label="Aspect ratio">
-          {item.aspectRatio && item.aspectRatio !== 'unknown' ? item.aspectRatio : '—'}
+        <MetadataRow label="Type">
+          {isText ? 'Text' : isVideo ? 'Video' : 'Image'}
         </MetadataRow>
+        <MetadataRow label="Size">{formatBytes(item.fileSize)}</MetadataRow>
+        {isText ? null : (
+          <MetadataRow label="Aspect ratio">
+            {item.aspectRatio && item.aspectRatio !== 'unknown' ? item.aspectRatio : '—'}
+          </MetadataRow>
+        )}
         {isVideo ? (
           <MetadataRow label="Duration">
             {formatDuration(item.durationSeconds) || '—'}

@@ -19,7 +19,7 @@
 
 import React, { useState } from 'react';
 import type { MediaFolder } from '@fbuploadpro/contracts';
-import { FilmIcon, FolderIcon, ImageIcon, XIcon } from 'lucide-react';
+import { FileTextIcon, FilmIcon, FolderIcon, ImageIcon, XIcon } from 'lucide-react';
 
 import { Button } from '@/components/shared/ui/button';
 import {
@@ -66,7 +66,7 @@ export function ImportStagingHeader({
           {destinationFolderName}
         </p>
         <p className="m-0 text-metadata text-ink-dim">
-          Images and videos up to 500 MB each.
+          Images, videos and text files up to 500 MB each.
         </p>
       </div>
 
@@ -159,6 +159,8 @@ export function ImportStagingRow({
             />
           ) : item.mediaType === 'video' ? (
             <FilmIcon className="size-5 text-link" aria-hidden />
+          ) : item.mediaType === 'text' ? (
+            <FileTextIcon className="size-5 text-link" aria-hidden />
           ) : (
             <ImageIcon className="size-5 text-link" aria-hidden />
           )}

@@ -3,11 +3,11 @@
 export const MAX_CONCURRENT_UPLOADS = 3;
 export const MAX_FILE_SIZE_BYTES = 500 * 1024 * 1024; // 500 MB
 
-import { AllowedMediaMimeTypes } from '@fbuploadpro/contracts';
+import { AllowedLibraryMimeTypes } from '@fbuploadpro/contracts';
 import type { ImportQueueItem } from './media-types';
 
 /** The contracts tuple widened once, so membership checks stay typed. */
-const ALLOWED_MIME_TYPES: readonly string[] = AllowedMediaMimeTypes;
+const ALLOWED_MIME_TYPES: readonly string[] = AllowedLibraryMimeTypes;
 
 const EXTENSION_TO_MIME: Record<string, string> = {
   mp4: 'video/mp4',
@@ -17,6 +17,7 @@ const EXTENSION_TO_MIME: Record<string, string> = {
   jpeg: 'image/jpeg',
   png: 'image/png',
   webp: 'image/webp',
+  txt: 'text/plain',
 };
 
 export function resolveMimeType(file: File): string {
@@ -27,7 +28,10 @@ export function resolveMimeType(file: File): string {
   return EXTENSION_TO_MIME[ext] || '';
 }
 
-export function resolveMediaType(mimeType: string): 'video' | 'image' {
+export function resolveMediaType(
+  mimeType: string
+): 'video' | 'image' | 'text' {
+  if (mimeType === 'text/plain') return 'text';
   return mimeType.startsWith('video/') ? 'video' : 'image';
 }
 
@@ -43,9 +47,12 @@ export function classifyAspectRatio(width: number, height: number): string {
 
 export async function generateThumbnailBlob(
   file: File,
-  mediaType: 'video' | 'image'
+  mediaType: 'video' | 'image' | 'text'
 ): Promise<{ blob: Blob | null; width: number | null; height: number | null; duration: number | null }> {
   const fallback = { blob: null, width: null, height: null, duration: null };
+  // Text files have no thumbnail or metadata probe (spec 337): the
+  // tile is a document icon and the row confirms bare by design.
+  if (mediaType === 'text') return fallback;
   if (typeof window === 'undefined') return fallback;
 
   return new Promise((resolve) => {

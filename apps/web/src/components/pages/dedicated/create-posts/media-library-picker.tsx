@@ -153,7 +153,11 @@ import type {
   MediaViewMode,
   SortOptionKey,
 } from '@/components/media/media-types';
-import { toComposerMedia } from './create-posts-types';
+import {
+  isPostableMediaItem,
+  toComposerMedia,
+  type PostableMediaItem,
+} from './create-posts-types';
 import { ComposerStagedUpload } from './composer-staged-upload';
 
 /**
@@ -343,7 +347,8 @@ export function MediaLibraryPicker({
   const [captionStatusFilter, setCaptionStatusFilter] =
     React.useState<CaptionStatusFilterKey>('all');
   const [sortOption, setSortOption] = React.useState<SortOptionKey>('created_at:desc');
-  const [previewItem, setPreviewItem] = React.useState<MediaItemResponse | null>(null);
+  const [previewItem, setPreviewItem] =
+    React.useState<PostableMediaItem<MediaItemResponse> | null>(null);
   // Selection survives folder navigation (spec 335): with scoped
   // paging the loaded items are only the current view, so every
   // ticked library item is remembered here for confirm resolution.
@@ -377,6 +382,9 @@ export function MediaLibraryPicker({
         aspectRatioFilter,
         captionStatusFilter,
         sortOption,
+        // Text files are Media Library only (spec 337): excluded
+        // server-side so paging totals match what can be picked.
+        excludeText: true,
       }),
     [
       currentFolderId,
@@ -393,8 +401,13 @@ export function MediaLibraryPicker({
     () => foldersQuery.data ?? [],
     [foldersQuery.data]
   );
-  const mediaItems = React.useMemo<MediaItemResponse[]>(
-    () => flattenMediaPages(itemsQuery.data),
+  const mediaItems = React.useMemo<
+    PostableMediaItem<MediaItemResponse>[]
+  >(
+    // Server scope already excludes text; the filter is the
+    // type-level backstop so a text row can never be converted
+    // into composer media.
+    () => flattenMediaPages(itemsQuery.data).filter(isPostableMediaItem),
     [itemsQuery.data]
   );
   const scopeTotal = mediaScopeTotal(itemsQuery.data);
@@ -418,7 +431,9 @@ export function MediaLibraryPicker({
   const effectiveMulti = mode === 'multi' || isAttach;
   const mediaTypeById = React.useMemo(() => {
     const map = new Map<string, 'image' | 'video'>();
-    selectedItemsById.forEach((item) => map.set(item.id, item.mediaType));
+    selectedItemsById.forEach((item) => {
+      if (isPostableMediaItem(item)) map.set(item.id, item.mediaType);
+    });
     mediaItems.forEach((item) => map.set(item.id, item.mediaType));
     uploadedItems.forEach((item) => map.set(item.id, item.mediaType));
     return map;
@@ -756,12 +771,11 @@ export function MediaLibraryPicker({
     rememberSelected(displayedMediaItems);
   }, [displayedMediaItems, rememberSelected]);
 
-  const handlePreview = React.useCallback(
-    (item: MediaItemResponse) => {
-      setPreviewItem(item);
-    },
-    []
-  );
+  const handlePreview = React.useCallback((item: MediaItemResponse) => {
+    // Text never previews for posting (spec 337); the scope already
+    // excludes it, this is the backstop.
+    if (isPostableMediaItem(item)) setPreviewItem(item);
+  }, []);
 
   // While the import modal has live uploads, the picker must not
   // close under it — dismissal would unmount the modal and strand
@@ -879,6 +893,15 @@ export function MediaLibraryPicker({
 
   const handleImportSuccess = React.useCallback(
     (item: MediaItemResponse) => {
+      // Text files are Media Library only (spec 337): the upload
+      // landed in the library, but it can never attach to a post.
+      if (!isPostableMediaItem(item)) {
+        pendingInvalidationRef.current = true;
+        setSelectionMessage(
+          'Text files are saved to your Media Library and can\'t be attached to a post.'
+        );
+        return;
+      }
       const media = toComposerMedia(item);
       // P12: show the new file in the Library tab at once with an
       // optimistic cache insert; the full refetch is deferred until
@@ -1041,7 +1064,7 @@ export function MediaLibraryPicker({
   const allSelected = React.useMemo(() => {
     const byId = new Map<string, ComposerMedia>();
     selectedItemsById.forEach((item) => {
-      if (selectedIds.includes(item.id)) {
+      if (selectedIds.includes(item.id) && isPostableMediaItem(item)) {
         byId.set(item.id, toComposerMedia(item));
       }
     });
@@ -1059,9 +1082,11 @@ export function MediaLibraryPicker({
   // order), resolved against library + uploaded items alike.
   const orderedSelected = React.useMemo(() => {
     const byId = new Map<string, ComposerMedia>();
-    selectedItemsById.forEach((item) =>
-      byId.set(item.id, toComposerMedia(item))
-    );
+    selectedItemsById.forEach((item) => {
+      if (isPostableMediaItem(item)) {
+        byId.set(item.id, toComposerMedia(item));
+      }
+    });
     mediaItems.map(toComposerMedia).forEach((item) => byId.set(item.id, item));
     uploadedItems.forEach((item) => byId.set(item.id, item));
     return selectedIds
@@ -1372,7 +1397,9 @@ export function MediaLibraryPicker({
                   label="Type:"
                   displayValue={MEDIA_TYPE_LABELS[mediaTypeFilter]}
                   isActive={mediaTypeFilter !== 'all'}
-                  options={TYPE_DROPDOWN_OPTIONS}
+                  options={TYPE_DROPDOWN_OPTIONS.filter(
+                    (option) => option.key !== 'text'
+                  )}
                   selectedKey={mediaTypeFilter}
                   optionTestIdPrefix="type"
                   onSelect={setMediaTypeFilter}
@@ -2117,6 +2144,7 @@ export function MediaLibraryPicker({
         {previewItem && (
           <MediaPreviewModal
             item={previewItem}
+            subdomain={subdomain}
             open={previewItem !== null}
             readOnlyMetadata
             onOpenChange={(next) => {
