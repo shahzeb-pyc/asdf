@@ -329,6 +329,54 @@ describe('Media Upload Confirmation (POST /api/tenant/[subdomain]/media/confirm)
       `https://media.fbuploadpro.com/users/${userId}/media/${mediaId}/video.mp4`
     );
   });
+  it('answers 500 when the parallel quota read fails after verification (spec 332)', async () => {
+    const captured = { params: [] as any[] };
+    const res = await handleConfirmUpload(
+      makeRequest(validBody()),
+      'acme',
+      makeEchoDb(captured) as DatabaseClient,
+      makeVerifier({ contentLength: 1024, contentType: 'video/mp4' }),
+      async () => {
+        throw new Error('quota read failed');
+      }
+    );
+    expect(res.status).toBe(500);
+  });
+
+  it('keeps 400 precedence when verification fails and the quota read also fails (spec 332)', async () => {
+    const captured = { params: [] as any[] };
+    const res = await handleConfirmUpload(
+      makeRequest(validBody()),
+      'acme',
+      makeEchoDb(captured) as DatabaseClient,
+      makeVerifier(null),
+      async () => {
+        throw new Error('quota read failed');
+      }
+    );
+    expect(res.status).toBe(400);
+  });
+
+  it('refuses over-quota and no-quota confirms from the parallel quota read (spec 332)', async () => {
+    const captured = { params: [] as any[] };
+    const over = await handleConfirmUpload(
+      makeRequest(validBody()),
+      'acme',
+      makeEchoDb(captured) as DatabaseClient,
+      makeVerifier({ contentLength: 1024, contentType: 'video/mp4' }),
+      async () => ({ quotaBytes: 1024, usedBytes: 1024 })
+    );
+    expect(over.status).toBe(413);
+    const noQuota = await handleConfirmUpload(
+      makeRequest(validBody()),
+      'acme',
+      makeEchoDb(captured) as DatabaseClient,
+      makeVerifier({ contentLength: 1024, contentType: 'video/mp4' }),
+      async () => ({ quotaBytes: 0, usedBytes: 0 })
+    );
+    expect(noQuota.status).toBe(403);
+  });
+
 });
 
 describe('createDefaultMediaStorageVerifier (spec 273, spec 285)', () => {

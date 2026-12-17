@@ -152,6 +152,7 @@ class FakeSupabase {
   periodQueries = 0;
   mediaQueries = 0;
   usageRpcCalls = 0;
+  usageRpcError = false;
 
   constructor(
     private readonly periods: Row[],
@@ -175,6 +176,7 @@ class FakeSupabase {
       return { data: null, error: { code: 'PGRST202' } };
     }
     this.usageRpcCalls += 1;
+    if (this.usageRpcError) return { data: null, error: { code: 'DBERR' } };
     const total = this.media
       .filter((row) => row.user_id === args.p_user_id)
       .reduce((sum, row) => sum + Number(row.file_size ?? 0), 0);
@@ -278,6 +280,15 @@ describe('getStorageQuotaState with a passed-in period (R2)', () => {
     expect(client.periodQueries).toBe(0);
     expect(client.usageRpcCalls).toBe(1);
     expect(client.mediaQueries).toBe(0);
+  });
+
+  it('a usage RPC failure throws instead of failing the quota open (spec 332)', async () => {
+    const client = new FakeSupabase([periodRow()], mediaRows([10]));
+    client.usageRpcError = true;
+
+    await expect(
+      getStorageQuotaState(client.asClient(), USER_ID, { period: periodObject() })
+    ).rejects.toThrow('Media usage could not be checked');
   });
 
   it('omitting the period keeps the old behaviour: the period is read fresh', async () => {

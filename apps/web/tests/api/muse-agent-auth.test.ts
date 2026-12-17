@@ -442,6 +442,38 @@ describe('parseBearerKey through resolveTenantSession', () => {
     expect(errorSpy).toHaveBeenCalled();
   });
 
+  it('maps an unreadable RPC result and an RPC throw to 503 (spec 332)', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const key = seedKey(store, USER_ID);
+    const unreadable = {
+      from: (db as { from: unknown }).from,
+      rpc: async () => ({ data: [{ outcome: 'ok' }], error: null }),
+    };
+    expect(
+      await statusOf(
+        await resolveTenantSession(bearerRequest(`Bearer ${key}`), SUBDOMAIN, {
+          allowAgentKey: true,
+          dbClient: unreadable,
+        })
+      )
+    ).toBe(503);
+    const throwing = {
+      from: (db as { from: unknown }).from,
+      rpc: async () => {
+        throw new Error('connection reset');
+      },
+    };
+    expect(
+      await statusOf(
+        await resolveTenantSession(bearerRequest(`Bearer ${key}`), SUBDOMAIN, {
+          allowAgentKey: true,
+          dbClient: throwing,
+        })
+      )
+    ).toBe(503);
+    expect(errorSpy).toHaveBeenCalled();
+  });
+
   it('does not try a Bearer key when allowAgentKey is false', async () => {
     const key = seedKey(store, USER_ID);
     const res = await resolveTenantSession(bearerRequest(`Bearer ${key}`), SUBDOMAIN, {
