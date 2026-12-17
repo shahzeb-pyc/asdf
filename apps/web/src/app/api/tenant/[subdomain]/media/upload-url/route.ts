@@ -1,35 +1,19 @@
 import { type NextRequest, NextResponse } from 'next/server';
-import { randomUUID } from 'node:crypto';
 import {
   UploadUrlRequestSchema,
-  UploadUrlResponseSchema,
   type IStorageService,
 } from '@fbuploadpro/contracts';
 import { resolveTenantSession } from '@/lib/agent-auth';
 import { getStorageService } from '../../../../../../lib/storage';
 import { bodyTooLargeResponse, enforceIpRateLimit, readJsonBody } from '@/lib/request-body';
-import { getSupabaseAdminClient } from '@/lib/auth/clients';
+import { checkStorageQuota } from '@/lib/billing/storage-quota';
 import {
-  checkStorageQuota,
-  getStorageQuotaState,
-  type StorageQuotaState,
-} from '@/lib/billing/storage-quota';
+  defaultUploadQuotaState,
+  mintUploadUrls,
+  type UploadQuotaStateProvider,
+} from '../upload-lib';
 
-/**
- * Quota-state provider seam, mirroring the confirm route's storage
- * verifier: production resolves the admin client and enforces the
- * plan's storage quota; tests inject a fake. When no client resolves
- * (test harnesses without a database), the check is skipped — in
- * production the admin client is always configured, so the skip is
- * unreachable there.
- */
-export type UploadUrlQuotaStateProvider = (userId: string) => Promise<StorageQuotaState | null>;
-
-async function defaultQuotaState(userId: string): Promise<StorageQuotaState | null> {
-  const client = getSupabaseAdminClient();
-  if (!client) return null;
-  return getStorageQuotaState(client, userId);
-}
+export type UploadUrlQuotaStateProvider = UploadQuotaStateProvider;
 
 export async function handleCreateUploadUrl(
   request: NextRequest,
@@ -71,7 +55,7 @@ export async function handleCreateUploadUrl(
   // Library uploads keep the gate exactly as before.
   if (body.purpose !== 'post-staging') {
     try {
-      const quotaState = await (quotaStateProvider ?? defaultQuotaState)(session.userId);
+      const quotaState = await (quotaStateProvider ?? defaultUploadQuotaState)(session.userId);
       // Admins are never storage-gated (audit fix 2026-11-01).
       if (quotaState && session.role !== 'admin') {
         const check = checkStorageQuota(quotaState, body.fileSize);
@@ -90,61 +74,10 @@ export async function handleCreateUploadUrl(
     }
   }
 
-  // 4. Build isolated object keys
-  const normalizedFileName = body.fileName.normalize('NFKC');
-  let sanitizedFileName = normalizedFileName
-    .replaceAll(/[/\\]/g, '_')
-    .replace(/[^\p{L}\p{N}._-]/gu, '_')
-    .replace(/^_+/, '');
-
-  if (!sanitizedFileName || sanitizedFileName === '.' || sanitizedFileName.startsWith('.')) {
-    const ext = body.mimeType.startsWith('image/') ? '.jpg' : '.mp4';
-    sanitizedFileName = `upload_${Date.now()}${ext}`;
-  }
-
-  const mediaId = randomUUID();
-  // Purpose selects the key prefix; 'library' is the historical
-  // default and keeps this route's behaviour exactly. 'post-staging'
-  // mints composer staged keys — bytes that belong to a post, never
-  // to the library (the confirm route only accepts the library
-  // prefix, so a staging key can never be confirmed into it).
-  const mediaKey =
-    body.purpose === 'post-staging'
-      ? `users/${session.userId}/post-staging/${mediaId}/${sanitizedFileName}`
-      : `users/${session.userId}/media/${mediaId}/${sanitizedFileName}`;
-  const thumbnailExt = body.thumbnailMimeType === 'image/jpeg' ? 'jpeg' : 'webp';
-  const thumbnailKey =
-    body.purpose === 'post-staging'
-      ? `users/${session.userId}/post-staging/${mediaId}/thumbnail.${thumbnailExt}`
-      : `users/${session.userId}/thumbnails/${mediaId}.${thumbnailExt}`;
-
-  // 6. Generate presigned PUT URLs via storage service
+  // 4-6. Build isolated object keys and presign both PUTs (shared
+  // with the batch mint route, spec 333).
   const storage = storageService ?? getStorageService();
-  const expiresInSeconds = 900;
-
-  const [mediaResult, thumbnailResult] = await Promise.all([
-    storage.getPresignedUploadUrl({
-      key: mediaKey,
-      contentType: body.mimeType,
-      expiresInSeconds,
-    }),
-    storage.getPresignedUploadUrl({
-      key: thumbnailKey,
-      contentType: body.thumbnailMimeType,
-      expiresInSeconds,
-    }),
-  ]);
-
-  const responsePayload = UploadUrlResponseSchema.parse({
-    mediaId,
-    mediaKey,
-    mediaUploadUrl: mediaResult.uploadUrl,
-    thumbnailKey,
-    thumbnailUploadUrl: thumbnailResult.uploadUrl,
-    publicMediaUrl: mediaResult.publicUrl,
-    publicThumbnailUrl: thumbnailResult.publicUrl,
-    expiresInSeconds,
-  });
+  const responsePayload = await mintUploadUrls(storage, session.userId, body);
 
   return NextResponse.json(responsePayload);
 }

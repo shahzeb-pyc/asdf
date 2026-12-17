@@ -1,97 +1,35 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import {
-  type DatabaseMediaItemRow,
   ConfirmUploadRequestSchema,
   deriveDefaultCaptionFromFilename,
-  MediaItemResponseSchema,
   type DatabaseClient,
 } from '@fbuploadpro/contracts';
 import { resolveTenantSession } from '@/lib/agent-auth';
 import { getSupabaseAdminClient } from '@/lib/auth/clients';
 import { logServerError, trackServerEvent } from '@/lib/server-analytics';
-import {
-  checkStorageQuota,
-  getStorageQuotaState,
-  type StorageQuotaState,
-} from '@/lib/billing/storage-quota';
-import { encodeStorageKey, getStorageService, trimTrailingSlashes } from '../../../../../../lib/storage';
-import { createS3FetchTransport } from '@/lib/storage-signed-fetch';
+import { checkStorageQuota, type StorageQuotaState } from '@/lib/billing/storage-quota';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import {
+  createDefaultMediaStorageVerifier,
+  defaultConfirmQuotaState,
+  fetchMediaItemsByIds,
+  insertMediaItemsIgnoreConflicts,
+  mediaRowToResponse,
+  MediaDatabaseUnavailableError,
+  UPLOAD_VERIFICATION_FAILED_MESSAGE,
+  isOwnedMediaStorageKey,
+  validateConfirmStorageKeys,
+  type MediaInsertRow,
+  type MediaItemRow,
+  type MediaStorageVerifier,
+  type UploadQuotaStateProvider,
+} from '../upload-lib';
 
-/** Media row as the handlers consume it (spec 137 §3.7): the contracts
- * row minus workspace_id (not projected by these selects), plus the
- * width/height columns the contracts type does not model yet. */
-type MediaItemRow = Omit<DatabaseMediaItemRow, 'workspace_id'> & {
-  width: number | null;
-  height: number | null;
-};
-
-/**
- * Server-side view of an object already uploaded to storage (spec 139).
- *
- * The shared storage service (`IStorageService`) has no head-object
- * operation, so confirmation verifies existence through this narrow
- * interface instead: the production implementation below issues a
- * signed-fetch ranged GET against the ACTIVE WRITE backend (spec 259:
- * B2 when configured, else R2) — the AWS SDK's live HeadObject fails
- * from this worker (spec 273), and the signed-fetch HEAD fails too
- * (B2 answers 403 from this worker, spec 285), so verification is a
- * GET with `Range: bytes=0-0` over plain `fetch` with SigV4 signing,
- * and tests inject a fake verifier or stub `fetch`. Only the metadata
- * the confirm step is allowed to trust is exposed.
- */
-export interface StorageObjectMetadata {
-  contentLength: number;
-  contentType?: string | undefined;
-}
-
-export interface MediaStorageVerifier {
-  /** Resolves to the object's metadata, or `null` when it does not exist. */
-  verifyObject(key: string): Promise<StorageObjectMetadata | null>;
-  /** Derives the stored public URL for a key, exactly as upload-url does. */
-  getPublicUrl(key: string): string;
-}
-
-export function createDefaultMediaStorageVerifier(): MediaStorageVerifier {
-  const resolved = createS3FetchTransport();
-  if (resolved) {
-    const { transport, publicUrl } = resolved;
-    // Public URL construction matches the storage providers exactly
-    // (same helper, same per-segment key encoding).
-    return {
-      verifyObject(key: string) {
-        return transport.verifyObject(key);
-      },
-      getPublicUrl: (key: string) =>
-        `${trimTrailingSlashes(publicUrl)}/${encodeStorageKey(key.replace(/^\/+/, ''))}`,
-    };
-  }
-
-  // No storage backend configured: outside production this resolves to the shared
-  // mock storage provider, whose uploaded-object registry is the record
-  // of what was actually uploaded. In production getStorageService()
-  // throws, which the caller turns into a generic failure — an upload
-  // is never confirmed without verification.
-  const storage = getStorageService();
-  return {
-    verifyObject(key: string) {
-      const uploadedObjects = (
-        storage as unknown as {
-          uploadedObjects?: Map<string, { contentType: string; byteLength: number }>;
-        }
-      ).uploadedObjects;
-      const entry = uploadedObjects?.get(key);
-      if (!entry) {
-        return Promise.resolve(null);
-      }
-      return Promise.resolve({
-        contentLength: entry.byteLength,
-        contentType: entry.contentType,
-      });
-    },
-    getPublicUrl: (key: string) => storage.getPublicUrl(key),
-  };
-}
+export {
+  createDefaultMediaStorageVerifier,
+  type MediaStorageVerifier,
+  type StorageObjectMetadata,
+} from '../upload-lib';
 
 function uploadVerificationFailed(): NextResponse {
   // One plain-language message for every verification failure: it does
@@ -99,7 +37,7 @@ function uploadVerificationFailed(): NextResponse {
   return NextResponse.json(
     {
       error: 'INVALID_REQUEST',
-      message: 'We could not verify this upload. Please try uploading the file again.',
+      message: UPLOAD_VERIFICATION_FAILED_MESSAGE,
     },
     { status: 400 }
   );
@@ -113,22 +51,7 @@ function uploadVerificationFailed(): NextResponse {
  * production a client always resolves, so the skip is unreachable
  * there.
  */
-export type ConfirmQuotaStateProvider = (userId: string) => Promise<StorageQuotaState | null>;
-
-async function defaultConfirmQuotaState(
-  dbClient: DatabaseClient | SupabaseClient | undefined,
-  userId: string
-): Promise<StorageQuotaState | null> {
-  if (dbClient && 'from' in dbClient && typeof dbClient.from === 'function') {
-    return getStorageQuotaState(dbClient as SupabaseClient, userId);
-  }
-  if (dbClient && 'query' in dbClient && typeof dbClient.query === 'function') {
-    return getStorageQuotaState(dbClient as DatabaseClient, userId);
-  }
-  const admin = getSupabaseAdminClient();
-  if (!admin) return null;
-  return getStorageQuotaState(admin, userId);
-}
+export type ConfirmQuotaStateProvider = UploadQuotaStateProvider;
 
 export async function handleConfirmUpload(
   request: NextRequest,
@@ -178,21 +101,12 @@ export async function handleConfirmUpload(
   //
   // The ownership check runs before the existence check so a key that
   // belongs to someone else is never even probed in storage.
-  const expectedMediaKeyPrefix = `users/${session.userId}/media/${body.mediaId}/`;
-  if (!body.storageKey.startsWith(expectedMediaKeyPrefix)) {
-    return uploadVerificationFailed();
-  }
-  const uploadedFileName = body.storageKey.slice(expectedMediaKeyPrefix.length);
-  if (
-    uploadedFileName.length === 0 ||
-    uploadedFileName.includes('/') ||
-    uploadedFileName.includes('\\')
-  ) {
+  if (!isOwnedMediaStorageKey(session.userId, body.mediaId, body.storageKey)) {
     return uploadVerificationFailed();
   }
 
   let verifier: MediaStorageVerifier;
-  let objectMetadata: StorageObjectMetadata | null;
+  let objectMetadata: Awaited<ReturnType<MediaStorageVerifier['verifyObject']>>;
   // Assigned inside the try below before verifyObject runs; every
   // path that reaches the quota verdict has passed that assignment
   // (the catch and the thumbnail-key refusal both return first).
@@ -201,24 +115,17 @@ export async function handleConfirmUpload(
     | { state?: undefined; error: unknown }
   >;
   let verifiedUrl: string;
-  let verifiedThumbnailKey: string | null = null;
-  let verifiedThumbnailUrl: string | null = null;
+  let verifiedThumbnailKey: string | null;
+  let verifiedThumbnailUrl: string | null;
   try {
     verifier = storageVerifier ?? createDefaultMediaStorageVerifier();
 
-    if (body.thumbnailKey) {
-      // Thumbnails are minted by upload-url under the same user's
-      // thumbnails prefix for this media item; the stored thumbnail URL
-      // is derived from that key, never taken from the request. (The
-      // thumbnail itself stays best-effort, so it is not head-checked —
-      // only the main media object is.)
-      const expectedThumbnailKeyPrefix = `users/${session.userId}/thumbnails/${body.mediaId}.`;
-      if (!body.thumbnailKey.startsWith(expectedThumbnailKeyPrefix)) {
-        return uploadVerificationFailed();
-      }
-      verifiedThumbnailKey = body.thumbnailKey;
-      verifiedThumbnailUrl = verifier.getPublicUrl(body.thumbnailKey);
+    const validatedKeys = validateConfirmStorageKeys(session.userId, body, verifier);
+    if (!validatedKeys) {
+      return uploadVerificationFailed();
     }
+    verifiedThumbnailKey = validatedKeys.thumbnailKey;
+    verifiedThumbnailUrl = validatedKeys.thumbnailUrl;
 
     // Spec 332: the quota read is independent of storage
     // verification, so it runs alongside verifyObject instead of
@@ -296,134 +203,51 @@ export async function handleConfirmUpload(
   }
 
   try {
-    let insertedRow: MediaItemRow;
+    const insertRow: MediaInsertRow = {
+      id: body.mediaId,
+      user_id: session.userId,
+      folder_id: body.folderId ?? null,
+      name: body.name,
+      file_size: verifiedFileSize,
+      mime_type: verifiedMimeType,
+      media_type: body.mediaType,
+      storage_key: body.storageKey,
+      url: verifiedUrl,
+      thumbnail_key: verifiedThumbnailKey,
+      thumbnail_url: verifiedThumbnailUrl,
+      duration_seconds: body.durationSeconds ?? null,
+      aspect_ratio: body.aspectRatio ?? 'unknown',
+      caption_text: resolvedCaptionText,
+      width: body.width ?? null,
+      height: body.height ?? null,
+    };
 
-    if (
-      dbClient &&
-      (('query' in dbClient && typeof (dbClient as unknown as Record<string, unknown>).query === 'function') ||
-        ('withTransaction' in dbClient && typeof (dbClient as unknown as Record<string, unknown>).withTransaction === 'function'))
-    ) {
-      const executeInsert = async (tx: {
-        query: (sql: string, params?: unknown[]) => Promise<{ rows: MediaItemRow[]; rowCount?: number }>;
-      }) => {
-        const insertRes = await tx.query(
-          `INSERT INTO media_items (
-             id, user_id, folder_id, name, file_size, mime_type, media_type,
-             storage_key, url, thumbnail_key, thumbnail_url, duration_seconds,
-             aspect_ratio, caption_text, width, height, created_at, updated_at
-           ) VALUES (
-             $1, $2, $3, $4, $5, $6, $7,
-             $8, $9, $10, $11, $12,
-             $13, $14, $15, $16, now(), now()
-           )
-           RETURNING *`,
-          [
-            body.mediaId,
-            session.userId,
-            body.folderId ?? null,
-            body.name,
-            verifiedFileSize,
-            verifiedMimeType,
-            body.mediaType,
-            body.storageKey,
-            verifiedUrl,
-            verifiedThumbnailKey,
-            verifiedThumbnailUrl,
-            body.durationSeconds ?? null,
-            body.aspectRatio ?? 'unknown',
-            resolvedCaptionText,
-            body.width ?? null,
-            body.height ?? null,
-          ]
-        );
-
-        return insertRes.rows[0];
-      };
-
-      if (typeof dbClient.withTransaction === 'function') {
-        insertedRow = await dbClient.withTransaction(executeInsert);
-      } else {
-        insertedRow = await executeInsert({
-          query: async (sql, params) => {
-            const rows = await dbClient.query<MediaItemRow>(sql, params);
-            return { rows, rowCount: rows.length };
-          },
-        });
-      }
-    } else {
-      const supabase = (dbClient && 'from' in dbClient ? dbClient : getSupabaseAdminClient()) as SupabaseClient | null;
-      if (!supabase) {
-        return NextResponse.json({ error: 'Database service unavailable' }, { status: 500 });
-      }
-
-      const { data, error } = await supabase
-        .from('media_items')
-        .insert({
-          id: body.mediaId,
-          user_id: session.userId,
-          folder_id: body.folderId ?? null,
-          name: body.name,
-          file_size: verifiedFileSize,
-          mime_type: verifiedMimeType,
-          media_type: body.mediaType,
-          storage_key: body.storageKey,
-          url: verifiedUrl,
-          thumbnail_key: verifiedThumbnailKey,
-          thumbnail_url: verifiedThumbnailUrl,
-          duration_seconds: body.durationSeconds ?? null,
-          aspect_ratio: body.aspectRatio ?? 'unknown',
-          caption_text: resolvedCaptionText,
-          width: body.width ?? null,
-          height: body.height ?? null,
-        })
-        .select()
-        .single();
-
-      if (error || !data) {
+    // Idempotent insert (spec 333, shared with batch confirm): a
+    // re-confirm of an already-landed mediaId returns the existing
+    // row instead of a 500. A row owned by someone else is never
+    // revealed — that answers the generic failure.
+    const insertedRows = await insertMediaItemsIgnoreConflicts(dbClient, [insertRow]);
+    let insertedRow: MediaItemRow | undefined = insertedRows[0];
+    const isNewRow = insertedRow !== undefined;
+    if (!insertedRow) {
+      const existingRows = await fetchMediaItemsByIds(dbClient, [body.mediaId]);
+      insertedRow = existingRows[0];
+      if (!insertedRow || insertedRow.user_id !== session.userId) {
         return NextResponse.json(
           { error: 'INTERNAL_ERROR', message: 'Failed to confirm media upload' },
           { status: 500 }
         );
       }
-
-      insertedRow = data;
     }
 
-    const responsePayload = MediaItemResponseSchema.parse({
-      id: insertedRow.id,
-      userId: insertedRow.user_id,
-      folderId: insertedRow.folder_id ?? null,
-      name: insertedRow.name,
-      fileSize: Number(insertedRow.file_size),
-      mimeType: insertedRow.mime_type,
-      mediaType: insertedRow.media_type,
-      storageKey: insertedRow.storage_key,
-      url: insertedRow.url,
-      thumbnailKey: insertedRow.thumbnail_key ?? null,
-      thumbnailUrl: insertedRow.thumbnail_url ?? null,
-      durationSeconds:
-        insertedRow.duration_seconds !== null && insertedRow.duration_seconds !== undefined
-          ? Number(insertedRow.duration_seconds)
-          : null,
-      aspectRatio: insertedRow.aspect_ratio ?? 'unknown',
-      captionText: insertedRow.caption_text ?? null,
-      width:
-        insertedRow.width !== null && insertedRow.width !== undefined
-          ? Number(insertedRow.width)
-          : null,
-      height:
-        insertedRow.height !== null && insertedRow.height !== undefined
-          ? Number(insertedRow.height)
-          : null,
-      createdAt: new Date(insertedRow.created_at).toISOString(),
-      updatedAt: new Date(insertedRow.updated_at).toISOString(),
-    });
+    const responsePayload = mediaRowToResponse(insertedRow);
 
     // Muse activity: only for uploads that arrived with an agent
     // key, written server-side from the confirmed row — never from
     // a client claim. A failed activity write is logged loudly but
-    // does not undo the upload itself (audit, not the upload).
-    if (agentKeyId) {
+    // does not undo the upload itself (audit, not the upload). A
+    // re-confirm writes no second activity row.
+    if (agentKeyId && isNewRow) {
       try {
         const activityClient = (
           dbClient && 'from' in dbClient ? dbClient : getSupabaseAdminClient()
@@ -458,12 +282,17 @@ export async function handleConfirmUpload(
 
     // Analytics: the media row landed. Fire-and-forget — never blocks
     // the response.
-    void trackServerEvent('media_uploaded', session.userId, {
-      media_type: body.mediaType,
-    });
+    if (isNewRow) {
+      void trackServerEvent('media_uploaded', session.userId, {
+        media_type: body.mediaType,
+      });
+    }
 
     return NextResponse.json(responsePayload, { status: 201 });
   } catch (err) {
+    if (err instanceof MediaDatabaseUnavailableError) {
+      return NextResponse.json({ error: 'Database service unavailable' }, { status: 500 });
+    }
     logServerError('[media/confirm] Failed to confirm media upload', err, {
       source: 'media-confirm',
       subdomain,
