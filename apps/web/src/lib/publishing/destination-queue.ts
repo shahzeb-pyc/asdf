@@ -309,6 +309,19 @@ export function toUnifiedQueueItemView(
   mediaById: Map<string, DestinationQueueMediaRow>
 ): UnifiedQueueItem {
   const mediaRow = row.media_item_id ? mediaById.get(row.media_item_id) : undefined;
+  // Fail loud (spec 337): a library text file can never be post
+  // media. Coercing an unknown type to 'image' would render a .txt
+  // as a photo in the queue; refuse instead so the bad link is
+  // visible and fixable.
+  if (
+    mediaRow &&
+    mediaRow.media_type !== 'video' &&
+    mediaRow.media_type !== 'image'
+  ) {
+    throw new Error(
+      `Queue item ${row.id} references media ${mediaRow.id} of type ${mediaRow.media_type}, which cannot be posted`
+    );
+  }
   const media: UnifiedQueueItem['media'] = mediaRow
     ? {
         name: mediaRow.name,

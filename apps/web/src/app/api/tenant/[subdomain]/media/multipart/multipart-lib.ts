@@ -126,7 +126,11 @@ export function sanitizeMultipartFileName(
     sanitizedFileName === '.' ||
     sanitizedFileName.startsWith('.')
   ) {
-    const ext = mimeType.startsWith('image/') ? '.jpg' : '.mp4';
+    const ext = mimeType.startsWith('image/')
+      ? '.jpg'
+      : mimeType === 'text/plain'
+        ? '.txt'
+        : '.mp4';
     sanitizedFileName = `upload_${Date.now()}${ext}`;
   }
   return sanitizedFileName;
