@@ -114,7 +114,12 @@ export type FacebookAvatar =
 
 export function facebookAvatarFromPicture(
   picture:
-    | { data?: { url?: unknown; is_silhouette?: unknown } | null }
+    | {
+        data?:
+          | { url?: unknown; is_silhouette?: unknown }
+          | null
+          | undefined;
+      }
     | null
     | undefined
 ): FacebookAvatar {
