@@ -885,6 +885,47 @@ describe('ADU add POST — re-add starts fresh (spec 307)', () => {
     expect(configs[0]?.['analytics_1d']).toBeUndefined();
   });
 
+  it('a fresh add with unknown followers seeds null/null and no stamp (spec 347)', async () => {
+    const { client, tables } = makePostFake();
+    seedDestination(tables, {
+      status: 'active',
+      metadata: { starting_followers: null, current_followers: null },
+    });
+    mockPostContext(client);
+
+    const res = await POST(postAddRequest(DEST_ID), getParams());
+    expect(res.status).toBe(201);
+    const configs = tables['adu_configs'].filter((row) => row['destination_id'] === DEST_ID);
+    expect(configs).toHaveLength(1);
+    expect(configs[0]?.['starting_followers']).toBeNull();
+    expect(configs[0]?.['current_followers']).toBeNull();
+    expect(configs[0]?.['followers_updated_at']).toBeNull();
+  });
+
+  it('a fresh add with a real 0 seeds 0/0 and copies the metadata stamp (spec 347)', async () => {
+    const { client, tables } = makePostFake();
+    seedDestination(tables, {
+      status: 'active',
+      metadata: {
+        starting_followers: 0,
+        current_followers: 0,
+        followers_updated_at: '2026-12-01T00:00:00.000Z',
+      },
+    });
+    mockPostContext(client);
+
+    const res = await POST(postAddRequest(DEST_ID), getParams());
+    expect(res.status).toBe(201);
+    const configs = tables['adu_configs'].filter((row) => row['destination_id'] === DEST_ID);
+    expect(configs[0]).toMatchObject({
+      starting_followers: 0,
+      current_followers: 0,
+      // Copied from metadata, not stamped fresh: no Facebook check
+      // happened on this path.
+      followers_updated_at: '2026-12-01T00:00:00.000Z',
+    });
+  });
+
   it('a still-configured active page is never wiped — it stays already configured', async () => {
     const { client, tables } = makePostFake();
     seedDestination(tables, { status: 'active' });

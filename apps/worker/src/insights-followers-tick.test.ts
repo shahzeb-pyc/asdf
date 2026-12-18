@@ -116,6 +116,17 @@ class FakeBuilder {
     return this;
   }
 
+  is(col: string, val: unknown): this {
+    this.filters.push((r) => (r[col] ?? null) === val);
+    return this;
+  }
+
+  not(col: string, op: string, val: unknown): this {
+    if (op !== 'is') throw new Error(`fake builder: unsupported not op ${op}`);
+    this.filters.push((r) => (r[col] ?? null) !== val);
+    return this;
+  }
+
   order(column: string, opts?: { ascending?: boolean }): this {
     this.orderColumn = column;
     this.orderAscending = opts?.ascending ?? true;
@@ -208,6 +219,7 @@ async function seedDestination(
     status: 'active',
     metadata: { starting_followers: 1000, current_followers: 1200 },
     platform: 'facebook',
+    section: 'adu',
     ...overrides,
   };
   db.destinations.push(row);
@@ -370,6 +382,85 @@ describe('runInsightsFollowersChunk', () => {
     expect(mirror.starting_followers).toBe(5000);
     expect(mirror.current_followers).toBe(5100);
     expect(mirror.followers_updated_at).toBe(NOW_ISO);
+  });
+
+  it('spec 347: ADU null baseline takes the first real reading as baseline in both stores', async () => {
+    const db = fakeDb();
+    const dest = await seedDestination(db, {
+      metadata: { starting_followers: null, current_followers: null },
+    });
+    const adu = seedAduConfig(db, { starting_followers: null, current_followers: null });
+    const liveByRun = [5000, 5200];
+    const fetchIdentity = async () => ({ followers: liveByRun.shift() ?? 5200, name: null, pictureUrl: null });
+
+    const first = await runCycle(db, { fetchIdentity });
+    expect(first.aduUpdated).toBe(1);
+    expect((dest.metadata as Row).starting_followers).toBe(5000);
+    expect((dest.metadata as Row).current_followers).toBe(5000);
+    expect(adu.starting_followers).toBe(5000);
+    expect(adu.current_followers).toBe(5000);
+    expect(adu.followers_updated_at).toBe(NOW_ISO);
+
+    const second = await runCycle(db, { fetchIdentity });
+    expect(second.aduUpdated).toBe(1);
+    // Known baseline is untouched later; only current moves.
+    expect((dest.metadata as Row).starting_followers).toBe(5000);
+    expect((dest.metadata as Row).current_followers).toBe(5200);
+    expect(adu.starting_followers).toBe(5000);
+    expect(adu.current_followers).toBe(5200);
+  });
+
+  it('spec 347: Schedule copy starting stays untouched; only the ADU copy fills its baseline', async () => {
+    const db = fakeDb();
+    const schedule = await seedDestination(db, {
+      id: 'dest-schedule',
+      section: 'schedule',
+      metadata: { starting_followers: null, current_followers: null },
+    });
+    const aduDest = await seedDestination(db, {
+      id: 'dest-adu',
+      section: 'adu',
+      metadata: { starting_followers: null, current_followers: null },
+    });
+    const adu = seedAduConfig(db, {
+      destination_id: 'dest-adu',
+      starting_followers: null,
+      current_followers: null,
+    });
+
+    const result = await runCycle(db, {
+      fetchIdentity: async () => ({ followers: 1300, name: null, pictureUrl: null }),
+    });
+    expect(result.updated).toBe(2);
+    expect(result.aduUpdated).toBe(1);
+    // Schedule: current refreshed exactly as before, starting
+    // byte-identical (still null — never filled by this tick).
+    expect((schedule.metadata as Row).starting_followers).toBeNull();
+    expect((schedule.metadata as Row).current_followers).toBe(1300);
+    expect((aduDest.metadata as Row).starting_followers).toBe(1300);
+    expect((aduDest.metadata as Row).current_followers).toBe(1300);
+    expect(adu.starting_followers).toBe(1300);
+    expect(adu.current_followers).toBe(1300);
+  });
+
+  it('spec 347: absent followers_count writes nothing to any store', async () => {
+    const db = fakeDb();
+    const dest = await seedDestination(db, {
+      metadata: { starting_followers: null, current_followers: null },
+    });
+    const adu = seedAduConfig(db, { starting_followers: null, current_followers: null });
+    const before = JSON.stringify({ dest, adu });
+    const fetchIdentity = (fbPageId: string, token: string) =>
+      fetchPageIdentityFromGraph(fbPageId, token, async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ name: 'Page' }),
+      }) as unknown as Response);
+
+    const result = await runCycle(db, { fetchIdentity });
+    expect(result.failed).toBe(1);
+    expect(result.updated).toBe(0);
+    expect(JSON.stringify({ dest, adu })).toBe(before);
   });
 
   it('a failed Graph check leaves all three stores byte-identical', async () => {

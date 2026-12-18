@@ -439,6 +439,46 @@ describe('ADU Add Page dialog — live discovery', () => {
     ]);
   });
 
+  it('unknown followers show no segment and sort last both ways; a real 0 still shows (spec 347)', async () => {
+    const user = userEvent.setup();
+    const accountId = '11111111-1111-4111-8111-111111111111';
+    const page = (fbPageId: string, pageName: string, followers: number | null) => ({
+      fbPageId,
+      pageName,
+      profilePictureUrl: null,
+      category: 'Creator',
+      currentFollowers: followers,
+      followersCount: followers,
+      tasks: [],
+      isImported: false,
+    });
+    await openDialog([], {
+      [accountId]: {
+        accountId,
+        accountDisplayName: 'Shahzeb Malik',
+        pages: [
+          page('fb-page-201', 'Unknown Page', null),
+          page('fb-page-202', 'Zero Page', 0),
+          page('fb-page-203', 'Known Page', 500),
+        ],
+        total: 3,
+        truncated: false,
+        partial: false,
+        droppedCount: 0,
+      },
+    });
+    await goToPagesStep();
+    // Unknown: category only, no fabricated "0 followers". Real 0
+    // and known counts render exactly as before.
+    expect(screen.getByText('Creator')).toBeTruthy();
+    expect(screen.getByText('Creator • 0 followers')).toBeTruthy();
+    expect(screen.getByText('Creator • 500 followers')).toBeTruthy();
+    await pickPageSort(user, 'Highest first');
+    expect(pageRowNames()).toEqual(['Known Page', 'Zero Page', 'Unknown Page']);
+    await pickPageSort(user, 'Lowest first');
+    expect(pageRowNames()).toEqual(['Zero Page', 'Known Page', 'Unknown Page']);
+  });
+
   it('Select All still selects every selectable row after sorting', async () => {
     const user = userEvent.setup();
     await openDialog();

@@ -114,6 +114,22 @@ describe('AduHubPage followers last-updated (spec 162)', () => {
     expect(screen.queryByTestId('adu-page-followers-updated')).toBeNull();
   });
 
+  it('unknown current shows no followers line and no gained (spec 347)', async () => {
+    stubFetch([config({ followersCount: null, followersGained: null, followersUpdatedAt: null })]);
+    renderHub();
+    await screen.findByTestId('adu-page-card-cfg-1');
+    expect(screen.queryByTestId('adu-page-followers-line')).toBeNull();
+    expect(screen.queryByTestId('adu-page-followers-gained')).toBeNull();
+  });
+
+  it('known current with unknown baseline shows the count, no gained (spec 347)', async () => {
+    stubFetch([config({ followersCount: null, followersGained: 5000 })]);
+    renderHub();
+    const line = await screen.findByTestId('adu-page-followers-line');
+    expect(line.textContent).toContain('5,000');
+    expect(screen.queryByTestId('adu-page-followers-gained')).toBeNull();
+  });
+
   it('shows a Facebook link to the page, opening in a new tab', async () => {
     stubFetch([config()]);
     renderHub();

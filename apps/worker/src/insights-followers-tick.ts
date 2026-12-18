@@ -27,9 +27,14 @@ import {
  *
  *   - destinations.metadata: current_followers + followers_updated_at
  *     (starting_followers untouched — the merge preserves every other
- *     metadata key);
+ *     metadata key; spec 347 exception: the ADU copy only, when its
+ *     starting is not a known number, starting = current = live, so
+ *     the first real reading becomes the baseline);
  *   - adu_configs (Facebook, of that destination, status active):
- *     current_followers + followers_updated_at (starting untouched);
+ *     current_followers + followers_updated_at, and on the FIRST
+ *     successful check (starting_followers IS NULL, spec 347)
+ *     starting = current = live, so the ADU gain starts at zero —
+ *     the same baseline-fill rule mirrors already had below;
  *   - mirrors (target_platform facebook, same external id, status
  *     active, no fb_status): current_followers + timestamp, and on
  *     the FIRST run (starting_followers IS NULL) starting = current =
@@ -638,6 +643,8 @@ function parseLocations(entries: InsightsEntry[]): AnalyticsLocations | null {
 export interface DestinationScanRow {
   id: string;
   external_destination_id: string;
+  /** Spec 347: scopes the metadata baseline-fill to the ADU copy. */
+  section: string;
   encrypted_destination_token: string | null;
   status: string;
   metadata: Record<string, unknown> | null;
@@ -664,7 +671,7 @@ export async function listDestinationPage(
   const { data, error } = await supabase
     .from('destinations')
     .select(
-      'id, external_destination_id, encrypted_destination_token, status, metadata'
+      'id, external_destination_id, section, encrypted_destination_token, status, metadata'
     )
     .eq('platform', 'facebook')
     // Spec 162 (send-back fix): offset paging WITHOUT a stable order
@@ -840,6 +847,21 @@ export async function processPage(
           current_followers: live,
           followers_updated_at: nowIso,
         };
+        // Spec 347: ADU copy only — an unknown baseline (starting
+        // not a known number) takes this first real reading as the
+        // baseline, beside current. Schedule/Auto Repost copies
+        // keep their starting untouched, byte-identical to before.
+        const storedStarting = dest.metadata?.starting_followers;
+        if (
+          dest.section === 'adu' &&
+          !(
+            typeof storedStarting === 'number' &&
+            Number.isFinite(storedStarting) &&
+            storedStarting >= 0
+          )
+        ) {
+          nextMetadata.starting_followers = live;
+        }
         const { error: destError } = await supabase
           .from('destinations')
           .update({ ...identityPatch, metadata: nextMetadata, updated_at: nowIso })
@@ -863,20 +885,50 @@ export async function processPage(
     // group's rows hits exactly that row's configs, once per page.
     let aduUpdated = 0;
     try {
+      // Spec 347 two-step over the same eligible ids +
+      // status='active': known-baseline rows get current +
+      // timestamp, null-baseline rows get starting = current =
+      // live + timestamp (first real reading becomes the
+      // baseline). Known-baseline first, so the fill cannot make
+      // a just-filled row match the other step and double-count;
+      // both counts feed aduUpdated.
+      const eligibleIds = eligible.map((d) => d.id);
       const { error: aduError, count: aduCount } = await supabase
         .from('adu_configs')
         .update(
           { current_followers: live, followers_updated_at: nowIso },
           { count: 'exact' }
         )
-        .in('destination_id', eligible.map((d) => d.id))
-        .eq('status', 'active');
+        .in('destination_id', eligibleIds)
+        .eq('status', 'active')
+        .not('starting_followers', 'is', null);
       if (aduError) {
         throw new InternalError(`adu_configs update failed: ${dbErrorDetail(aduError)}`);
       }
-      // The count is informational only — the row write itself is what
-      // matters, and a null count is never treated as a failure.
-      aduUpdated = typeof aduCount === 'number' ? aduCount : 0;
+      const { error: aduFillError, count: aduFillCount } = await supabase
+        .from('adu_configs')
+        .update(
+          {
+            starting_followers: live,
+            current_followers: live,
+            followers_updated_at: nowIso,
+          },
+          { count: 'exact' }
+        )
+        .in('destination_id', eligibleIds)
+        .eq('status', 'active')
+        .is('starting_followers', null);
+      if (aduFillError) {
+        throw new InternalError(
+          `adu_configs baseline-fill update failed: ${dbErrorDetail(aduFillError)}`
+        );
+      }
+      // The counts are informational only — the row writes
+      // themselves are what matter, and a null count is never
+      // treated as a failure.
+      aduUpdated =
+        (typeof aduFillCount === 'number' ? aduFillCount : 0) +
+        (typeof aduCount === 'number' ? aduCount : 0);
     } catch (err) {
       console.error(
         `[insights-followers] page ${fbPageId} adu write failed after a successful live check:`,

@@ -506,16 +506,18 @@ async function createOne(
   // the last known total on the destination-id path). The old code
   // seeded both from current_followers, which zeroed the gained
   // count on every re-add.
+  // Spec 347: unknown stays unknown — no numeric seed means the
+  // baseline/current seed null (never 0), and the first real
+  // reading becomes the baseline. A known current with no baseline
+  // still seeds the baseline from it (decision e).
+  const seedNumber = (value: unknown): number | null =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0
+      ? value
+      : null;
   const startingFollowers =
-    typeof seedMetadata.starting_followers === 'number'
-      ? seedMetadata.starting_followers
-      : typeof seedMetadata.current_followers === 'number'
-        ? seedMetadata.current_followers
-        : 0;
-  const currentFollowers =
-    typeof seedMetadata.current_followers === 'number'
-      ? seedMetadata.current_followers
-      : startingFollowers;
+    seedNumber(seedMetadata.starting_followers) ??
+    seedNumber(seedMetadata.current_followers);
+  const currentFollowers = seedNumber(seedMetadata.current_followers);
   const { data, error } = await supabase
     .from('adu_configs')
     .insert({
@@ -531,11 +533,15 @@ async function createOne(
       sync_status: 'pending',
       starting_followers: startingFollowers,
       current_followers: currentFollowers,
-      // Spec 162 (send-back fix): the creation path writes
-      // current_followers, so it stamps the last-updated time too —
-      // the migration header promises the timestamp is set by the
-      // daily worker AND by the ADU creation paths.
-      followers_updated_at: new Date().toISOString(),
+      // Spec 347: copy the metadata check time when present
+      // instead of stamping now — no fresh Facebook check happened
+      // on this path, so a fresh stamp would lie about when the
+      // count was last verified. Absent metadata time seeds null
+      // (never checked), matching an unknown count.
+      followers_updated_at:
+        typeof seedMetadata.followers_updated_at === 'string'
+          ? seedMetadata.followers_updated_at
+          : null,
       // Spec 307 decision 3: analytics survive a re-add — the wiped
       // config's values seed the new row until the next insights run
       // refills them from Facebook. No stale config, no seeding.
