@@ -23,10 +23,8 @@
  * >4 gate), cards use the Accounts-style tick/cross mark with no
  * dot, and there is NO expired-connection banner here — expired
  * accounts belong in the Accounts section, not Pages. The
- * Reconnect routing below survives only for the Add Page modal's
- * expired-account rows, and since spec 313 it goes straight to
- * direct OAuth (no BYOC gate — the workspace falls back to the
- * global app).
+ * Spec 342: the Add Page dialog lists active accounts only
+ * (ADU-style), so expired accounts are handled in Accounts.
  *
  * ?account= contract (Accounts card "pages linked" link): the shell
  * initialises its account filter from the `account` URL param on
@@ -82,7 +80,6 @@ import {
 import { AddPageModal } from '@/components/pages/add-page-modal';
 import { FeatureCapPill, useFeatureCap } from '@/components/billing/feature-cap';
 import type { FacebookAccountItem } from '@/components/accounts/account-card';
-import { buildDirectConnectUrl } from '@/components/accounts/connect-account-modal';
 
 export interface InAppScheduleShellProps {
   subdomain: string;
@@ -409,22 +406,6 @@ export function InAppScheduleShell({ subdomain }: Readonly<InAppScheduleShellPro
     accounts,
     searchParams,
   ]);
-
-  // Spec 313: Reconnect starts the OAuth reconnect immediately —
-  // no BYOC gate. The workspace falls back to the global app, and
-  // the server fails loud if neither app is configured.
-  const handleReconnect = React.useCallback(
-    (account: FacebookAccountItem) => {
-      window.location.href = buildDirectConnectUrl({
-        id: account.id,
-        fbAccountId: account.fbAccountId,
-        displayName: account.displayName,
-        status: account.status,
-        updatedAt: account.updatedAt,
-      });
-    },
-    []
-  );
 
   // R16: filter values are account ids; labels are display names,
   // with an id suffix only where two accounts share a name (so the
@@ -826,9 +807,8 @@ export function InAppScheduleShell({ subdomain }: Readonly<InAppScheduleShellPro
       onOpenChange={setIsAddModalOpen}
       accounts={accounts}
       accountsPending={accountsQuery.isPending}
+      capRemaining={facebookCap?.remaining ?? null}
       onSuccess={handlePagesImported}
-      onNavigateToAccounts={() => router.push(`/tenant/${subdomain}/accounts`)}
-      onReconnectAccount={handleReconnect}
     />
     </div>
   );

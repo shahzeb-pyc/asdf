@@ -634,6 +634,7 @@ function supabaseFixture(): Record<string, FakeRow[]> {
       workspace_id: SUPABASE_WS_ID,
       platform: 'facebook',
       name: 'Alpha Page',
+      section: 'schedule',
       avatar_url: 'https://example.com/a.jpg',
       status: 'active',
       metadata: {},
@@ -644,6 +645,7 @@ function supabaseFixture(): Record<string, FakeRow[]> {
       workspace_id: SUPABASE_WS_ID,
       platform: 'facebook',
       name: 'Beta Page',
+      section: 'adu',
       avatar_url: 'https://example.com/b.jpg',
       status: 'active',
       metadata: {},
@@ -654,6 +656,7 @@ function supabaseFixture(): Record<string, FakeRow[]> {
       workspace_id: SUPABASE_WS_ID,
       platform: 'facebook',
       name: 'Gamma Page',
+      section: 'schedule',
       avatar_url: null,
       status: 'active',
       metadata: {},
@@ -664,6 +667,7 @@ function supabaseFixture(): Record<string, FakeRow[]> {
       workspace_id: SUPABASE_WS_ID,
       platform: 'facebook',
       name: 'Delta Page',
+      section: 'schedule',
       avatar_url: null,
       status: 'active',
       metadata: {},
@@ -674,6 +678,7 @@ function supabaseFixture(): Record<string, FakeRow[]> {
       workspace_id: SUPABASE_WS_ID,
       platform: 'facebook',
       name: 'Epsilon Page',
+      section: 'schedule',
       avatar_url: null,
       status: 'disconnected',
       metadata: {},
@@ -684,6 +689,7 @@ function supabaseFixture(): Record<string, FakeRow[]> {
       workspace_id: SUPABASE_WS_ID,
       platform: 'facebook',
       name: 'Zeta Page',
+      section: 'mirror',
       avatar_url: null,
       status: 'disconnected',
       metadata: { fb_status: 'paused' },
@@ -834,6 +840,8 @@ describe('Supabase (prod) path — DB-side paging (F3)', () => {
       (a: { displayName: string }) => a.displayName === 'Sunrise Media'
     );
     expect(sunrise.connectedPagesCount).toBe(2);
+    // Spec 342: Schedule-only count excludes the ADU copy.
+    expect(sunrise.scheduleConnectedPagesCount).toBe(1);
     expect(sunrise.connectedPages).toEqual([
       { id: 'bbbbbbbb-0000-4000-8000-000000000011', pageName: 'Alpha Page' },
       { id: 'bbbbbbbb-0000-4000-8000-000000000012', pageName: 'Beta Page' },
@@ -844,6 +852,7 @@ describe('Supabase (prod) path — DB-side paging (F3)', () => {
     // Delta (active) + Zeta (disconnected but paused); Epsilon
     // (disconnected, not paused) is excluded.
     expect(moonbeam.connectedPagesCount).toBe(2);
+    expect(moonbeam.scheduleConnectedPagesCount).toBe(1);
     expect(moonbeam.connectedPages.map((p: { pageName: string }) => p.pageName)).toEqual([
       'Delta Page',
       'Zeta Page',

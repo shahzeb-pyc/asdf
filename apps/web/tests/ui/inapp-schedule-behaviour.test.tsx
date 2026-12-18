@@ -580,13 +580,14 @@ describe('Add Page confirmation redesign (toast + gold highlight, no banner)', (
     );
     fireEvent.click(screen.getByTestId('header-add-page-btn'));
     await screen.findByTestId('add-page-modal');
-    fireEvent.click(screen.getByTestId(`select-account-${activeAccount.id}`));
+    fireEvent.click(screen.getByTestId(`account-checkbox-${activeAccount.id}`));
+    fireEvent.click(screen.getByTestId('accounts-next-btn'));
     await screen.findByTestId('discovered-pages-list');
     for (const p of newPages) {
-      fireEvent.click(screen.getByTestId(`discovered-page-checkbox-${p.fbPageId}`));
+      fireEvent.click(screen.getByTestId(`discovered-page-checkbox-${activeAccount.id}-${p.fbPageId}`));
     }
     // Steps 3–4: pick a timezone, then accept the default posting time.
-    const toTimezone = screen.getByTestId('continue-to-timezone-btn');
+    const toTimezone = screen.getByTestId('pages-next-btn');
     await waitFor(() => expect((toTimezone as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(toTimezone);
     // Steps 3–4 are lazy-loaded, so the timezone list arrives a tick later.
@@ -735,7 +736,8 @@ describe('AddPageModal flow behaviour', () => {
       />
     );
 
-    fireEvent.click(screen.getByTestId(`select-account-${activeAccount.id}`));
+    fireEvent.click(screen.getByTestId(`account-checkbox-${activeAccount.id}`));
+    fireEvent.click(screen.getByTestId('accounts-next-btn'));
 
     await screen.findByTestId('discovered-pages-list');
     // Spec 174 2A: the Schedule dialog discovers per-section.
@@ -743,10 +745,10 @@ describe('AddPageModal flow behaviour', () => {
       `/api/tenant/acme/accounts/${activeAccount.id}/pages/discover?section=schedule`,
       expect.anything()
     );
-    expect(screen.getByTestId('already-added-fb_page_101')).toBeTruthy();
+    expect(screen.getByTestId(`already-added-${activeAccount.id}-fb_page_101`)).toBeTruthy();
 
-    fireEvent.click(screen.getByTestId('discovered-page-checkbox-fb_page_201'));
-    const toTimezone = screen.getByTestId('continue-to-timezone-btn');
+    fireEvent.click(screen.getByTestId(`discovered-page-checkbox-${activeAccount.id}-fb_page_201`));
+    const toTimezone = screen.getByTestId('pages-next-btn');
     await waitFor(() =>
       expect((toTimezone as HTMLButtonElement).disabled).toBe(false)
     );
@@ -800,41 +802,29 @@ describe('AddPageModal flow behaviour', () => {
     );
   });
 
-  it('inline Reconnect on an expired account calls onReconnectAccount (Spec 102)', () => {
-    const onReconnectAccount = vi.fn();
+  it('expired accounts are hidden in bulk Add Page (spec 342)', () => {
     render(
       <AddPageModal
         subdomain="acme"
         open={true}
         onOpenChange={vi.fn()}
         accounts={[expiredAccount]}
-        onReconnectAccount={onReconnectAccount}
       />
     );
-
-    fireEvent.click(screen.getByTestId(`reconnect-account-${expiredAccount.id}`));
-    expect(onReconnectAccount).toHaveBeenCalledTimes(1);
-    expect(onReconnectAccount.mock.calls[0]?.[0]?.id).toBe(expiredAccount.id);
+    expect(screen.queryByTestId(`select-account-${expiredAccount.id}`)).toBeNull();
+    expect(screen.getByText('No active Facebook accounts connected.')).toBeTruthy();
   });
 
-  it('"Go to Facebook Accounts" closes the dialog and runs the navigation callback (Spec 109)', () => {
-    const onNavigateToAccounts = vi.fn();
-    const onOpenChange = vi.fn();
+  it('no active accounts shows the ADU empty notice (spec 342)', () => {
     render(
       <AddPageModal
         subdomain="acme"
         open={true}
-        onOpenChange={onOpenChange}
+        onOpenChange={vi.fn()}
         accounts={[]}
-        onNavigateToAccounts={onNavigateToAccounts}
       />
     );
-
-    const link = screen.getByTestId('go-to-accounts-btn');
-    expect(link.getAttribute('href')).toBe('/tenant/acme/accounts');
-    fireEvent.click(link);
-    expect(onOpenChange).toHaveBeenCalledWith(false);
-    expect(onNavigateToAccounts).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('No active Facebook accounts connected.')).toBeTruthy();
   });
 
   it('discovery failure surfaces the inline error state, never silently', async () => {
@@ -848,7 +838,8 @@ describe('AddPageModal flow behaviour', () => {
       />
     );
 
-    fireEvent.click(screen.getByTestId(`select-account-${activeAccount.id}`));
+    fireEvent.click(screen.getByTestId(`account-checkbox-${activeAccount.id}`));
+    fireEvent.click(screen.getByTestId('accounts-next-btn'));
     // K9: the failure renders as step 2's own error + Retry — not
     // the modal banner, and never the "no discovered pages" empty
     // state alongside the error (which would read as "this
@@ -856,13 +847,13 @@ describe('AddPageModal flow behaviour', () => {
     // Spec 226: a 500 is transient, so the discover is tried 3
     // times before the error renders — and the error is the busy
     // message, never the connection message.
-    const error = await screen.findByTestId('discover-error-state', {}, { timeout: 5000 });
+    const error = await screen.findByTestId(`discover-error-${activeAccount.id}`, {}, { timeout: 5000 });
     expect(error.textContent).toContain(
       "Facebook was busy and couldn't load this account's pages. Please try again."
     );
     expect(error.textContent).not.toContain('check the account connection');
-    expect(screen.queryByTestId('no-discovered-pages-state')).toBeNull();
-    expect(screen.getByTestId('discover-retry-btn')).toBeTruthy();
+    expect(screen.queryByText('No pages on the selected accounts.')).toBeNull();
+    expect(screen.getByTestId(`discover-retry-${activeAccount.id}`)).toBeTruthy();
     expect(discoverCallCount()).toBe(3);
   });
 
@@ -909,10 +900,11 @@ describe('AddPageModal flow behaviour', () => {
       />
     );
 
-    fireEvent.click(screen.getByTestId(`select-account-${activeAccount.id}`));
+    fireEvent.click(screen.getByTestId(`account-checkbox-${activeAccount.id}`));
+    fireEvent.click(screen.getByTestId('accounts-next-btn'));
     await screen.findByTestId('discovered-pages-list', {}, { timeout: 5000 });
     expect(screen.getByText('Skynet AI Daily')).toBeTruthy();
-    expect(screen.queryByTestId('discover-error-state')).toBeNull();
+    expect(screen.queryByTestId(`discover-error-${activeAccount.id}`)).toBeNull();
     // Exactly two discover calls: the failed first attempt + the retry.
     expect(discoverCallCount()).toBe(2);
   });
@@ -954,10 +946,11 @@ describe('AddPageModal flow behaviour', () => {
       />
     );
 
-    fireEvent.click(screen.getByTestId(`select-account-${activeAccount.id}`));
+    fireEvent.click(screen.getByTestId(`account-checkbox-${activeAccount.id}`));
+    fireEvent.click(screen.getByTestId('accounts-next-btn'));
     await screen.findByTestId('discovered-pages-list', {}, { timeout: 5000 });
     expect(screen.getByText('Skynet AI Daily')).toBeTruthy();
-    expect(screen.queryByTestId('discover-error-state')).toBeNull();
+    expect(screen.queryByTestId(`discover-error-${activeAccount.id}`)).toBeNull();
     expect(discoverCallCount()).toBe(2);
   });
 
@@ -980,8 +973,9 @@ describe('AddPageModal flow behaviour', () => {
       />
     );
 
-    fireEvent.click(screen.getByTestId(`select-account-${activeAccount.id}`));
-    const error = await screen.findByTestId('discover-error-state', {}, { timeout: 5000 });
+    fireEvent.click(screen.getByTestId(`account-checkbox-${activeAccount.id}`));
+    fireEvent.click(screen.getByTestId('accounts-next-btn'));
+    const error = await screen.findByTestId(`discover-error-${activeAccount.id}`, {}, { timeout: 5000 });
     expect(error.textContent).toContain(
       "Facebook was busy and couldn't load this account's pages. Please try again."
     );
@@ -990,7 +984,7 @@ describe('AddPageModal flow behaviour', () => {
     // healthy, so the reconnect hint stays empty.
     expect(error.textContent).not.toContain('Reconnect');
     // The manual Retry is still there.
-    expect(screen.getByTestId('discover-retry-btn')).toBeTruthy();
+    expect(screen.getByTestId(`discover-retry-${activeAccount.id}`)).toBeTruthy();
     // Exactly three attempts: initial + two retries, then it stops.
     expect(discoverCallCount()).toBe(3);
   });
@@ -1038,12 +1032,13 @@ describe('AddPageModal flow behaviour', () => {
       />
     );
 
-    fireEvent.click(screen.getByTestId(`select-account-${activeAccount.id}`));
+    fireEvent.click(screen.getByTestId(`account-checkbox-${activeAccount.id}`));
+    fireEvent.click(screen.getByTestId('accounts-next-btn'));
     // The wait covers the retry: still discovering, no pages list
     // yet, no error yet — the 2s Retry-After holds the retry in flight.
-    expect(screen.getByTestId('discovering-pages-state')).toBeTruthy();
+    expect(screen.getByTestId('discover-progress')).toBeTruthy();
     expect(screen.queryByTestId('discovered-pages-list')).toBeNull();
-    expect(screen.queryByTestId('discover-error-state')).toBeNull();
+    expect(screen.queryByTestId(`discover-error-${activeAccount.id}`)).toBeNull();
     // Once the retry lands, the pages render.
     await screen.findByTestId('discovered-pages-list', {}, { timeout: 5000 });
     expect(screen.getByText('Skynet AI Daily')).toBeTruthy();

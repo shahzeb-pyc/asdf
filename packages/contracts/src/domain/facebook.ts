@@ -57,6 +57,8 @@ export const FacebookAccountViewSchema = z.object({
    */
   externalReference: ExternalReferenceSchema.nullable().default(null),
   connectedPagesCount: z.number().int().nonnegative().default(0),
+  /** Spec 342: pages linked in In-App Schedule only (section='schedule'); connectedPagesCount spans every section. */
+  scheduleConnectedPagesCount: z.number().int().nonnegative().default(0),
   connectedPages: z.array(FacebookAccountLinkedPageSchema).optional(),
   createdAt: z.coerce.date(),
   updatedAt: z.coerce.date(),

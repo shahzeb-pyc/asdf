@@ -18,16 +18,27 @@ import { ChevronRightIcon, SearchIcon } from 'lucide-react';
 import { Button } from '@/components/shared/ui/button';
 import { Checkbox } from '@/components/shared/ui/checkbox';
 import { Input } from '@/components/shared/ui/input';
+import { Progress } from '@/components/shared/ui/progress';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/shared/ui/select';
 import { getUserInitials } from '@/lib/user-initials';
 import { cn } from '@/lib/utils';
 import type { FacebookAccountItem } from '@/components/accounts/account-card';
 import { formatPageIdSuffix } from '@/components/pages/page-card';
 
 import {
+  ADD_PAGE_PAGE_SORT_OPTIONS,
   buildAccountsHref,
-  filterDiscoveredPages,
-  getSelectablePageIds,
-  type DiscoveredPageItem,
+  filterBulkRows,
+  getSelectableBulkKeys,
+  sortBulkRows,
+  type AddPagePageSort,
+  type BulkDiscoveredPageRow,
 } from './add-page-helpers';
 
 /* ------------------------------------------------------------------ */
@@ -295,161 +306,305 @@ export function SelectAccountStep({
 }
 
 /* ------------------------------------------------------------------ */
-/* Step 2 — select pages                                               */
+/* Bulk steps (spec 342) — Schedule-owned copy of the ADU pattern     */
 /* ------------------------------------------------------------------ */
 
-export interface SelectPagesStepProps {
-  isDiscovering: boolean;
-  discoveredPages: DiscoveredPageItem[];
-  selectedPageIds: string[];
-  pageSearchQuery: string;
-  onPageSearchChange: (value: string) => void;
-  onTogglePage: (fbPageId: string) => void;
-  onSelectAll: () => void;
-  /**
-   * K9: a failed discover renders an error + Retry here — never
-   * the "no discovered pages" empty state alongside an error,
-   * which reads as "this account has no pages" when the load
-   * simply failed.
-   */
-  discoverError?: string | null | undefined;
-  onRetryDiscover?: (() => void) | undefined;
-  /** R14/K9: the last successful discover was capped or partial. */
-  listTruncated?: boolean | undefined;
-  listPartial?: boolean | undefined;
-  /** K9: Graph nodes the discover filter dropped (see route). */
-  droppedCount?: number | undefined;
+function schedulePagesLinkedLabel(account: FacebookAccountItem): string {
+  const count = account.scheduleConnectedPagesCount ?? 0;
+  return `${count} ${count === 1 ? 'page linked' : 'pages linked'}`;
 }
 
-export function SelectPagesStep({
-  isDiscovering,
-  discoveredPages,
-  selectedPageIds,
+export interface BulkSelectAccountsStepProps {
+  isLoadingAccounts: boolean;
+  activeAccounts: FacebookAccountItem[];
+  selectedAccountIds: string[];
+  accountSearchQuery: string;
+  onAccountSearchChange: (value: string) => void;
+  onToggleAccount: (accountId: string) => void;
+  onToggleAllAccounts: () => void;
+}
+
+export function BulkSelectAccountsStep({
+  isLoadingAccounts,
+  activeAccounts,
+  selectedAccountIds,
+  accountSearchQuery,
+  onAccountSearchChange,
+  onToggleAccount,
+  onToggleAllAccounts,
+}: Readonly<BulkSelectAccountsStepProps>) {
+  const filteredAccounts = activeAccounts.filter((account) =>
+    account.displayName
+      .toLowerCase()
+      .includes(accountSearchQuery.trim().toLowerCase())
+  );
+  const allChecked =
+    activeAccounts.length > 0 &&
+    activeAccounts.every((account) => selectedAccountIds.includes(account.id));
+
+  if (isLoadingAccounts) {
+    return (
+      <p
+        data-testid="loading-accounts-state"
+        className="p-6 text-center text-body text-ink-sub"
+      >
+        Loading accounts and pages…
+      </p>
+    );
+  }
+
+  return (
+    <div>
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-4 px-0.5">
+        <div className="relative flex max-w-60 flex-1 items-center">
+          <SearchIcon
+            className="pointer-events-none absolute left-2.5 size-3.5 text-ink-dim"
+            aria-hidden
+          />
+          <Input
+            type="text"
+            data-testid="accounts-search-input"
+            value={accountSearchQuery}
+            onChange={(e) => onAccountSearchChange(e.target.value)}
+            placeholder="Filter accounts..."
+            aria-label="Filter accounts"
+            className="border-line bg-canvas pl-8 shadow-none"
+          />
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-metadata text-ink-sub">
+            {activeAccounts.length}{' '}
+            {activeAccounts.length === 1 ? 'account found' : 'accounts found'}
+          </span>
+          {activeAccounts.length > 0 && (
+            <button
+              type="button"
+              data-testid="select-all-accounts-btn"
+              aria-pressed={allChecked}
+              onClick={onToggleAllAccounts}
+              className="inline-flex min-h-11 items-center px-2 text-metadata font-semibold text-link outline-none focus-visible:outline-2 focus-visible:outline-link"
+            >
+              {allChecked ? 'Deselect All' : 'Select All'}
+            </button>
+          )}
+        </div>
+      </div>
+      <div
+        data-testid="select-account-list"
+        className="flex max-h-85 flex-col overflow-y-auto border-t border-line"
+      >
+        {filteredAccounts.map((account) => {
+          const checked = selectedAccountIds.includes(account.id);
+          return (
+            <label
+              key={account.id}
+              data-testid={`select-account-${account.id}`}
+              className={cn(
+                'flex cursor-pointer items-center gap-4 rounded-xs border-b border-line px-3 py-2.5 transition-colors hover:bg-hover',
+                checked ? 'bg-subtle' : 'bg-transparent'
+              )}
+            >
+              <Checkbox
+                data-testid={`account-checkbox-${account.id}`}
+                checked={checked}
+                onCheckedChange={() => onToggleAccount(account.id)}
+              />
+              <AccountAvatar account={account} />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-body font-semibold text-ink">
+                  {account.displayName}
+                </span>
+                <span className="mt-0.5 block text-metadata text-ink-sub">
+                  {schedulePagesLinkedLabel(account)}
+                </span>
+              </span>
+            </label>
+          );
+        })}
+      </div>
+      {filteredAccounts.length === 0 && (
+        <p
+          data-testid="no-active-accounts-notice"
+          className="p-6 text-center text-body text-ink-sub"
+        >
+          {activeAccounts.length === 0
+            ? 'No active Facebook accounts connected.'
+            : 'No accounts match your search.'}
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function DiscoverProgressStep({
+  done,
+  total,
+}: Readonly<{ done: number; total: number }>) {
+  const value = total === 0 ? 0 : Math.round((done / total) * 100);
+  return (
+    <div data-testid="discover-progress" className="px-2 py-8 text-center">
+      <p className="text-body font-bold text-ink">
+        Loading pages from {done} of {total} accounts…
+      </p>
+      <p className="mt-1 text-metadata text-ink-sub">
+        Pages from every selected account are loaded together.
+      </p>
+      <Progress
+        className="mx-auto mt-4 max-w-80"
+        value={value}
+        aria-label={`Loading pages from ${done} of ${total} accounts`}
+      />
+    </div>
+  );
+}
+
+export interface BulkDiscoverEntry {
+  status: 'loading' | 'ready' | 'error';
+  rows: BulkDiscoveredPageRow[];
+  error: string | null;
+  truncated: boolean;
+  partial: boolean;
+  droppedCount: number;
+}
+
+export interface BulkSelectPagesStepProps {
+  selectedAccounts: FacebookAccountItem[];
+  discoverByAccount: Record<string, BulkDiscoverEntry | undefined>;
+  rows: BulkDiscoveredPageRow[];
+  selectedPageKeys: string[];
+  pageSearchQuery: string;
+  onPageSearchChange: (value: string) => void;
+  pageSort: AddPagePageSort;
+  onPageSortChange: (sort: AddPagePageSort) => void;
+  onTogglePage: (key: string) => void;
+  onToggleAllPages: () => void;
+  onRetryDiscover: (accountId: string) => void;
+}
+
+export function BulkSelectPagesStep({
+  selectedAccounts,
+  discoverByAccount,
+  rows,
+  selectedPageKeys,
   pageSearchQuery,
   onPageSearchChange,
+  pageSort,
+  onPageSortChange,
   onTogglePage,
-  onSelectAll,
-  discoverError = null,
+  onToggleAllPages,
   onRetryDiscover,
-  listTruncated = false,
-  listPartial = false,
-  droppedCount = 0,
-}: Readonly<SelectPagesStepProps>) {
-  const selectableIds = getSelectablePageIds(discoveredPages);
-  const allSelectableChecked =
-    selectableIds.length > 0 &&
-    selectableIds.every((id) => selectedPageIds.includes(id));
-
-  const filteredDiscoveredPages = React.useMemo(
-    () => filterDiscoveredPages(discoveredPages, pageSearchQuery),
-    [discoveredPages, pageSearchQuery]
+}: Readonly<BulkSelectPagesStepProps>) {
+  const selectableKeys = getSelectableBulkKeys(rows);
+  const allChecked =
+    selectableKeys.length > 0 &&
+    selectableKeys.every((key) => selectedPageKeys.includes(key));
+  const visibleRows = sortBulkRows(
+    filterBulkRows(rows, pageSearchQuery),
+    pageSort
   );
+  const anyLoadingOrError = selectedAccounts.some((account) => {
+    const entry = discoverByAccount[account.id];
+    return !entry || entry.status === 'loading' || entry.status === 'error';
+  });
 
-  // Completeness notes for a successful-but-incomplete discover:
-  // shown above the list (or the empty state, when every node was
-  // dropped) so a partial list is never presented as complete.
-  const completenessNotes: React.ReactNode =
-    !isDiscovering && !discoverError ? (
-      <>
-        {listTruncated && (
-          <div
-            data-testid="discover-truncated-warning"
-            role="status"
-            className="rounded-sm border border-link/25 bg-link/10 px-3 py-2 text-body leading-body text-ink"
-          >
-            Only the first 500 pages from this account are shown —
-            this account has more pages on Facebook, so the list
-            below may not include every page.
-          </div>
-        )}
-        {listPartial && (
-          <div
-            data-testid="discover-partial-warning"
-            role="status"
-            className="flex flex-wrap items-center justify-between gap-4 rounded-sm border border-link/25 bg-link/10 px-3 py-2 text-body leading-body text-ink"
-          >
-            <span>
-              Some pages couldn&apos;t be loaded from Facebook, so
-              this list may be incomplete.
-            </span>
-            {onRetryDiscover && (
+  return (
+    <div className="flex flex-col gap-2">
+      {selectedAccounts.map((account) => {
+        const entry = discoverByAccount[account.id];
+        if (!entry || entry.status === 'loading') {
+          return (
+            <p
+              key={account.id}
+              data-testid={`discovering-${account.id}`}
+              className="text-body text-ink-sub"
+            >
+              Finding Facebook Pages on {account.displayName}…
+            </p>
+          );
+        }
+        if (entry.status === 'error') {
+          return (
+            <div
+              key={account.id}
+              data-testid={`discover-error-${account.id}`}
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-4 rounded-sm border border-signal-critical/25 bg-signal-critical/10 px-3 py-2"
+            >
+              <span className="text-body text-signal-critical">
+                {account.displayName}: {entry.error}
+              </span>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                data-testid="discover-retry-btn"
-                onClick={onRetryDiscover}
+                data-testid={`discover-retry-${account.id}`}
+                onClick={() => onRetryDiscover(account.id)}
               >
                 Retry
               </Button>
+            </div>
+          );
+        }
+        if (!entry.truncated && !entry.partial && entry.droppedCount === 0) {
+          return null;
+        }
+        return (
+          <div key={account.id} className="flex flex-col gap-2">
+            <p className="text-metadata font-semibold text-ink-sub">
+              {account.displayName}
+            </p>
+            {entry.truncated && (
+              <div
+                data-testid={`discover-truncated-${account.id}`}
+                role="status"
+                className="rounded-sm border border-link/25 bg-link/10 px-3 py-2 text-body leading-body text-ink"
+              >
+                Only the first 500 pages from this account are shown — this
+                account has more pages on Facebook, so the list below may not
+                include every page.
+              </div>
+            )}
+            {entry.partial && (
+              <div
+                data-testid={`discover-partial-${account.id}`}
+                role="status"
+                className="flex flex-wrap items-center justify-between gap-4 rounded-sm border border-link/25 bg-link/10 px-3 py-2 text-body leading-body text-ink"
+              >
+                <span>
+                  Some pages couldn&apos;t be loaded from Facebook, so this
+                  list may be incomplete.
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid={`discover-retry-${account.id}`}
+                  onClick={() => onRetryDiscover(account.id)}
+                >
+                  Retry
+                </Button>
+              </div>
+            )}
+            {entry.droppedCount > 0 && (
+              <div
+                data-testid={`discover-dropped-${account.id}`}
+                role="status"
+                className="rounded-sm border border-link/25 bg-link/10 px-3 py-2 text-body leading-body text-ink"
+              >
+                {entry.droppedCount}{' '}
+                {entry.droppedCount === 1 ? 'item' : 'items'} from Facebook{' '}
+                {entry.droppedCount === 1 ? 'was' : 'were'} left out —{' '}
+                {entry.droppedCount === 1 ? 'it had' : 'they had'} no category
+                or page tasks, so {entry.droppedCount === 1 ? 'it may' : 'they may'}{' '}
+                not be a page.
+              </div>
             )}
           </div>
-        )}
-        {droppedCount > 0 && (
-          <div
-            data-testid="discover-dropped-note"
-            role="status"
-            className="rounded-sm border border-link/25 bg-link/10 px-3 py-2 text-body leading-body text-ink"
-          >
-            {droppedCount}{' '}
-            {droppedCount === 1 ? 'item' : 'items'} from Facebook
-            {droppedCount === 1 ? ' was' : ' were'} left out —{' '}
-            {droppedCount === 1 ? 'it had' : 'they had'} no category
-            or page tasks, so {droppedCount === 1 ? 'it may' : 'they may'}{' '}
-            not be a page.
-          </div>
-        )}
-      </>
-    ) : null;
+        );
+      })}
 
-  return (
-    <div className="flex flex-col gap-2">
-      {isDiscovering && (
-        <div
-          data-testid="discovering-pages-state"
-          className="p-6 text-center text-body text-ink-sub"
-        >
-          Finding Facebook Pages on this account...
-        </div>
-      )}
-
-      {!isDiscovering && discoverError && (
-        <div
-          data-testid="discover-error-state"
-          role="alert"
-          className="flex flex-col items-center gap-4 p-6 text-center"
-        >
-          <p className="m-0 text-body leading-body text-signal-critical">
-            {discoverError}
-          </p>
-          {onRetryDiscover && (
-            <Button
-              type="button"
-              variant="outline"
-              data-testid="discover-retry-btn"
-              onClick={onRetryDiscover}
-            >
-              Retry
-            </Button>
-          )}
-        </div>
-      )}
-
-      {!isDiscovering && !discoverError && discoveredPages.length === 0 && (
+      {rows.length > 0 && (
         <>
-          {completenessNotes}
-          <div
-            data-testid="no-discovered-pages-state"
-            className="p-6 text-center text-body text-ink-sub"
-          >
-            No Facebook Pages were found on this account.
-          </div>
-        </>
-      )}
-
-      {!isDiscovering && !discoverError && discoveredPages.length > 0 && (
-        <>
-          {completenessNotes}
           <div className="mb-1 flex flex-wrap items-center justify-between gap-4 px-0.5">
             <div className="relative flex max-w-60 flex-1 items-center">
               <SearchIcon
@@ -466,82 +621,92 @@ export function SelectPagesStep({
                 className="border-line bg-canvas pl-8 shadow-none"
               />
             </div>
-
             <div className="flex items-center gap-2">
               <span className="text-metadata text-ink-sub">
-                {discoveredPages.length}{' '}
-                {discoveredPages.length === 1 ? 'page found' : 'pages found'}
+                {rows.length} {rows.length === 1 ? 'page found' : 'pages found'}
               </span>
-
-              {selectableIds.length > 0 && (
+              <Select
+                value={pageSort}
+                onValueChange={(value) =>
+                  onPageSortChange(value as AddPagePageSort)
+                }
+              >
+                <SelectTrigger
+                  aria-label="Sort pages by followers"
+                  size="sm"
+                  data-testid="pages-sort-select"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {ADD_PAGE_PAGE_SORT_OPTIONS.map((option) => (
+                    <SelectItem key={option} value={option}>
+                      {option}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {selectableKeys.length > 0 && (
                 <button
                   type="button"
                   data-testid="select-all-pages-btn"
-                  aria-pressed={allSelectableChecked}
-                  onClick={onSelectAll}
+                  aria-pressed={allChecked}
+                  onClick={onToggleAllPages}
                   className="inline-flex min-h-11 items-center px-2 text-metadata font-semibold text-link outline-none focus-visible:outline-2 focus-visible:outline-link"
                 >
-                  {allSelectableChecked ? 'Deselect All' : 'Select All'}
+                  {allChecked ? 'Deselect All' : 'Select All'}
                 </button>
               )}
             </div>
           </div>
-
           <div
             data-testid="discovered-pages-list"
             className="flex max-h-85 flex-col overflow-y-auto border-t border-line"
           >
-            {filteredDiscoveredPages.map((page) => {
-              const isChecked =
-                page.isImported || selectedPageIds.includes(page.fbPageId);
-              const followers =
-                page.currentFollowers ?? page.followersCount ?? 0;
-              const isSelected = !page.isImported && isChecked;
-
+            {visibleRows.map((row) => {
+              const checked = row.isImported || selectedPageKeys.includes(row.key);
+              const isSelected = !row.isImported && checked;
+              const suffix = formatPageIdSuffix(row.fbPageId);
               return (
                 <label
-                  key={page.fbPageId}
-                  data-testid={`discovered-page-row-${page.fbPageId}`}
+                  key={row.key}
+                  data-testid={`discovered-page-row-${row.accountId}-${row.fbPageId}`}
                   className={cn(
                     'flex items-center gap-4 rounded-xs border-b border-line px-3 py-2.5 transition-colors',
                     isSelected ? 'bg-subtle' : 'bg-transparent',
-                    page.isImported
+                    row.isImported
                       ? 'cursor-default opacity-60'
                       : 'cursor-pointer hover:bg-hover'
                   )}
                 >
                   <Checkbox
-                    data-testid={`discovered-page-checkbox-${page.fbPageId}`}
-                    checked={isChecked}
-                    disabled={page.isImported}
+                    data-testid={`discovered-page-checkbox-${row.accountId}-${row.fbPageId}`}
+                    checked={checked}
+                    disabled={row.isImported}
                     onCheckedChange={() => {
-                      if (!page.isImported) {
-                        onTogglePage(page.fbPageId);
-                      }
+                      if (!row.isImported) onTogglePage(row.key);
                     }}
                   />
-
                   <DiscoveredPageAvatar
-                    pageName={page.pageName}
-                    profilePictureUrl={page.profilePictureUrl}
+                    pageName={row.pageName}
+                    profilePictureUrl={row.profilePictureUrl}
                   />
-
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-body font-semibold text-ink">
-                      {page.pageName}
-                    </div>
-                    <div className="mt-0.5 text-metadata text-ink-sub">
-                      {page.category || 'Facebook Page'} •{' '}
-                      {followers.toLocaleString('en-US')} followers
-                      {formatPageIdSuffix(page.fbPageId)
-                        ? ` · Page ID ${formatPageIdSuffix(page.fbPageId)}`
-                        : ''}
-                    </div>
-                  </div>
-
-                  {page.isImported && (
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-body font-semibold text-ink">
+                      {row.pageName}
+                    </span>
+                    <span className="mt-0.5 block truncate text-metadata text-ink-sub">
+                      {row.category || 'Facebook Page'} •{' '}
+                      {row.followers.toLocaleString('en-US')} followers
+                      {suffix ? ` · Page ID ${suffix}` : ''}
+                    </span>
+                    <span className="mt-0.5 block truncate text-metadata text-ink-sub">
+                      via {row.accountName}
+                    </span>
+                  </span>
+                  {row.isImported && (
                     <span
-                      data-testid={`already-added-${page.fbPageId}`}
+                      data-testid={`already-added-${row.accountId}-${row.fbPageId}`}
                       className="shrink-0 text-metadata font-medium text-ink-dim"
                     >
                       Already added
@@ -552,6 +717,16 @@ export function SelectPagesStep({
             })}
           </div>
         </>
+      )}
+      {rows.length === 0 && !anyLoadingOrError && (
+        <p className="p-6 text-center text-body text-ink-sub">
+          No pages on the selected accounts.
+        </p>
+      )}
+      {rows.length > 0 && visibleRows.length === 0 && (
+        <p className="p-6 text-center text-body text-ink-sub">
+          No pages match your search.
+        </p>
       )}
     </div>
   );

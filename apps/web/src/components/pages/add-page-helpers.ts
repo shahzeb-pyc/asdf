@@ -27,7 +27,8 @@ export type AddPageStep =
   | 'select-account'
   | 'select-pages'
   | 'select-timezone'
-  | 'select-posting-times';
+  | 'select-posting-times'
+  | 'result';
 
 /**
  * One posting time in the Add Page flow (steps 3–4). The shape mirrors
@@ -219,54 +220,169 @@ export function getExpiredAccounts(
  * the connected and expired lists were rendered. They are listed
  * separately with the same reconnect recovery as expired accounts.
  */
-export function getErrorAccounts(
-  accounts: FacebookAccountItem[]
-): FacebookAccountItem[] {
-  return accounts.filter((acc) => getAccountHealth(acc) === 'error');
+/* ------------------------------------------------------------------ */
+/* Bulk flow (spec 342)                                                */
+/* ------------------------------------------------------------------ */
+
+/** One discovered page row in the combined step-2 list. */
+export interface BulkDiscoveredPageRow {
+  key: string;
+  accountId: string;
+  accountName: string;
+  fbPageId: string;
+  pageName: string;
+  profilePictureUrl: string | null;
+  category: string | null;
+  followers: number;
+  isImported: boolean;
 }
 
-export function getSelectablePageIds(pages: DiscoveredPageItem[]): string[] {
-  return pages.filter((p) => !p.isImported).map((p) => p.fbPageId);
+export type AddPagePageSort = 'Default order' | 'Highest first' | 'Lowest first';
+
+export const ADD_PAGE_PAGE_SORT_OPTIONS: readonly AddPagePageSort[] = [
+  'Default order',
+  'Highest first',
+  'Lowest first',
+];
+
+export function bulkPageKey(accountId: string, fbPageId: string): string {
+  return `${accountId}:${fbPageId}`;
 }
 
-export function toggleSelectAllPages(
-  pages: DiscoveredPageItem[],
-  currentSelectedIds: string[]
+export function toBulkRows(
+  account: FacebookAccountItem,
+  pages: DiscoveredPageItem[]
+): BulkDiscoveredPageRow[] {
+  return pages.map((page) => ({
+    key: bulkPageKey(account.id, page.fbPageId),
+    accountId: account.id,
+    accountName: account.displayName,
+    fbPageId: page.fbPageId,
+    pageName: page.pageName,
+    profilePictureUrl: page.profilePictureUrl ?? null,
+    category: page.category ?? null,
+    followers: page.currentFollowers ?? page.followersCount ?? 0,
+    isImported: page.isImported,
+  }));
+}
+
+export function filterBulkRows(
+  rows: BulkDiscoveredPageRow[],
+  query: string
+): BulkDiscoveredPageRow[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return rows;
+  return rows.filter(
+    (row) =>
+      row.pageName.toLowerCase().includes(q) ||
+      row.accountName.toLowerCase().includes(q) ||
+      Boolean(row.category?.toLowerCase().includes(q))
+  );
+}
+
+export function sortBulkRows(
+  rows: BulkDiscoveredPageRow[],
+  sort: AddPagePageSort
+): BulkDiscoveredPageRow[] {
+  if (sort === 'Highest first') {
+    return [...rows].sort((a, b) => b.followers - a.followers);
+  }
+  if (sort === 'Lowest first') {
+    return [...rows].sort((a, b) => a.followers - b.followers);
+  }
+  return rows;
+}
+
+export function getSelectableBulkKeys(
+  rows: BulkDiscoveredPageRow[]
 ): string[] {
-  const selectableIds = getSelectablePageIds(pages);
-  if (selectableIds.length === 0) {
-    return [];
-  }
-  const currentSet = new Set(currentSelectedIds);
-  const allSelected = selectableIds.every((id) => currentSet.has(id));
-  return allSelected ? [] : selectableIds;
+  return rows.filter((row) => !row.isImported).map((row) => row.key);
 }
 
-export function computeConfirmButtonText(
-  isSubmitting: boolean,
-  selectedCount: number
-): string {
-  if (isSubmitting) return 'Adding Pages...';
-  if (selectedCount === 0) return 'Add Selected Pages';
-  const unit = selectedCount === 1 ? 'Page' : 'Pages';
-  return `Import ${selectedCount} ${unit}`;
+export function toggleSelectAllBulkKeys(
+  rows: BulkDiscoveredPageRow[],
+  currentSelectedKeys: string[]
+): string[] {
+  const selectable = getSelectableBulkKeys(rows);
+  if (selectable.length === 0) return [];
+  const current = new Set(currentSelectedKeys);
+  return selectable.every((key) => current.has(key)) ? [] : selectable;
 }
 
-export function computeHeaderSubtitle(
-  step: AddPageStep,
-  accountName?: string | null,
-  pagesCount = 0
-): string {
-  if (step === 'select-account') {
-    return 'Choose which connected Facebook account you want to import pages from.';
+export interface AddPageCapState {
+  selected: number;
+  remaining: number | null;
+  overBy: number;
+  overCap: boolean;
+}
+
+export function addPageCapState(
+  selected: number,
+  remaining: number | null
+): AddPageCapState {
+  const overBy = remaining === null ? 0 : Math.max(0, selected - remaining);
+  return { selected, remaining, overBy, overCap: overBy > 0 };
+}
+
+export interface AddPageImportGroup {
+  accountId: string;
+  accountName: string;
+  fbPageIds: string[];
+  pageKeys: string[];
+  postingTimes: AddPagePostingTime[];
+}
+
+/**
+ * Groups selected rows into import calls: one call per
+ * (account, identical schedule). Shared mode is one schedule for
+ * every row, so it is one call per account; per-page rows with the
+ * same times on the same account still share a call.
+ */
+export function groupAddPageImports(
+  selectedRows: BulkDiscoveredPageRow[],
+  scheduleForKey: (key: string) => AddPagePostingTime[]
+): AddPageImportGroup[] {
+  const groups = new Map<string, AddPageImportGroup>();
+  for (const row of selectedRows) {
+    const postingTimes = scheduleForKey(row.key);
+    const groupKey = `${row.accountId}|${JSON.stringify(postingTimes)}`;
+    const existing = groups.get(groupKey);
+    if (existing) {
+      existing.fbPageIds.push(row.fbPageId);
+      existing.pageKeys.push(row.key);
+    } else {
+      groups.set(groupKey, {
+        accountId: row.accountId,
+        accountName: row.accountName,
+        fbPageIds: [row.fbPageId],
+        pageKeys: [row.key],
+        postingTimes,
+      });
+    }
   }
-  const name = accountName || 'Connected Account';
-  // Step 2 counts pages available; steps 3–4 count pages selected,
-  // and the timezone + times shown here apply to all of them.
-  const singular = step === 'select-pages' ? 'page available' : 'page selected';
-  const plural = step === 'select-pages' ? 'pages available' : 'pages selected';
-  const unit = pagesCount === 1 ? singular : plural;
-  return `${name} · ${pagesCount} ${unit}`;
+  return [...groups.values()];
+}
+
+/** Runs tasks with bounded concurrency, preserving input order. */
+export async function runBounded<T, R>(
+  items: T[],
+  concurrency: number,
+  task: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const workers = Array.from(
+    { length: Math.max(1, Math.min(concurrency, items.length)) },
+    async () => {
+      while (next < items.length) {
+        const index = next;
+        next += 1;
+        results[index] = await task(items[index]!, index);
+      }
+    }
+  );
+  await Promise.all(workers);
+  return results;
 }
 
 export function filterDiscoveredPages(
