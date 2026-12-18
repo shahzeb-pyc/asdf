@@ -132,7 +132,7 @@ describe('AddPageModal steps 3–4', () => {
     );
 
     // Steps 3–4 are lazy-loaded: wait for the Step 3 body first.
-    expect(await screen.findByText('Select timezone')).toBeTruthy();
+    expect(await screen.findByText('Step 3 of 4: Select Timezone')).toBeTruthy();
     expect(await screen.findByText(/No timezone selected yet/)).toBeTruthy();
     const toPostingTimes = screen.getByTestId(
       'continue-to-posting-times-btn'
@@ -145,7 +145,7 @@ describe('AddPageModal steps 3–4', () => {
     await waitFor(() => expect(toPostingTimes.disabled).toBe(false));
     fireEvent.click(toPostingTimes);
 
-    expect(screen.getByText('Set posting times')).toBeTruthy();
+    expect(screen.getByText('Step 4 of 4: Set Posting Times')).toBeTruthy();
     expect(
       (await screen.findByTestId('add-page-selected-timezone-note'))
         .textContent
@@ -239,7 +239,7 @@ describe('AddPageModal steps 3–4', () => {
       />
     );
 
-    fireEvent.click(screen.getByTestId('continue-to-timezone-btn'));
+    fireEvent.click(screen.getByTestId('pages-next-btn'));
     fireEvent.click(
       await screen.findByTestId('add-page-timezone-option-Asia/Karachi')
     );
@@ -253,7 +253,7 @@ describe('AddPageModal steps 3–4', () => {
     expect(screen.getByText(/Posts will go out at 05:30 PM/)).toBeTruthy();
 
     // Step 4 → Step 3 keeps the timezone; Step 3 → Step 4 keeps the time.
-    fireEvent.click(screen.getByTestId('back-to-timezone-btn'));
+    fireEvent.click(screen.getByTestId('posting-times-back-btn'));
     expect(
       screen.getByText(/Selected timezone: Karachi/)
     ).toBeTruthy();
@@ -274,11 +274,11 @@ describe('AddPageModal steps 3–4', () => {
     ).toBe('17:30');
 
     // Step 4 → Step 3 → Step 2 keeps the page selection (Continue enabled).
-    fireEvent.click(screen.getByTestId('back-to-timezone-btn'));
-    fireEvent.click(screen.getByTestId('back-to-pages-btn'));
-    expect(screen.getByText('Select Facebook Pages to Add')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('posting-times-back-btn'));
+    fireEvent.click(screen.getByTestId('timezone-back-btn'));
+    expect(screen.getByText('Step 2 of 4: Select Pages')).toBeTruthy();
     expect(
-      (screen.getByTestId('continue-to-timezone-btn') as HTMLButtonElement)
+      (screen.getByTestId('pages-next-btn') as HTMLButtonElement)
         .disabled
     ).toBe(false);
   });
@@ -323,7 +323,7 @@ describe('AddPageModal steps 3–4', () => {
     expect(error.textContent).toContain("Couldn't add the selected pages.");
     expect(onSuccess).not.toHaveBeenCalled();
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
-    expect(screen.getByText('Set posting times')).toBeTruthy();
+    expect(screen.getByText('Step 4 of 4: Set Posting Times')).toBeTruthy();
 
     fireEvent.click(confirm);
     await waitFor(() =>
@@ -451,7 +451,7 @@ describe('AddPageModal steps 3–4', () => {
       "Couldn't add the selected pages."
     );
     // The schedule is kept for retry.
-    expect(screen.getByText('Set posting times')).toBeTruthy();
+    expect(screen.getByText('Step 4 of 4: Set Posting Times')).toBeTruthy();
     expect(
       (
         screen.getByTestId(
@@ -610,7 +610,7 @@ describe('AddPageModal steps 3–4', () => {
       />
     );
 
-    fireEvent.click(screen.getByTestId('continue-to-timezone-btn'));
+    fireEvent.click(screen.getByTestId('pages-next-btn'));
     fireEvent.click(
       await screen.findByTestId('add-page-timezone-option-Asia/Karachi')
     );
@@ -624,18 +624,13 @@ describe('AddPageModal steps 3–4', () => {
 
     // Back to pages, then back to accounts, then pick the account
     // again: the page selection resets, the schedule does not.
-    fireEvent.click(screen.getByTestId('back-to-timezone-btn'));
-    fireEvent.click(screen.getByTestId('back-to-pages-btn'));
-    fireEvent.click(screen.getByTestId('change-account-btn'));
-    expect(screen.getByText('Select a Facebook Account')).toBeTruthy();
-    fireEvent.click(
-      screen.getByTestId(`select-account-${activeAccount.id}`)
-    );
-    await screen.findByText('Select Facebook Pages to Add');
-    fireEvent.click(
-      screen.getByTestId('discovered-page-checkbox-fb_page_201')
-    );
-    fireEvent.click(screen.getByTestId('continue-to-timezone-btn'));
+    fireEvent.click(screen.getByTestId('posting-times-back-btn'));
+    fireEvent.click(screen.getByTestId('timezone-back-btn'));
+    fireEvent.click(screen.getByTestId('pages-back-btn'));
+    expect(screen.getByText('Step 1 of 4: Select Accounts')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('accounts-next-btn'));
+    await screen.findByTestId('discovered-pages-list');
+    fireEvent.click(screen.getByTestId('pages-next-btn'));
     expect(
       screen.getByTestId('add-page-timezone-note').textContent
     ).toContain('Asia/Karachi');
@@ -649,7 +644,7 @@ describe('AddPageModal steps 3–4', () => {
     ).toBe('17:30');
   });
 
-  it('Cancel closes and resets the schedule', async () => {
+  it('no Cancel button; the dialog X closes (spec 342, mirror ADU)', async () => {
     const onOpenChange = vi.fn();
     render(
       <AddPageModal
@@ -664,7 +659,8 @@ describe('AddPageModal steps 3–4', () => {
         initialSelectedTimezone="Asia/Karachi"
       />
     );
-    fireEvent.click(screen.getByTestId('cancel-add-pages-btn'));
+    expect(screen.queryByTestId('cancel-add-pages-btn')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 

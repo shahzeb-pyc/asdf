@@ -172,7 +172,7 @@ describe('Add Page edges', () => {
     expect(screen.getByTestId('no-active-accounts-notice')).toBeTruthy();
   });
 
-  it('K9: error-health accounts render with a reconnect recovery instead of vanishing', () => {
+  it('error-health accounts are hidden in bulk Add Page (spec 342)', () => {
     render(
       <AddPageModal
         subdomain="acme"
@@ -181,11 +181,8 @@ describe('Add Page edges', () => {
         accounts={[errorAccount]}
       />
     );
-    expect(screen.getByTestId('error-accounts-list')).toBeTruthy();
-    expect(
-      screen.getByTestId(`reconnect-account-${errorAccount.id}`)
-    ).toBeTruthy();
-    expect(screen.queryByTestId('no-active-accounts-notice')).toBeNull();
+    expect(screen.queryByTestId(`select-account-${errorAccount.id}`)).toBeNull();
+    expect(screen.getByTestId('no-active-accounts-notice')).toBeTruthy();
   });
 
   it('K9: a failed discover shows an error + Retry, never the empty state, and Retry recovers', async () => {
@@ -224,18 +221,19 @@ describe('Add Page edges', () => {
         accounts={[sarahAccount]}
       />
     );
-    fireEvent.click(screen.getByTestId(`select-account-${sarahAccount.id}`));
-    const error = await screen.findByTestId('discover-error-state');
+    fireEvent.click(screen.getByTestId(`account-checkbox-${sarahAccount.id}`));
+    fireEvent.click(screen.getByTestId('accounts-next-btn'));
+    const error = await screen.findByTestId(`discover-error-${sarahAccount.id}`);
     expect(error.textContent).toContain(
       "Couldn't load pages from this Facebook account."
     );
-    expect(screen.queryByTestId('no-discovered-pages-state')).toBeNull();
+    expect(screen.queryByText('No pages on the selected accounts.')).toBeNull();
     // Spec 226: an auth-dead 403 is tried exactly once — retrying a
     // dead token cannot help.
     expect(discoverCallCount()).toBe(1);
-    fireEvent.click(screen.getByTestId('discover-retry-btn'));
+    fireEvent.click(screen.getByTestId(`discover-retry-${sarahAccount.id}`));
     await screen.findByTestId('discovered-pages-list');
-    expect(screen.queryByTestId('discover-error-state')).toBeNull();
+    expect(screen.queryByTestId(`discover-error-${sarahAccount.id}`)).toBeNull();
     // The manual Retry re-runs discover once more.
     expect(discoverCallCount()).toBe(2);
   });
@@ -271,10 +269,11 @@ describe('Add Page edges', () => {
         accounts={[sarahAccount]}
       />
     );
-    fireEvent.click(screen.getByTestId(`select-account-${sarahAccount.id}`));
+    fireEvent.click(screen.getByTestId(`account-checkbox-${sarahAccount.id}`));
+    fireEvent.click(screen.getByTestId('accounts-next-btn'));
     await screen.findByTestId('discovered-pages-list');
-    expect(screen.getByTestId('discover-truncated-warning')).toBeTruthy();
-    expect(screen.getByTestId('discover-dropped-note').textContent).toContain(
+    expect(screen.getByTestId(`discover-truncated-${sarahAccount.id}`)).toBeTruthy();
+    expect(screen.getByTestId(`discover-dropped-${sarahAccount.id}`).textContent).toContain(
       '2 items'
     );
   });
@@ -449,12 +448,13 @@ describe('Pages shell secondary failures + import visibility', () => {
     });
     fireEvent.click(screen.getByTestId('header-add-page-btn'));
     await screen.findByTestId('add-page-modal');
-    fireEvent.click(screen.getByTestId(`select-account-${sarahAccount.id}`));
+    fireEvent.click(screen.getByTestId(`account-checkbox-${sarahAccount.id}`));
+    fireEvent.click(screen.getByTestId('accounts-next-btn'));
     await screen.findByTestId('discovered-pages-list');
     fireEvent.click(
-      screen.getByTestId('discovered-page-checkbox-fb_page_201')
+      screen.getByTestId(`discovered-page-checkbox-${sarahAccount.id}-fb_page_201`)
     );
-    const toTimezone = screen.getByTestId('continue-to-timezone-btn');
+    const toTimezone = screen.getByTestId('pages-next-btn');
     await waitFor(() =>
       expect((toTimezone as HTMLButtonElement).disabled).toBe(false)
     );

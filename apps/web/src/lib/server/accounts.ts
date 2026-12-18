@@ -66,6 +66,8 @@ interface AccountRow {
   tokenExpiresAt?: string | Date | null;
   connected_pages_count?: number | string | null;
   connectedPagesCount?: number | string | null;
+  schedule_connected_pages_count?: number | string | null;
+  scheduleConnectedPagesCount?: number | string | null;
   connected_pages?: unknown;
   connectedPages?: unknown;
   created_at?: string | Date | null;
@@ -98,6 +100,11 @@ function mapAccountRowToView(row: AccountRow) {
     tokenExpiresAt,
     connectedPagesCount: Number(
       row.connected_pages_count ?? row.connectedPagesCount ?? 0
+    ),
+    scheduleConnectedPagesCount: Number(
+      row.schedule_connected_pages_count ??
+        row.scheduleConnectedPagesCount ??
+        0
     ),
     connectedPages: Array.isArray(rawConnectedPages) ? rawConnectedPages : [],
     createdAt: row.created_at || row.createdAt,
@@ -358,6 +365,7 @@ async function fetchSqlAccountsPage(
       // without a page avatar URL. The avatar URLs were the bulk of
       // the 59 kB list payload for 14 accounts.
       COUNT(d.id)::int AS connected_pages_count,
+      COUNT(d.id) FILTER (WHERE d.section = 'schedule')::int AS schedule_connected_pages_count,
       COALESCE(
         json_agg(
           json_build_object(
@@ -528,6 +536,7 @@ interface SupabaseLinkedPageRow {
   id: string;
   account_id: string;
   name: string;
+  section?: string | null;
 }
 
 const SUPABASE_LINKED_PAGES_PAGE_SIZE = 1000;
@@ -720,7 +729,7 @@ async function fetchSupabaseAccountsPage(
       const from = pageIndex * SUPABASE_LINKED_PAGES_PAGE_SIZE;
       const { data, error } = await (supabase
         .from('destinations')
-        .select('id, account_id, name')
+        .select('id, account_id, name, section')
         .eq('workspace_id', workspaceId)
         .eq('platform', 'facebook')
         .in('account_id', accountIds)
@@ -777,6 +786,9 @@ async function fetchSupabaseAccountsPage(
       created_at: acc.created_at,
       updated_at: acc.updated_at,
       connected_pages_count: linked.length,
+      schedule_connected_pages_count: linked.filter(
+        (p) => p.section === 'schedule'
+      ).length,
       // F3: id + name only — see the json_agg note in the SQL path.
       connected_pages: linked.map((p) => ({ id: p.id, pageName: p.name })),
     };

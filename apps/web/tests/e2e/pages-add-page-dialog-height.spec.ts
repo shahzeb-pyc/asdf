@@ -13,7 +13,7 @@
  * Replaces the temporary spec 274 width probe
  * (pages-add-page-dialog-width-probe.spec.ts), which only measured
  * and asserted the modal exists. This spec asserts the fixed
- * behaviour: compact dialog, scrolling list, Cancel footer visible.
+ * behaviour: compact dialog, scrolling list, footer visible.
  *
  * Hermetic: same fixture pattern as
  * pages-add-page-discover-retry.spec.ts — the shared fixture boundary
@@ -112,13 +112,13 @@ async function measure(page: Page): Promise<HeightResult> {
         rowCount: document.querySelectorAll(
           // Rows are buttons; the list container itself
           // (select-account-list) shares the prefix, so scope to buttons.
-          'button[data-testid^="select-account-"]',
+          'label[data-testid^="select-account-"]',
         ).length,
       };
     }
 
     const cancel = document.querySelector(
-      '[data-testid="cancel-add-pages-btn"]',
+      '[data-testid="accounts-next-btn"]',
     ) as HTMLElement | null;
     if (cancel) {
       const rect = cancel.getBoundingClientRect();
@@ -204,7 +204,7 @@ for (const viewport of [
         result.accountList.clientHeight + 10,
       );
 
-      // The Cancel footer is visible without scrolling the page.
+      // Spec 342: no Cancel (mirror ADU); the Next footer is visible.
       expect(result.cancel.found).toBe(true);
       expect(result.cancel.top).toBeGreaterThanOrEqual(0);
       expect(result.cancel.bottom).toBeLessThanOrEqual(

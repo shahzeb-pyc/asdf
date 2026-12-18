@@ -143,7 +143,8 @@ async function openDiscover(page: Page) {
   await page.goto(`/tenant/${SUB}/inapp-schedule`);
   await page.getByTestId('header-add-page-btn').click();
   await expect(page.getByTestId('add-page-modal')).toBeVisible({ timeout: 15_000 });
-  await page.getByTestId(`select-account-${CONNECTED_ACCOUNT.id}`).click();
+  await page.getByTestId(`account-checkbox-${CONNECTED_ACCOUNT.id}`).click();
+  await page.getByTestId('accounts-next-btn').click();
 }
 
 for (const viewport of [
@@ -162,7 +163,7 @@ for (const viewport of [
       // The page shows with no error and no manual Retry clicked.
       await expect(page.getByTestId('discovered-pages-list')).toBeVisible({ timeout: 15_000 });
       await expect(page.getByText('Discovered Page', { exact: true })).toBeVisible();
-      await expect(page.getByTestId('discover-error-state')).toHaveCount(0);
+      await expect(page.getByTestId(`discover-error-${CONNECTED_ACCOUNT.id}`)).toHaveCount(0);
       // The retry happened: the failed first attempt + the retry.
       expect(fixture.calls).toBe(2);
     });
@@ -172,13 +173,13 @@ for (const viewport of [
       await openDiscover(page);
       // The failing discover shows the busy message with its Retry
       // button — never the "check the account connection" message.
-      const error = page.getByTestId('discover-error-state');
+      const error = page.getByTestId(`discover-error-${CONNECTED_ACCOUNT.id}`);
       await expect(error).toBeVisible({ timeout: 15_000 });
       await expect(error).toContainText(
         "Facebook was busy and couldn't load this account's pages. Please try again."
       );
       await expect(page.getByText(/check the account connection/)).toHaveCount(0);
-      await expect(page.getByTestId('discover-retry-btn')).toBeVisible();
+      await expect(page.getByTestId(`discover-retry-${CONNECTED_ACCOUNT.id}`)).toBeVisible();
       // Exactly three attempts: initial + two retries, then it stops.
       expect(fixture.calls).toBe(3);
     });

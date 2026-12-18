@@ -266,12 +266,13 @@ test.describe('in-app schedule list + add page (spec 131 PR-131-2)', () => {
 
     await page.getByTestId('header-add-page-btn').click();
     await expect(page.getByTestId('add-page-modal')).toBeVisible({ timeout: 15_000 });
-    await page.getByTestId(`select-account-${CONNECTED_ACCOUNT.id}`).click();
+    await page.getByTestId(`account-checkbox-${CONNECTED_ACCOUNT.id}`).click();
+    await page.getByTestId('accounts-next-btn').click();
 
     await expect(page.getByTestId('discovered-pages-list')).toBeVisible({ timeout: 15_000 });
-    await page.getByTestId('discovered-page-checkbox-100000000000099').click();
+    await page.getByTestId(`discovered-page-checkbox-${CONNECTED_ACCOUNT.id}-100000000000099`).click();
     // 4-step flow: Step 2 only continues to the timezone step.
-    await page.getByTestId('continue-to-timezone-btn').click();
+    await page.getByTestId('pages-next-btn').click();
     await page.getByTestId('add-page-timezone-search-input').fill('Chicago');
     await page.getByTestId('add-page-timezone-option-America/Chicago').click();
     await page.getByTestId('continue-to-posting-times-btn').click();
@@ -310,7 +311,8 @@ test.describe('in-app schedule list + add page (spec 131 PR-131-2)', () => {
       expect(rowBox, 'account row target at ' + width).not.toBeNull();
       expect(rowBox!.height).toBeGreaterThanOrEqual(44);
 
-      await accountRow.click();
+      await page.getByTestId(`account-checkbox-${CONNECTED_ACCOUNT.id}`).click();
+      await page.getByTestId('accounts-next-btn').click();
       await expect(page.getByTestId('discovered-pages-list')).toBeVisible({ timeout: 15_000 });
       await expectNoDocumentOverflow(page);
       await page.keyboard.press('Escape');

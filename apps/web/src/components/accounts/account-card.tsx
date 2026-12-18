@@ -59,6 +59,8 @@ export interface FacebookAccountItem {
   status: 'active' | 'disconnected' | 'expired';
   tokenExpiresAt?: string | null | undefined;
   connectedPagesCount: number;
+  /** Spec 342: In-App Schedule-section linked pages only. */
+  scheduleConnectedPagesCount?: number | undefined;
   connectedPages?: FacebookAccountLinkedPageItem[] | undefined;
   createdAt: string;
   updatedAt?: string | undefined;

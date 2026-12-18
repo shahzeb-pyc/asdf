@@ -41,8 +41,9 @@ import {
   buildSettingsFacebookHref,
   getActiveAccounts,
   getExpiredAccounts,
-  getSelectablePageIds,
-  toggleSelectAllPages,
+  getSelectableBulkKeys,
+  toBulkRows,
+  toggleSelectAllBulkKeys,
   type DiscoveredPageItem,
 } from '@/components/pages/add-page-modal';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -274,6 +275,7 @@ describe('Facebook Pages UI Suite (Spec 032)', () => {
     profilePictureUrl: 'https://graph.facebook.com/v26.0/u1/picture',
     status: 'active',
     connectedPagesCount: 2,
+    scheduleConnectedPagesCount: 2,
     createdAt: '2026-10-01T00:00:00.000Z',
   };
 
@@ -669,7 +671,7 @@ describe('Facebook Pages UI Suite (Spec 032)', () => {
       },
     ];
 
-    it('Step 1 lists active accounts and shows expired accounts grayed with inline Reconnect (Spec 102)', () => {
+    it('Step 1 lists active accounts and hides expired accounts (spec 342)', () => {
       const accounts = [sampleActiveAccount, sampleExpiredAccount];
       expect(getActiveAccounts(accounts)).toEqual([sampleActiveAccount]);
       expect(getExpiredAccounts(accounts)).toEqual([sampleExpiredAccount]);
@@ -683,17 +685,14 @@ describe('Facebook Pages UI Suite (Spec 032)', () => {
         />
       );
 
-      expect(screen.getByText('Select a Facebook Account')).toBeTruthy();
+      expect(screen.getByText('Step 1 of 4: Select Accounts')).toBeTruthy();
       expect(screen.getByTestId('select-account-list')).toBeTruthy();
       expect(screen.getByTestId('select-account-acc-1')).toBeTruthy();
       expect(screen.getByText('Sarah Connor')).toBeTruthy();
       expect(screen.getByText('2 pages linked')).toBeTruthy();
-      // Expired account is listed grayed with inline Reconnect — never as an import source
+      // Spec 342: expired accounts are hidden, ADU-style.
       expect(screen.queryByTestId('select-account-acc-expired')).toBeNull();
-      expect(screen.getByTestId('expired-account-acc-expired')).toBeTruthy();
-      expect(screen.getByTestId('reconnect-account-acc-expired')).toBeTruthy();
-      expect(screen.getByText('Reconnect')).toBeTruthy();
-      expect(screen.getByText(/Session expired/)).toBeTruthy();
+      expect(screen.queryByText(/Session expired/)).toBeNull();
     });
 
     it('Step 1 caps the account list height so a long list scrolls inside the dialog instead of stretching it full-height (Spec 277)', () => {
@@ -729,9 +728,8 @@ describe('Facebook Pages UI Suite (Spec 032)', () => {
       }
     });
 
-    it('Step 1 keeps the expired accounts list outside the capped account list (Spec 277)', () => {
+    it('Step 1 expired accounts never render inside the capped list (spec 342)', () => {
       const accounts = [sampleActiveAccount, sampleExpiredAccount];
-
       renderBehavioural(
         <AddPageModal
           subdomain="acme"
@@ -740,14 +738,9 @@ describe('Facebook Pages UI Suite (Spec 032)', () => {
           accounts={accounts}
         />
       );
-
       const list = screen.getByTestId('select-account-list');
       expect(list.classList.contains('max-h-85')).toBe(true);
-      // The expired row stays visible without scrolling the active
-      // list — it lives in its own list below the capped one.
-      const expiredRow = screen.getByTestId('expired-account-acc-expired');
-      expect(expiredRow).toBeTruthy();
-      expect(list.contains(expiredRow)).toBe(false);
+      expect(screen.queryByTestId('select-account-acc-expired')).toBeNull();
     });
 
     it('Step 1 shows "No active Facebook accounts connected" notice only when no accounts exist at all (Spec 102)', () => {
@@ -757,36 +750,18 @@ describe('Facebook Pages UI Suite (Spec 032)', () => {
           open={true}
           onOpenChange={vi.fn()}
           accounts={[]}
-          onNavigateToAccounts={vi.fn()}
         />
       );
 
       expect(screen.getByTestId('no-active-accounts-notice')).toBeTruthy();
-      expect(screen.getByText('No active Facebook accounts connected')).toBeTruthy();
-      expect(screen.getByTestId('go-to-accounts-btn')).toBeTruthy();
+      expect(screen.getByText('No active Facebook accounts connected.')).toBeTruthy();
     });
 
-    it('"Go to Facebook Accounts" is a real link to the Accounts route and still runs the navigation callback (Spec 109)', () => {
+    it('accounts href helpers stay stable (Spec 109)', () => {
       expect(buildAccountsHref('acme')).toBe('/tenant/acme/accounts');
       expect(buildSettingsFacebookHref('acme')).toBe(
         '/tenant/acme/settings?tab=byoc'
       );
-
-      const onNavigateToAccounts = vi.fn();
-      const onOpenChange = vi.fn();
-      renderBehavioural(
-        <AddPageModal
-          subdomain="acme"
-          open={true}
-          onOpenChange={onOpenChange}
-          accounts={[]}
-          onNavigateToAccounts={onNavigateToAccounts}
-        />
-      );
-      // The navigation target is the element's own href, not only a
-      // callback fired while the dialog is closing.
-      const link = screen.getByTestId('go-to-accounts-btn');
-      expect(link.getAttribute('href')).toBe('/tenant/acme/accounts');
     });
 
     it('never shows missing-app guidance: no BYOC gate in the Add Page modal (Spec 313)', () => {
@@ -836,7 +811,7 @@ describe('Facebook Pages UI Suite (Spec 032)', () => {
       expect(screen.getByText(/Page ID …333333/)).toBeTruthy();
     });
 
-    it('Step 1 never shows the no-accounts claim when an expired-but-linked account exists (Spec 102)', () => {
+    it('Step 1 with only an expired account shows the no-active notice (spec 342)', () => {
       renderBehavioural(
         <AddPageModal
           subdomain="acme"
@@ -845,26 +820,12 @@ describe('Facebook Pages UI Suite (Spec 032)', () => {
           accounts={[sampleExpiredAccount]}
         />
       );
-
-      expect(screen.queryByTestId('no-active-accounts-notice')).toBeNull();
+      expect(screen.getByTestId('no-active-accounts-notice')).toBeTruthy();
       expect(
-        screen.queryByText('No active Facebook accounts connected')
-      ).toBeNull();
-      expect(screen.getByTestId('expired-account-acc-expired')).toBeTruthy();
+        screen.getByText('No active Facebook accounts connected.')
+      ).toBeTruthy();
     });
 
-    it('inline Reconnect on an expired account calls onReconnectAccount (Spec 102) — covered live in pages-behaviour.test.tsx', () => {
-      renderBehavioural(
-        <AddPageModal
-          subdomain="acme"
-          open={true}
-          onOpenChange={vi.fn()}
-          accounts={[sampleExpiredAccount]}
-          onReconnectAccount={vi.fn()}
-        />
-      );
-      expect(screen.getByTestId('reconnect-account-acc-expired')).toBeTruthy();
-    });
 
     it('selecting an account in Step 1 queries the discover endpoint and transitions to Step 2 — covered live in pages-behaviour.test.tsx (typed client, PR-131-2)', () => {
       expect(buildAccountsHref('acme')).toBe('/tenant/acme/accounts');
@@ -884,32 +845,30 @@ describe('Facebook Pages UI Suite (Spec 032)', () => {
         />
       );
 
-      expect(screen.getByText('Select Facebook Pages to Add')).toBeTruthy();
+      expect(screen.getByText('Step 2 of 4: Select Pages')).toBeTruthy();
       expect(screen.getByTestId('discovered-pages-list')).toBeTruthy();
       expect(screen.getByTestId('select-all-pages-btn')).toBeTruthy();
 
       // Imported page is marked "Already added" and its checkbox is disabled + checked
-      expect(screen.getByTestId('already-added-fb_page_101')).toBeTruthy();
+      expect(screen.getByTestId('already-added-acc-1-fb_page_101')).toBeTruthy();
       expect(screen.getByText('Already added')).toBeTruthy();
       const importedCheckbox = screen.getByTestId(
-        'discovered-page-checkbox-fb_page_101'
+        'discovered-page-checkbox-acc-1-fb_page_101'
       ) as HTMLButtonElement;
       expect(importedCheckbox.disabled).toBe(true);
       expect(importedCheckbox.getAttribute('aria-checked')).toBe('true');
 
       // Verify Select All toggle logic excludes already-imported pages
-      expect(getSelectablePageIds(sampleDiscoveredPages)).toEqual([
-        'fb_page_202',
-        'fb_page_303',
+      const bulkRows = toBulkRows(sampleActiveAccount, sampleDiscoveredPages);
+      expect(getSelectableBulkKeys(bulkRows)).toEqual([
+        'acc-1:fb_page_202',
+        'acc-1:fb_page_303',
       ]);
-      const allSelected = toggleSelectAllPages(sampleDiscoveredPages, [
-        'fb_page_202',
+      const allSelected = toggleSelectAllBulkKeys(bulkRows, [
+        'acc-1:fb_page_202',
       ]);
-      expect(allSelected).toEqual(['fb_page_202', 'fb_page_303']);
-      const deselectedAll = toggleSelectAllPages(
-        sampleDiscoveredPages,
-        allSelected
-      );
+      expect(allSelected).toEqual(['acc-1:fb_page_202', 'acc-1:fb_page_303']);
+      const deselectedAll = toggleSelectAllBulkKeys(bulkRows, allSelected);
       expect(deselectedAll).toEqual([]);
 
       // Submitting through the typed client (POST /pages/import,
@@ -931,9 +890,9 @@ describe('Facebook Pages UI Suite (Spec 032)', () => {
       );
 
       // Header breadcrumb and subtitle
-      expect(screen.getByText('Select Facebook Pages to Add')).toBeTruthy();
-      expect(screen.getByText('Sarah Connor · 3 pages available')).toBeTruthy();
-      expect(screen.getByTestId('change-account-btn')).toBeTruthy();
+      expect(screen.getByText('Step 2 of 4: Select Pages')).toBeTruthy();
+      expect(screen.getByText('3 pages found')).toBeTruthy();
+      expect(screen.getByTestId('pages-back-btn')).toBeTruthy();
       expect(screen.getByTestId('modal-page-search-input')).toBeTruthy();
 
       // Step 2 now continues to the timezone step instead of
@@ -941,9 +900,9 @@ describe('Facebook Pages UI Suite (Spec 032)', () => {
       // once at least one page is selected, and the final Import
       // button lives on Step 4 (covered in add-page-schedule.test.tsx).
       const continueBtn = screen.getByTestId(
-        'continue-to-timezone-btn'
+        'pages-next-btn'
       ) as HTMLButtonElement;
-      expect(continueBtn.textContent).toBe('Continue');
+      expect(continueBtn.textContent).toBe('Next');
       expect(continueBtn.disabled).toBe(false);
       first.unmount();
 
@@ -961,7 +920,7 @@ describe('Facebook Pages UI Suite (Spec 032)', () => {
         />
       );
       expect(
-        (screen.getByTestId('continue-to-timezone-btn') as HTMLButtonElement)
+        (screen.getByTestId('pages-next-btn') as HTMLButtonElement)
           .disabled
       ).toBe(false);
       second.unmount();
@@ -980,7 +939,7 @@ describe('Facebook Pages UI Suite (Spec 032)', () => {
         />
       );
       expect(
-        (screen.getByTestId('continue-to-timezone-btn') as HTMLButtonElement)
+        (screen.getByTestId('pages-next-btn') as HTMLButtonElement)
           .disabled
       ).toBe(true);
     });
