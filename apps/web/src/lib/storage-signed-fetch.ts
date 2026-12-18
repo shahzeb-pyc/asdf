@@ -482,6 +482,70 @@ export class S3SignedFetchTransport {
   }
 
   /**
+   * Ranged GetObject via fetch (spec 337 text preview): reads at
+   * most `maxBytes` from the start of the object, so a 500 MB text
+   * file is never buffered whole. Returns null on 404; any other
+   * failure throws after retries. `totalBytes` comes from the
+   * Content-Range total on a 206, or Content-Length when the
+   * backend ignores Range (200) — in that case the body stream is
+   * read only up to the cap and then cancelled. Range is sent
+   * UNSIGNED (spec 287), exactly like verifyObject.
+   */
+  async getObjectRange(
+    key: string,
+    maxBytes: number
+  ): Promise<{ body: Uint8Array; totalBytes: number | null } | null> {
+    const response = await this.sendSigned('GET', key, {
+      unsignedHeaders: { range: `bytes=0-${maxBytes - 1}` },
+    });
+    if (response.status === 404) {
+      return null;
+    }
+    if (!response.ok) {
+      throw await toS3FetchError(response, 'GetObjectRange');
+    }
+    let totalBytes: number | null = null;
+    if (response.status === 206) {
+      const contentRange = response.headers.get('content-range');
+      const total =
+        contentRange === null
+          ? null
+          : /^bytes \d+-\d+\/(\d+)$/.exec(contentRange)?.[1];
+      totalBytes = total === null || total === undefined ? null : Number(total);
+    } else {
+      const length = Number(response.headers.get('content-length'));
+      totalBytes = Number.isInteger(length) && length >= 0 ? length : null;
+    }
+    if (!response.body) {
+      return { body: new Uint8Array(0), totalBytes };
+    }
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let received = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        received += value.byteLength;
+        if (received >= maxBytes) {
+          await reader.cancel();
+          break;
+        }
+      }
+    }
+    const body = new Uint8Array(Math.min(received, maxBytes));
+    let offset = 0;
+    for (const chunk of chunks) {
+      if (offset >= body.byteLength) break;
+      const slice = chunk.subarray(0, body.byteLength - offset);
+      body.set(slice, offset);
+      offset += slice.byteLength;
+    }
+    return { body, totalBytes };
+  }
+
+  /**
    * CreateMultipartUpload via fetch. Returns the upload id, or null
    * when a 200 arrived without one (the caller turns that into its
    * own loud failure, as the SDK path did).

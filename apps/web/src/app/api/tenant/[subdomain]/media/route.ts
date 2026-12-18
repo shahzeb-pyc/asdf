@@ -41,6 +41,7 @@ export async function handleListMedia(
   const parsedQuery = MediaListQuerySchema.safeParse({
     folderId: searchParams.get('folderId') || undefined,
     mediaType: searchParams.get('mediaType') || undefined,
+    excludeMediaType: searchParams.get('excludeMediaType') || undefined,
     aspectRatio: searchParams.get('aspectRatio') || undefined,
     captionStatus: searchParams.get('captionStatus') || undefined,
     search: searchParams.get('search') || undefined,

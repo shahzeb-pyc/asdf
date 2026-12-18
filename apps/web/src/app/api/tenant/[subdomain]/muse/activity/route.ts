@@ -82,6 +82,7 @@ export async function handleMuseActivity(
   const todayKey = toISODate(now);
   let videos = 0;
   let images = 0;
+  let texts = 0;
   const daysMap = new Map<
     string,
     { label: string; date: string; rows: typeof rows }
@@ -91,6 +92,7 @@ export async function handleMuseActivity(
     if (toISODate(created) === todayKey) {
       if (row.mediaType === 'video') videos += 1;
       if (row.mediaType === 'image') images += 1;
+      if (row.mediaType === 'text') texts += 1;
     }
     const key = toISODate(created);
     const existing = daysMap.get(key);
@@ -106,7 +108,7 @@ export async function handleMuseActivity(
   }
   return NextResponse.json(
     MuseActivityResponseSchema.parse({
-      today: { videos, images, total: videos + images },
+      today: { videos, images, texts, total: videos + images + texts },
       days: [...daysMap.values()],
     })
   );

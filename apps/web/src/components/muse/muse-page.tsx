@@ -129,10 +129,12 @@ export function MusePage({
           <>
             <p className="mt-2 text-ink-sub">
               Today, Muse added {activity.today.videos}{' '}
-              {activity.today.videos === 1 ? 'video' : 'videos'} and{' '}
+              {activity.today.videos === 1 ? 'video' : 'videos'},{' '}
               {activity.today.images}{' '}
-              {activity.today.images === 1 ? 'image' : 'images'} to your
-              Media Library.
+              {activity.today.images === 1 ? 'image' : 'images'} and{' '}
+              {activity.today.texts}{' '}
+              {activity.today.texts === 1 ? 'text file' : 'text files'} to
+              your Media Library.
             </p>
             {activity.days.length === 0 ? (
               <EmptyState
@@ -161,7 +163,11 @@ export function MusePage({
                         <TableRow key={row.id}>
                           <TableCell>{row.name}</TableCell>
                           <TableCell>
-                            {row.mediaType === 'video' ? 'Video' : 'Image'}
+                            {row.mediaType === 'video'
+                              ? 'Video'
+                              : row.mediaType === 'text'
+                                ? 'Text'
+                                : 'Image'}
                           </TableCell>
                           <TableCell>
                             {row.folderId ? 'Folder' : 'No folder'}

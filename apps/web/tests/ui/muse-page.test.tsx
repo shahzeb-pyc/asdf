@@ -28,7 +28,7 @@ vi.mock('@/lib/api', () => ({
 }));
 
 const ACTIVITY = {
-  today: { videos: 2, images: 1, total: 3 },
+  today: { videos: 2, images: 1, texts: 0, total: 3 },
   days: [
     {
       label: 'Today',
@@ -83,7 +83,7 @@ describe('MusePage', () => {
     expect(
       await screen.findByText(/Tell Muse what you want/)
     ).toBeTruthy();
-    expect(screen.getByText(/Today, Muse added 2 videos and 1 image/)).toBeTruthy();
+    expect(screen.getByText(/Today, Muse added 2 videos, 1 image and 0 text files/)).toBeTruthy();
     expect(screen.getByText('reel-01.mp4')).toBeTruthy();
     expect(screen.getByText('cover-01.jpg')).toBeTruthy();
     expect(screen.getByText('reel-old.mp4')).toBeTruthy();
@@ -111,13 +111,13 @@ describe('MusePage', () => {
     mockedApiGet.mockImplementation((path: string) => {
       if (path.includes('/muse/keys')) return Promise.resolve({ keys: [] });
       return Promise.resolve({
-        today: { videos: 0, images: 0, total: 0 },
+        today: { videos: 0, images: 0, texts: 0, total: 0 },
         days: [],
       });
     });
     render(<MusePage subdomain="creatorstack" />);
     expect(await screen.findByText('No uploads from Muse yet')).toBeTruthy();
-    expect(screen.getByText(/Today, Muse added 0 videos and 0 images/)).toBeTruthy();
+    expect(screen.getByText(/Today, Muse added 0 videos, 0 images and 0 text files/)).toBeTruthy();
   });
 
   it('shows the error and recovers on Try again', async () => {
@@ -132,7 +132,7 @@ describe('MusePage', () => {
     expect(await screen.findByText(/We couldn't load today's work/)).toBeTruthy();
     await user.click(screen.getByText('Try again'));
     await waitFor(() =>
-      expect(screen.getByText(/Today, Muse added 2 videos and 1 image/)).toBeTruthy()
+      expect(screen.getByText(/Today, Muse added 2 videos, 1 image and 0 text files/)).toBeTruthy()
     );
   });
 

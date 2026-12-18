@@ -15,7 +15,7 @@ import { z } from 'zod';
  * through.
  */
 
-export const MediaTypeSchema = z.enum(['video', 'image']);
+export const MediaTypeSchema = z.enum(['video', 'image', 'text']);
 export type MediaType = z.infer<typeof MediaTypeSchema>;
 
 export const MediaItemSchema = z.object({
@@ -114,3 +114,14 @@ export const CheckDuplicatesResponseSchema = z.object({
   duplicates: z.array(DuplicateMatchSchema),
 });
 export type CheckDuplicatesResponse = z.infer<typeof CheckDuplicatesResponseSchema>;
+
+/** Text preview content (spec 337): capped head of a text file. */
+export const MediaTextContentResponseSchema = z.object({
+  mediaId: z.string().uuid(),
+  content: z.string(),
+  truncated: z.boolean(),
+  fileSize: z.number().int().positive(),
+});
+export type MediaTextContentResponse = z.infer<
+  typeof MediaTextContentResponseSchema
+>;

@@ -257,6 +257,7 @@ export interface ListMediaItemsInput {
    * `MediaListQuerySchema` and passes the parsed values down). */
   folderId?: MediaListQuery['folderId'];
   mediaType?: MediaListQuery['mediaType'];
+  excludeMediaType?: MediaListQuery['excludeMediaType'];
   aspectRatio?: MediaListQuery['aspectRatio'];
   captionStatus?: MediaListQuery['captionStatus'];
   search?: MediaListQuery['search'];
@@ -291,6 +292,7 @@ export async function listMediaItems(
   const {
     folderId,
     mediaType,
+    excludeMediaType,
     aspectRatio,
     captionStatus,
     search,
@@ -327,6 +329,11 @@ export async function listMediaItems(
       if (mediaType) {
         params.push(mediaType);
         conditions.push(`media_type = $${params.length}`);
+      }
+
+      if (excludeMediaType) {
+        params.push(excludeMediaType);
+        conditions.push(`media_type <> $${params.length}`);
       }
 
       if (aspectRatio) {
@@ -416,6 +423,10 @@ export async function listMediaItems(
 
       if (mediaType) {
         queryBuilder = queryBuilder.eq('media_type', mediaType);
+      }
+
+      if (excludeMediaType) {
+        queryBuilder = queryBuilder.neq('media_type', excludeMediaType);
       }
 
       if (aspectRatio) {

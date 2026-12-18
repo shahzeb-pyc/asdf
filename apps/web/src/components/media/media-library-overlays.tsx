@@ -268,6 +268,7 @@ export function MediaLibraryOverlays({
       {/* Two-Column Preview Modal — props contract frozen for PR-133-5 (see header). */}
       <MediaPreviewModal
         item={previewItem}
+        subdomain={subdomain}
         open={Boolean(previewItem)}
         onOpenChange={(open) => {
           if (!open) setPreviewItem(null);

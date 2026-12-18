@@ -86,7 +86,11 @@ export async function mintUploadUrls(
     .replace(/^_+/, '');
 
   if (!sanitizedFileName || sanitizedFileName === '.' || sanitizedFileName.startsWith('.')) {
-    const ext = body.mimeType.startsWith('image/') ? '.jpg' : '.mp4';
+    const ext = body.mimeType.startsWith('image/')
+      ? '.jpg'
+      : body.mimeType === 'text/plain'
+        ? '.txt'
+        : '.mp4';
     sanitizedFileName = `upload_${Date.now()}${ext}`;
   }
 
@@ -280,7 +284,7 @@ export interface MediaInsertRow {
   name: string;
   file_size: number;
   mime_type: string;
-  media_type: 'video' | 'image';
+  media_type: 'video' | 'image' | 'text';
   storage_key: string;
   url: string;
   thumbnail_key: string | null;

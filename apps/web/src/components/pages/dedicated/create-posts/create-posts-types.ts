@@ -38,6 +38,22 @@ export interface ComposerMediaInput {
   durationSeconds?: number | null | undefined;
 }
 
+/**
+ * Postable library item (spec 337): image/video only. Text files
+ * are Media Library only and must never reach the composer; the
+ * picker excludes them server-side and this guard is the
+ * type-level backstop at every conversion site.
+ */
+export type PostableMediaItem<T extends { mediaType: string }> = T & {
+  mediaType: 'image' | 'video';
+};
+
+export function isPostableMediaItem<T extends { mediaType: string }>(
+  item: T
+): item is PostableMediaItem<T> {
+  return item.mediaType === 'image' || item.mediaType === 'video';
+}
+
 /** Maps a library list item onto the composer's attached-media shape. */
 export function toComposerMedia(item: ComposerMediaInput): ComposerMedia {
   return {

@@ -603,3 +603,40 @@ describe('resolveS3FetchBackend / createS3FetchTransport', () => {
     expect(resolved?.transport).toBeInstanceOf(S3SignedFetchTransport);
   });
 });
+
+describe('S3SignedFetchTransport.getObjectRange (spec 337)', () => {
+  it('sends an unsigned Range header and reports total from Content-Range', async () => {
+    const { fetchMock, calls } = makeFetchRecorder([
+      {
+        status: 206,
+        headers: { 'content-range': 'bytes 0-4/999999', 'content-type': 'text/plain' },
+        body: 'hello',
+      },
+    ]);
+    const transport = new S3SignedFetchTransport(B2_ENDPOINT, BUCKET, fetchMock as unknown as typeof fetch);
+    const result = await transport.getObjectRange(KEY, 5);
+    expect(calls[0].headers.range).toBe('bytes=0-4');
+    expect(new TextDecoder().decode(result?.body)).toBe('hello');
+    expect(result?.totalBytes).toBe(999999);
+  });
+
+  it('returns null on 404', async () => {
+    const { fetchMock } = makeFetchRecorder([{ status: 404, body: 'not found' }]);
+    const transport = new S3SignedFetchTransport(B2_ENDPOINT, BUCKET, fetchMock as unknown as typeof fetch);
+    await expect(transport.getObjectRange(KEY, 100)).resolves.toBeNull();
+  });
+
+  it('caps the body at maxBytes even when Range is ignored (200)', async () => {
+    const { fetchMock } = makeFetchRecorder([
+      {
+        status: 200,
+        headers: { 'content-length': '11', 'content-type': 'text/plain' },
+        body: 'hello world',
+      },
+    ]);
+    const transport = new S3SignedFetchTransport(B2_ENDPOINT, BUCKET, fetchMock as unknown as typeof fetch);
+    const result = await transport.getObjectRange(KEY, 5);
+    expect(result?.body.byteLength).toBe(5);
+    expect(result?.totalBytes).toBe(11);
+  });
+});

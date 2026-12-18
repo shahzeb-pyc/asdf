@@ -3,7 +3,7 @@
 import React, { useRef, useState } from 'react';
 import Image from 'next/image';
 import type { MediaItemResponse } from '@fbuploadpro/contracts';
-import { FilmIcon, ImageIcon } from 'lucide-react';
+import { FileTextIcon, FilmIcon, ImageIcon } from 'lucide-react';
 
 import { Button } from '@/components/shared/ui/button';
 import { Checkbox } from '@/components/shared/ui/checkbox';
@@ -107,8 +107,11 @@ export function MediaTableRow({
   const shiftKeyRef = useRef(false);
 
   const isVideo = item.mediaType === 'video';
+  const isText = item.mediaType === 'text';
   const detailsLabel = formatMediaDetails(item.aspectRatio, item.durationSeconds);
-  const thumbnailSrc = item.thumbnailUrl || (!isVideo ? item.url : null);
+  const thumbnailSrc = isText
+    ? null
+    : item.thumbnailUrl || (!isVideo ? item.url : null);
 
   const handleSaveCaption = async () => {
     const trimmed = captionDraft.trim() || deriveDefaultCaption(item.name);
@@ -175,6 +178,8 @@ export function MediaTableRow({
               onError={() => setImgError(true)}
               className="block h-full w-full object-cover"
             />
+          ) : isText ? (
+            <FileTextIcon className="size-4" aria-hidden />
           ) : isVideo ? (
             <FilmIcon className="size-4" aria-hidden />
           ) : (

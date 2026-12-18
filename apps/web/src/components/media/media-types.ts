@@ -17,7 +17,7 @@ export interface ImportQueueItem {
   name: string;
   size: number;
   mimeType: string;
-  mediaType: 'video' | 'image';
+  mediaType: 'video' | 'image' | 'text';
   destinationFolderId: string | null;
   status: UploadStatus;
   progressPercent: number;
@@ -149,7 +149,7 @@ export function formatMediaDetails(
 
 
 export type MediaViewMode = 'grid' | 'table';
-export type MediaTypeFilterKey = 'all' | 'video' | 'image';
+export type MediaTypeFilterKey = 'all' | 'video' | 'image' | 'text';
 export type AspectRatioFilterKey = 'all' | '9:16' | '16:9' | '1:1' | '4:5';
 export type CaptionStatusFilterKey = 'all' | 'has_caption' | 'empty_caption';
 export type SortOptionKey =

@@ -94,7 +94,7 @@ describe('Muse key contracts', () => {
 
   it('validates the activity response shape (today counts + day groups)', () => {
     const parsed = MuseActivityResponseSchema.safeParse({
-      today: { videos: 2, images: 1, total: 3 },
+      today: { videos: 2, images: 1, texts: 0, total: 3 },
       days: [
         {
           label: 'Today',

@@ -327,6 +327,7 @@ export const MEDIA_TYPE_LABELS: Record<MediaTypeFilterKey, string> = {
   all: 'All',
   video: 'Videos',
   image: 'Images',
+  text: 'Text',
 };
 
 export const ASPECT_RATIO_SHORT_VALUES: Record<AspectRatioFilterKey, string> = {

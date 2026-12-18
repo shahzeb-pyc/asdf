@@ -18,6 +18,31 @@ export const AllowedMediaMimeTypes = [
 export const AllowedThumbnailMimeTypes = ['image/webp', 'image/jpeg'] as const;
 
 /**
+ * Text files (spec 337): library-only. `AllowedMediaMimeTypes`
+ * above stays the post-safe tuple (video + image) because composer
+ * post-staging validates against it — adding 'text/plain' there
+ * would silently allow .txt as post media. Library upload paths
+ * accept the wider tuple below, and the purpose refinement on the
+ * mint schemas refuses text for 'post-staging' explicitly.
+ */
+export const TextMediaMimeType = 'text/plain' as const;
+
+export const AllowedLibraryMimeTypes = [
+  ...AllowedMediaMimeTypes,
+  TextMediaMimeType,
+] as const;
+
+/** Library media types. Posting surfaces keep their own
+ *  image/video unions — 'text' never reaches a post. */
+export const MediaTypeSchema = z.enum(['video', 'image', 'text']);
+export type MediaType = z.infer<typeof MediaTypeSchema>;
+
+/** Preview cap for the text-content endpoint (spec 337): the modal
+ *  reads at most this many bytes and reports truncation beyond it,
+ *  so a 500 MB .txt is never fetched whole. */
+export const MAX_TEXT_PREVIEW_BYTES = 256 * 1024;
+
+/**
  * Strips the trailing file extension from a filename to produce the default media caption.
  * Example: "My Viral Reel.mp4" -> "My Viral Reel"
  */
@@ -42,13 +67,32 @@ export function deriveDefaultCaptionFromFilename(fileName: string): string {
 export const UploadPurposeSchema = z.enum(['library', 'post-staging']);
 export type UploadPurpose = z.infer<typeof UploadPurposeSchema>;
 
-export const UploadUrlRequestSchema = z.object({
+const UploadUrlRequestBaseSchema = z.object({
   fileName: z.string().trim().min(1).max(255),
   fileSize: z.number().int().positive().max(524288000), // Max 500 MB
-  mimeType: z.enum(AllowedMediaMimeTypes),
+  mimeType: z.enum(AllowedLibraryMimeTypes),
   thumbnailMimeType: z.enum(AllowedThumbnailMimeTypes).default('image/webp'),
   purpose: UploadPurposeSchema.default('library'),
 });
+
+/** Text is library-only (spec 337): a .txt minted for post-staging
+ *  would become post media, which the owner ruled out. */
+function refuseTextForPostStaging(
+  body: { mimeType: string; purpose: UploadPurpose },
+  ctx: z.RefinementCtx
+): void {
+  if (body.purpose === 'post-staging' && body.mimeType === TextMediaMimeType) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['mimeType'],
+      message: 'Text files can only be uploaded to the Media Library',
+    });
+  }
+}
+
+export const UploadUrlRequestSchema = UploadUrlRequestBaseSchema.superRefine(
+  refuseTextForPostStaging
+);
 
 export type UploadUrlRequest = z.infer<typeof UploadUrlRequestSchema>;
 
@@ -69,8 +113,8 @@ export const ConfirmUploadRequestSchema = z.object({
   mediaId: z.string().uuid(),
   name: z.string().trim().min(1).max(255),
   fileSize: z.number().int().positive(),
-  mimeType: z.enum(AllowedMediaMimeTypes),
-  mediaType: z.enum(['video', 'image']),
+  mimeType: z.enum(AllowedLibraryMimeTypes),
+  mediaType: MediaTypeSchema,
   storageKey: z.string().min(1).max(500),
   url: z.string().url(),
   thumbnailKey: z.string().min(1).max(500).nullable().optional(),
@@ -81,6 +125,20 @@ export const ConfirmUploadRequestSchema = z.object({
   captionText: z.string().max(5000).nullable().optional(),
   width: z.number().int().positive().nullable().optional(),
   height: z.number().int().positive().nullable().optional(),
+}).superRefine((body, ctx) => {
+  // Text pairing (spec 337): a text row must carry the text MIME and
+  // vice versa, so no surface ever renders a .txt as image/video or
+  // an image/video as text. Video/image cross-checks stay as they
+  // were (none) to avoid breaking existing uploaders.
+  const isTextMime = body.mimeType === TextMediaMimeType;
+  const isTextType = body.mediaType === 'text';
+  if (isTextMime !== isTextType) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['mediaType'],
+      message: 'mediaType text requires mimeType text/plain, and vice versa',
+    });
+  }
 });
 
 export type ConfirmUploadRequest = z.infer<typeof ConfirmUploadRequestSchema>;
@@ -98,9 +156,9 @@ export type ConfirmMediaUploadRequest = z.infer<typeof ConfirmMediaUploadRequest
 // caller correlate each result with its input.
 export const MAX_BATCH_UPLOAD_ITEMS = 50;
 
-export const BatchUploadUrlItemRequestSchema = UploadUrlRequestSchema.extend({
+export const BatchUploadUrlItemRequestSchema = UploadUrlRequestBaseSchema.extend({
   clientKey: z.string().min(1).max(128).optional(),
-});
+}).superRefine(refuseTextForPostStaging);
 export type BatchUploadUrlItemRequest = z.infer<typeof BatchUploadUrlItemRequestSchema>;
 
 export const BatchUploadUrlRequestSchema = z.object({
@@ -153,10 +211,10 @@ export type BatchConfirmUploadRequest = z.infer<typeof BatchConfirmUploadRequest
 export const MultipartInitiateRequestSchema = z.object({
   fileName: z.string().trim().min(1).max(255),
   fileSize: z.number().int().positive().max(524288000), // Max 500 MB
-  mimeType: z.enum(AllowedMediaMimeTypes),
+  mimeType: z.enum(AllowedLibraryMimeTypes),
   thumbnailMimeType: z.enum(AllowedThumbnailMimeTypes).default('image/webp'),
   purpose: UploadPurposeSchema.default('library'),
-});
+}).superRefine(refuseTextForPostStaging);
 
 export type MultipartInitiateRequest = z.infer<typeof MultipartInitiateRequestSchema>;
 
@@ -215,7 +273,7 @@ export const MediaItemResponseSchema = z.object({
   name: z.string(),
   fileSize: z.number().int().positive(),
   mimeType: z.string(),
-  mediaType: z.enum(['video', 'image']),
+  mediaType: MediaTypeSchema,
   storageKey: z.string(),
   url: z.string().url(),
   thumbnailKey: z.string().nullable(),
@@ -261,7 +319,11 @@ export type AllowedAspectRatio = (typeof AllowedAspectRatios)[number];
 
 export const MediaListQuerySchema = z.object({
   folderId: z.string().uuid().or(z.literal('unorganized')).optional(),
-  mediaType: z.enum(['video', 'image']).optional(),
+  mediaType: MediaTypeSchema.optional(),
+  /** Exclude one type server-side (spec 337): the composer picker
+   *  lists the library minus text files, with paging totals that
+   *  match what it can show. */
+  excludeMediaType: MediaTypeSchema.optional(),
   aspectRatio: z.enum(['9:16', '16:9', '1:1', '4:5']).optional(),
   captionStatus: z.enum(['has_caption', 'empty_caption']).optional(),
   search: z.string().optional(),
@@ -377,3 +439,19 @@ export const CheckDuplicatesResponseSchema = z.object({
 });
 
 export type CheckDuplicatesResponse = z.infer<typeof CheckDuplicatesResponseSchema>;
+
+/**
+ * Text preview content (spec 337): the capped head of a text file,
+ * decoded server-side. `truncated` is true when the file is larger
+ * than MAX_TEXT_PREVIEW_BYTES and only the first part is returned.
+ */
+export const MediaTextContentResponseSchema = z.object({
+  mediaId: z.string().uuid(),
+  content: z.string(),
+  truncated: z.boolean(),
+  fileSize: z.number().int().positive(),
+});
+
+export type MediaTextContentResponse = z.infer<
+  typeof MediaTextContentResponseSchema
+>;

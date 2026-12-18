@@ -32,11 +32,18 @@ import {
   CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  FileTextIcon,
   FilmIcon,
   ImageIcon,
   PauseIcon,
   PlayIcon,
 } from 'lucide-react';
+
+import { api, buildTenantApiPath } from '@/lib/api';
+import {
+  MediaTextContentResponseSchema,
+  type MediaTextContentResponse,
+} from '@/lib/api/schemas/media';
 
 import { cn } from '@/lib/utils';
 import { formatDuration } from './media-types';
@@ -73,6 +80,9 @@ const FRAME_SUCCESS_DURATION_MS = 3000;
 
 export interface MediaPreviewViewerProps {
   item: MediaItemResponse;
+  /** Tenant subdomain for the text-content read (spec 337). Text
+   *  preview needs it; image/video preview does not. */
+  subdomain?: string | undefined;
   /** Lockout from the shell: a save/delete is in flight (PB/§6.6). */
   isBusy: boolean;
   /** Grid placement from the shell's two-column layout. */
@@ -88,6 +98,7 @@ export interface MediaPreviewViewerProps {
 
 export function MediaPreviewViewer({
   item,
+  subdomain,
   isBusy,
   className,
   hasPrevious,
@@ -97,6 +108,7 @@ export function MediaPreviewViewer({
   onUpdateThumbnail,
 }: Readonly<MediaPreviewViewerProps>) {
   const isVideo = item.mediaType === 'video';
+  const isText = item.mediaType === 'text';
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const frameSuccessTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -123,6 +135,38 @@ export function MediaPreviewViewer({
     });
   };
 
+  // Text preview (spec 337): the capped head of the file, read
+  // through the authenticated content endpoint. Keyed by item id
+  // so navigating never shows the previous file's text.
+  const [textState, setTextState] = useState<{
+    itemId: string;
+    status: 'loading' | 'ready' | 'error';
+    data?: MediaTextContentResponse | undefined;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!isText || !subdomain) return;
+    let cancelled = false;
+    setTextState({ itemId: item.id, status: 'loading' });
+    api
+      .get(buildTenantApiPath(subdomain, `/media/${item.id}/content`), {
+        schema: MediaTextContentResponseSchema,
+      })
+      .then((data) => {
+        if (!cancelled) {
+          setTextState({ itemId: item.id, status: 'ready', data });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setTextState({ itemId: item.id, status: 'error' });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isText, subdomain, item.id]);
+
   // Navigating to another asset restarts playback state (the legacy
   // shell reset the same fields when the item changed).
   useEffect(() => {
@@ -140,7 +184,8 @@ export function MediaPreviewViewer({
     };
   }, []);
 
-  const imageSrc = isVideo ? null : resolvePreviewImageSrc(item, failedSrcs);
+  const imageSrc =
+    isVideo || isText ? null : resolvePreviewImageSrc(item, failedSrcs);
   const videoFailed = isVideo && failedSrcs.has(item.url);
   const showVideoFallbackStill =
     videoFailed && item.thumbnailUrl !== null && !failedSrcs.has(item.thumbnailUrl);
@@ -199,7 +244,50 @@ export function MediaPreviewViewer({
     hasPrevious !== undefined || hasNext !== undefined || Boolean(onPrevious) || Boolean(onNext);
 
   let mediaContent: React.ReactNode;
-  if (isVideo && !videoFailed) {
+  if (isText) {
+    const current =
+      textState && textState.itemId === item.id ? textState : null;
+    if (current?.status === 'ready' && current.data) {
+      mediaContent = (
+        <div className="flex max-h-110 w-full flex-col gap-2">
+          <pre
+            data-testid="modal-text-preview"
+            className="max-h-100 w-full overflow-auto rounded-xs bg-subtle p-4 font-mono text-metadata break-words whitespace-pre-wrap text-ink"
+          >
+            {current.data.content}
+          </pre>
+          {current.data.truncated ? (
+            <p
+              data-testid="modal-text-truncated"
+              className="text-metadata text-ink-dim"
+            >
+              Showing the first part of this file.
+            </p>
+          ) : null}
+        </div>
+      );
+    } else if (current?.status === 'error' || !subdomain) {
+      mediaContent = (
+        <div
+          data-testid="modal-preview-placeholder"
+          className="flex min-h-50 w-full flex-col items-center justify-center gap-2 rounded-xs bg-subtle text-ink-dim"
+        >
+          <FileTextIcon className="size-7" aria-hidden />
+          <span className="text-metadata">Preview unavailable</span>
+        </div>
+      );
+    } else {
+      mediaContent = (
+        <div
+          data-testid="modal-text-loading"
+          className="flex min-h-50 w-full flex-col items-center justify-center gap-2 rounded-xs bg-subtle text-ink-dim"
+        >
+          <FileTextIcon className="size-7" aria-hidden />
+          <span className="text-metadata">Loading text…</span>
+        </div>
+      );
+    }
+  } else if (isVideo && !videoFailed) {
     mediaContent = (
       <video
         ref={videoRef}

@@ -25,7 +25,7 @@
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import type { MediaFolder, MediaItemResponse } from '@fbuploadpro/contracts';
-import { AllowedMediaMimeTypes } from '@fbuploadpro/contracts';
+import { AllowedLibraryMimeTypes } from '@fbuploadpro/contracts';
 
 import {
   Dialog,
@@ -596,7 +596,7 @@ export function MediaImportModal({
           ref={fileInputRef}
           type="file"
           multiple
-          accept={AllowedMediaMimeTypes.join(',')}
+          accept={[...AllowedLibraryMimeTypes, '.txt'].join(',')}
           aria-hidden="true"
           tabIndex={-1}
           className="pointer-events-none absolute h-px w-px opacity-0"

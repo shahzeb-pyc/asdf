@@ -47,6 +47,7 @@ export const TYPE_DROPDOWN_OPTIONS = [
   { key: 'all', label: 'All' },
   { key: 'video', label: 'Videos' },
   { key: 'image', label: 'Images' },
+  { key: 'text', label: 'Text' },
 ] as const;
 
 export const RATIO_DROPDOWN_OPTIONS = [

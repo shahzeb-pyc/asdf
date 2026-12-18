@@ -73,7 +73,7 @@ export interface DatabaseMediaItemRow {
   name: string;
   file_size: number;
   mime_type: string;
-  media_type: 'video' | 'image';
+  media_type: 'video' | 'image' | 'text';
   storage_key: string;
   url: string;
   thumbnail_key: string | null;
@@ -557,7 +557,7 @@ export interface Database {
           name: string;
           file_size: number;
           mime_type: string;
-          media_type: 'video' | 'image';
+          media_type: 'video' | 'image' | 'text';
           storage_key: string;
           url: string;
         };
