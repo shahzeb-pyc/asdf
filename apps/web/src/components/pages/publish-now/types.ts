@@ -17,7 +17,8 @@ export interface PublishNowSelectedPage {
   pageName: string;
   profilePictureUrl?: string | null | undefined;
   category?: string | null | undefined;
-  followers: number;
+  /** Null = unknown (Graph omitted it, spec 346); never shown as 0. */
+  followers: number | null;
   /** Non-null when the page must not be selectable, with the reason. */
   disabledReason: string | null;
 }

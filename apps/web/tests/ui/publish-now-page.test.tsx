@@ -142,8 +142,22 @@ import { api } from '@/lib/api';
 
 let mockAccountsData: typeof ACCOUNTS = ACCOUNTS;
 let mockDiscoverFailAccountIds: string[] = [];
-let mockDiscoverPages: typeof DISCOVERED = DISCOVERED;
+// Spec 346: followers may be null (unknown) in a discover payload.
+type MockDiscoveredPage = Omit<
+  (typeof DISCOVERED)[number],
+  'currentFollowers' | 'followersCount'
+> & { currentFollowers: number | null; followersCount: number | null };
+let mockDiscoverPages: MockDiscoveredPage[] = DISCOVERED;
 let mockAccountsShouldFail = false;
+// Spec 346: fail one accounts page (1-based) to prove a later
+// page failing is an error, never a truncated list; and mark
+// discovery incomplete (truncated/partial/dropped) per test.
+let mockAccountsFailPage: number | null = null;
+let mockDiscoverIncomplete = {
+  truncated: false,
+  partial: false,
+  droppedCount: 0,
+};
 // Spec 226: per-account discover failures with an ApiError shape
 // (kind/status/cause, as the typed client throws). `errorStatuses`
 // fail every discover call for the account with that status;
@@ -178,7 +192,7 @@ const DISCOVER_PATH = '/pages/discover';
 function mockDiscoverResponse(accountId: string): {
   accountId: string;
   accountDisplayName: string;
-  pages: typeof DISCOVERED;
+  pages: MockDiscoveredPage[];
   total: number;
   truncated: boolean;
   partial: boolean;
@@ -187,19 +201,22 @@ function mockDiscoverResponse(accountId: string): {
   return {
     accountId,
     accountDisplayName:
-      ACCOUNTS.find((account) => account.id === accountId)?.displayName ??
-      'Shahzeb Malik',
+      mockAccountsData.find((account) => account.id === accountId)
+        ?.displayName ?? 'Shahzeb Malik',
     pages: mockDiscoverPages,
     total: mockDiscoverPages.length,
-    truncated: false,
-    partial: false,
-    droppedCount: 0,
+    truncated: mockDiscoverIncomplete.truncated,
+    partial: mockDiscoverIncomplete.partial,
+    droppedCount: mockDiscoverIncomplete.droppedCount,
   };
 }
 
 vi.mock('@/lib/api', () => ({
   api: {
-    get: async (path: string) => {
+    get: async (
+      path: string,
+      options?: { query?: { page?: number; limit?: number } }
+    ) => {
       if (path.includes('/settings/byoc')) {
         return { fbAppId: null, hasSecret: false };
       }
@@ -224,7 +241,22 @@ vi.mock('@/lib/api', () => ({
         if (mockAccountsShouldFail) {
           throw new Error('accounts failed');
         }
-        return { accounts: mockAccountsData, total: mockAccountsData.length };
+        // Spec 346: answer like the real route — one page of at
+        // most `limit`, with the full total, so the component
+        // must page through to see accounts past the first 50.
+        const page = options?.query?.page ?? 1;
+        const limit = options?.query?.limit ?? 50;
+        if (mockAccountsFailPage === page) {
+          throw new Error(`accounts page ${page} failed`);
+        }
+        const total = mockAccountsData.length;
+        return {
+          accounts: mockAccountsData.slice((page - 1) * limit, page * limit),
+          total,
+          page,
+          limit,
+          totalPages: Math.ceil(total / limit),
+        };
       }
       throw new Error(`unexpected api.get path: ${path}`);
     },
@@ -1397,6 +1429,476 @@ describe('PublishNowPage carousel (spec 328)', () => {
     expect(screen.getAllByText(/over 30 MB/).length).toBeGreaterThan(0);
     await waitFor(() => expect(screen.getByText(/2 \/ 10/)).toBeTruthy());
     vi.unstubAllGlobals();
+  });
+});
+
+describe('PublishNowPage count honesty + batched publish (spec 346)', () => {
+  const ACCOUNT_ID = '11111111-1111-4111-a111-111111111111';
+
+  function makeAccounts(total: number, expired: number) {
+    return Array.from({ length: total }, (_, index) => ({
+      id: `11111111-1111-4111-a111-${String(index + 1).padStart(12, '0')}`,
+      fbAccountId: `fb-acc-${index + 1}`,
+      displayName: `Account ${String(index + 1).padStart(3, '0')}`,
+      profilePictureUrl: null,
+      status: index >= total - expired ? 'expired' : 'active',
+      tokenExpiresAt: null,
+      connectedPagesCount: 0,
+      createdAt: '2026-10-01T00:00:00.000Z',
+      updatedAt: '2026-10-01T00:00:00.000Z',
+    }));
+  }
+
+  function makePages(count: number): MockDiscoveredPage[] {
+    return Array.from({ length: count }, (_, index) => ({
+      fbPageId: `page-${index + 1}`,
+      pageName: `Page ${String(index + 1).padStart(3, '0')}`,
+      profilePictureUrl: null,
+      category: 'Creator',
+      currentFollowers: 100 + index,
+      followersCount: 100 + index,
+      tasks: ['CREATE_CONTENT'],
+      isImported: false,
+    }));
+  }
+
+  type PublishCall = {
+    body: {
+      targets: Array<{ accountId: string; fbPageId: string; pageName: string }>;
+      media?: { source: string; postOwnedKey: string | null } | null;
+    };
+    headers: Record<string, string>;
+  };
+
+  function resultRow(
+    target: { fbPageId: string; pageName: string },
+    overrides: Record<string, unknown> = {}
+  ) {
+    return {
+      accountId: ACCOUNT_ID,
+      fbPageId: target.fbPageId,
+      pageName: target.pageName,
+      status: 'published',
+      postId: `post-${target.fbPageId}`,
+      reason: null,
+      graphCode: null,
+      graphSubcode: null,
+      step: null,
+      httpStatus: null,
+      fbtraceId: null,
+      firstCommentFailed: null,
+      firstCommentReason: null,
+      ...overrides,
+    };
+  }
+
+  function mockPublish(
+    handler: (call: PublishCall, callNumber: number) => Promise<unknown>
+  ): PublishCall[] {
+    const calls: PublishCall[] = [];
+    (api.post as unknown as { mockImplementation: (fn: unknown) => void })
+      .mockImplementation(
+        async (
+          _path: string,
+          body: PublishCall['body'],
+          options?: { headers?: Record<string, string> }
+        ) => {
+          const call: PublishCall = { body, headers: options?.headers ?? {} };
+          calls.push(call);
+          return handler(call, calls.length);
+        }
+      );
+    return calls;
+  }
+
+  async function reachComposerWithPages(pageCount: number) {
+    mockDiscoverPages = makePages(pageCount);
+    renderPage();
+    await waitFor(() => expect(screen.getByText(/3 accounts/)).toBeTruthy(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByText('Shahzeb Malik'));
+    fireEvent.click(
+      screen.getByRole('button', { name: /Continue \(1 account\)/ })
+    );
+    await waitFor(
+      () =>
+        expect(screen.getByText(new RegExp(`${pageCount} pages found`))).toBeTruthy(),
+      { timeout: 5000 }
+    );
+    expect(screen.getByText(new RegExp(`0 of ${pageCount} pages selected`))).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Select All' }));
+    expect(
+      screen.getByText(new RegExp(`${pageCount} of ${pageCount} pages selected`))
+    ).toBeTruthy();
+    // No cap messaging anywhere on the step.
+    expect(screen.queryByText(/at most 50/)).toBeNull();
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: new RegExp(`Continue \\(${pageCount} pages\\)`),
+      })
+    );
+    await waitFor(
+      () => expect(screen.getByRole('heading', { name: 'Composer' })).toBeTruthy(),
+      { timeout: 5000 }
+    );
+    fireEvent.change(screen.getByPlaceholderText("What's on your mind?"), {
+      target: { value: 'Hello' },
+    });
+  }
+
+  it('loads accounts past the first 50: header and Select All cover all 78 selectable of 80', async () => {
+    mockAccountsData = makeAccounts(80, 2);
+    try {
+      renderPage();
+      await waitFor(
+        () => expect(screen.getByText(/80 accounts/)).toBeTruthy(),
+        { timeout: 5000 }
+      );
+      expect(screen.getByText(/0 of 78 accounts selected/)).toBeTruthy();
+      // An account from the second response page is really there.
+      expect(screen.getByText('Account 078')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Select All' }));
+      expect(screen.getByText(/78 of 78 accounts selected/)).toBeTruthy();
+      expect(
+        screen.getByRole('button', { name: /Continue \(78 accounts\)/ })
+      ).toBeTruthy();
+    } finally {
+      mockAccountsData = ACCOUNTS;
+    }
+  });
+
+  it('a failing second accounts page is an error, never a truncated list', async () => {
+    mockAccountsData = makeAccounts(80, 2);
+    mockAccountsFailPage = 2;
+    try {
+      renderPage();
+      await waitFor(
+        () =>
+          expect(
+            screen.getByText(/Couldn't load your Facebook accounts/)
+          ).toBeTruthy(),
+        { timeout: 5000 }
+      );
+      expect(screen.queryByText(/80 accounts/)).toBeNull();
+      expect(screen.queryByText(/accounts selected/)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Select All' })).toBeNull();
+    } finally {
+      mockAccountsData = ACCOUNTS;
+      mockAccountsFailPage = null;
+    }
+  });
+
+  for (const [label, flags] of [
+    ['truncated', { truncated: true, partial: false, droppedCount: 0 }],
+    ['partial', { truncated: false, partial: true, droppedCount: 0 }],
+    ['dropped pages', { truncated: false, partial: false, droppedCount: 3 }],
+  ] as const) {
+    it(`shows the incomplete-list note when discovery is ${label}`, async () => {
+      mockDiscoverIncomplete = { ...flags };
+      try {
+        renderPage();
+        await waitFor(() => expect(screen.getByText(/3 accounts/)).toBeTruthy(), {
+          timeout: 5000,
+        });
+        fireEvent.click(screen.getByText('Shahzeb Malik'));
+        fireEvent.click(
+          screen.getByRole('button', { name: /Continue \(1 account\)/ })
+        );
+        await waitFor(
+          () => expect(screen.getByText(/2 pages found/)).toBeTruthy(),
+          { timeout: 5000 }
+        );
+        expect(
+          screen.getByText(
+            "Some pages couldn't be loaded from Facebook — the list may be incomplete."
+          )
+        ).toBeTruthy();
+        // Back and a fresh, complete discovery clears the note.
+        mockDiscoverIncomplete = {
+          truncated: false,
+          partial: false,
+          droppedCount: 0,
+        };
+        fireEvent.click(screen.getAllByRole('button', { name: 'Back' })[0]);
+        await waitFor(() => expect(screen.getByText(/3 accounts/)).toBeTruthy(), {
+          timeout: 5000,
+        });
+        fireEvent.click(
+          screen.getByRole('button', { name: /Continue \(1 account\)/ })
+        );
+        await waitFor(
+          () => expect(screen.getByText(/2 pages found/)).toBeTruthy(),
+          { timeout: 5000 }
+        );
+        expect(
+          screen.queryByTestId('publish-now-discovery-incomplete')
+        ).toBeNull();
+      } finally {
+        mockDiscoverIncomplete = {
+          truncated: false,
+          partial: false,
+          droppedCount: 0,
+        };
+      }
+    });
+  }
+
+  it('shows no incomplete note when discovery is complete', async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText(/3 accounts/)).toBeTruthy(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByText('Shahzeb Malik'));
+    fireEvent.click(
+      screen.getByRole('button', { name: /Continue \(1 account\)/ })
+    );
+    await waitFor(() => expect(screen.getByText(/2 pages found/)).toBeTruthy(), {
+      timeout: 5000,
+    });
+    expect(screen.queryByTestId('publish-now-discovery-incomplete')).toBeNull();
+    expect(screen.queryByText(/may be incomplete/)).toBeNull();
+  });
+
+  it('omits the followers segment when unknown, shows a real 0', async () => {
+    mockDiscoverPages = [
+      {
+        fbPageId: 'page-unknown',
+        pageName: 'Unknown Followers',
+        profilePictureUrl: null,
+        category: 'Creator',
+        currentFollowers: null,
+        followersCount: null,
+        tasks: ['CREATE_CONTENT'],
+        isImported: false,
+      },
+      {
+        fbPageId: 'page-zero',
+        pageName: 'Zero Followers',
+        profilePictureUrl: null,
+        category: 'Creator',
+        currentFollowers: 0,
+        followersCount: 0,
+        tasks: ['CREATE_CONTENT'],
+        isImported: false,
+      },
+    ];
+    try {
+      renderPage();
+      await waitFor(() => expect(screen.getByText(/3 accounts/)).toBeTruthy(), {
+        timeout: 5000,
+      });
+      fireEvent.click(screen.getByText('Shahzeb Malik'));
+      fireEvent.click(
+        screen.getByRole('button', { name: /Continue \(1 account\)/ })
+      );
+      await waitFor(() => expect(screen.getByText(/2 pages found/)).toBeTruthy(), {
+        timeout: 5000,
+      });
+      // Only the real-0 row carries a followers segment.
+      expect(screen.getByText(/0 followers/)).toBeTruthy();
+      expect(screen.getAllByText(/followers/)).toHaveLength(1);
+    } finally {
+      mockDiscoverPages = DISCOVERED;
+    }
+  });
+
+  it('publishes 120 pages as 3 sequential batches with progress and aggregated results', { timeout: 20000 }, async () => {
+    let releaseSecondBatch: () => void = () => {};
+    const secondBatchGate = new Promise<void>((resolve) => {
+      releaseSecondBatch = resolve;
+    });
+    const calls = mockPublish(async (call, callNumber) => {
+      if (callNumber === 2) await secondBatchGate;
+      return { results: call.body.targets.map((target) => resultRow(target)) };
+    });
+    try {
+      await reachComposerWithPages(120);
+      fireEvent.click(screen.getByRole('button', { name: 'Publish Now' }));
+      // Batch 1 landed, batch 2 is in flight: progress and the
+      // first batch's results are already visible.
+      await waitFor(
+        () =>
+          expect(
+            screen.getByText(/Publishing to 120 pages — batch 2 of 3/)
+          ).toBeTruthy(),
+        { timeout: 5000 }
+      );
+      expect(screen.getByText(/50 of 50 pages published/)).toBeTruthy();
+      expect(calls).toHaveLength(2);
+      releaseSecondBatch();
+      await waitFor(
+        () => expect(screen.getByText(/120 of 120 pages published/)).toBeTruthy(),
+        { timeout: 5000 }
+      );
+      expect(calls.map((call) => call.body.targets.length)).toEqual([50, 50, 20]);
+      expect(calls[0].body.targets[0].fbPageId).toBe('page-1');
+      expect(calls[1].body.targets[0].fbPageId).toBe('page-51');
+      expect(calls[2].body.targets[0].fbPageId).toBe('page-101');
+      const keys = calls.map((call) => call.headers['Idempotency-Key']);
+      expect(keys.every((key) => typeof key === 'string' && key.length > 0)).toBe(true);
+      expect(new Set(keys).size).toBe(3);
+      expect(screen.queryByTestId('publish-now-batch-progress')).toBeNull();
+    } finally {
+      mockDiscoverPages = DISCOVERED;
+    }
+  });
+
+  it('batch 2 failing keeps batch 1 results, marks the rest failed, and sends no batch 3', { timeout: 20000 }, async () => {
+    const calls = mockPublish(async (call, callNumber) => {
+      if (callNumber === 2) throw mockApiError(500);
+      return { results: call.body.targets.map((target) => resultRow(target)) };
+    });
+    try {
+      await reachComposerWithPages(120);
+      fireEvent.click(screen.getByRole('button', { name: 'Publish Now' }));
+      await waitFor(
+        () => expect(screen.getByText(/50 of 120 pages published/)).toBeTruthy(),
+        { timeout: 5000 }
+      );
+      expect(calls).toHaveLength(2);
+      expect(
+        screen.getAllByText(
+          "Publishing didn't finish for this page. Please try again."
+        )
+      ).toHaveLength(70);
+      // The banner surfaces the request error too.
+      expect(screen.getByTestId('publish-now-error')).toBeTruthy();
+      expect(
+        screen.getByRole('button', { name: 'Retry failed only' })
+      ).toBeTruthy();
+    } finally {
+      mockDiscoverPages = DISCOVERED;
+    }
+  });
+
+  it('retry-failed re-batches the failed non-restricted pages and never retries restricted ones', { timeout: 20000 }, async () => {
+    let releaseRetryBatch: () => void = () => {};
+    const retryGate = new Promise<void>((resolve) => {
+      releaseRetryBatch = resolve;
+    });
+    const calls = mockPublish(async (call, callNumber) => {
+      if (callNumber <= 3) {
+        // First run: 115 plain failures + 5 restricted (last batch).
+        return {
+          results: call.body.targets.map((target) => {
+            const pageNumber = Number(target.fbPageId.replace('page-', ''));
+            return pageNumber > 115
+              ? resultRow(target, {
+                  status: 'failed',
+                  postId: null,
+                  reason: 'Facebook has restricted this account from posting.',
+                  graphCode: 1,
+                  graphSubcode: 2424009,
+                  step: 'feed',
+                  httpStatus: 400,
+                })
+              : resultRow(target, {
+                  status: 'failed',
+                  postId: null,
+                  reason: 'Facebook is busy',
+                  graphCode: 1,
+                  step: 'feed',
+                  httpStatus: 400,
+                });
+          }),
+        };
+      }
+      if (callNumber === 5) await retryGate;
+      return { results: call.body.targets.map((target) => resultRow(target)) };
+    });
+    try {
+      await reachComposerWithPages(120);
+      fireEvent.click(screen.getByRole('button', { name: 'Publish Now' }));
+      await waitFor(
+        () => expect(screen.getByText(/0 of 120 pages published/)).toBeTruthy(),
+        { timeout: 5000 }
+      );
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Retry non-restricted failures' })
+      );
+      await waitFor(
+        () =>
+          expect(screen.getByText(/Retrying 115 pages — batch 2 of 3/)).toBeTruthy(),
+        { timeout: 5000 }
+      );
+      releaseRetryBatch();
+      await waitFor(
+        () => expect(screen.getByText(/115 of 120 pages published/)).toBeTruthy(),
+        { timeout: 5000 }
+      );
+      const retryCalls = calls.slice(3);
+      expect(retryCalls.map((call) => call.body.targets.length)).toEqual([
+        50, 50, 15,
+      ]);
+      const retriedIds = retryCalls.flatMap((call) =>
+        call.body.targets.map((target) => target.fbPageId)
+      );
+      expect(retriedIds).toHaveLength(115);
+      for (const restrictedId of ['page-116', 'page-117', 'page-118', 'page-119', 'page-120']) {
+        expect(retriedIds).not.toContain(restrictedId);
+      }
+      const retryKeys = retryCalls.map(
+        (call) => call.headers['Idempotency-Key']
+      );
+      expect(new Set(retryKeys).size).toBe(3);
+    } finally {
+      mockDiscoverPages = DISCOVERED;
+    }
+  });
+
+  it('media publish batches all carry the same post-owned media', { timeout: 20000 }, async () => {
+    // Mocked api: every batch must carry the identical media
+    // payload, in order. (Route-side, the post-owned bytes must
+    // survive until the final batch — see spec 346.)
+    const copyKey =
+      'users/user-1/post-media/aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa/photo.jpg';
+    const calls: PublishCall[] = [];
+    (api.post as unknown as { mockImplementation: (fn: unknown) => void })
+      .mockImplementation(
+        async (
+          path: string,
+          body: PublishCall['body'],
+          options?: { headers?: Record<string, string> }
+        ) => {
+          if (path.includes('copy-library-media')) {
+            return {
+              storageKey: copyKey,
+              url: `https://media.example.com/${copyKey}`,
+              mediaType: 'image',
+              thumbnailUrl: null,
+            };
+          }
+          const call: PublishCall = { body, headers: options?.headers ?? {} };
+          calls.push(call);
+          return {
+            results: call.body.targets.map((target) => resultRow(target)),
+          };
+        }
+      );
+    try {
+      await reachComposerWithPages(120);
+      fireEvent.click(screen.getByRole('button', { name: 'Image' }));
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Attach from Media Library' })
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Attach test photo' }));
+      await waitFor(() => expect(screen.getByText('photo.jpg')).toBeTruthy(), {
+        timeout: 5000,
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Publish Now' }));
+      await waitFor(
+        () => expect(screen.getByText(/120 of 120 pages published/)).toBeTruthy(),
+        { timeout: 5000 }
+      );
+      expect(calls.map((call) => call.body.targets.length)).toEqual([50, 50, 20]);
+      for (const call of calls) {
+        expect(call.body.media?.source).toBe('post-owned');
+        expect(call.body.media?.postOwnedKey).toBe(copyKey);
+      }
+    } finally {
+      mockDiscoverPages = DISCOVERED;
+    }
   });
 });
 

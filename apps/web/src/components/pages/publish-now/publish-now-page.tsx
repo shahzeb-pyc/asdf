@@ -77,6 +77,7 @@ import {
   Loader2,
   SearchIcon,
   SendIcon,
+  TriangleAlertIcon,
   XIcon,
 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
@@ -151,6 +152,44 @@ const TEMP_MIME_TYPES = new Set([
 const TEMP_MAX_FILE_SIZE_BYTES = 524288000;
 /** First comment max, from the old schedule validations (8,000). */
 const FIRST_COMMENT_MAX_LENGTH = 8000;
+
+/**
+ * Spec 346: there is no user-visible page cap. The publish route
+ * accepts at most 50 targets per request (its contract), so a
+ * larger selection is sent as sequential batches of this size —
+ * an internal detail the user only sees as progress, never as a
+ * limit. The accounts list route likewise clamps its page size
+ * to 50, so loading every account pages through it.
+ */
+const PUBLISH_BATCH_SIZE = 50;
+const ACCOUNTS_PAGE_SIZE = 50;
+/** Accounts pages fetched at once after the first reveals the total. */
+const ACCOUNTS_FETCH_PARALLELISM = 4;
+
+/**
+ * Merge one batch's results into the run's list: a page's new
+ * result replaces its own row, a page with no row yet is
+ * appended, and every other row — earlier successes above all —
+ * is kept exactly as it was.
+ */
+function mergePublishResults(
+  prev: PublishNowResultItem[],
+  next: PublishNowResultItem[]
+): PublishNowResultItem[] {
+  const byKey = new Map(
+    next.map((result) => [`${result.accountId}:${result.fbPageId}`, result])
+  );
+  const merged = prev.map(
+    (result) => byKey.get(`${result.accountId}:${result.fbPageId}`) ?? result
+  );
+  for (const result of next) {
+    const key = `${result.accountId}:${result.fbPageId}`;
+    if (!prev.some((p) => `${p.accountId}:${p.fbPageId}` === key)) {
+      merged.push(result);
+    }
+  }
+  return merged;
+}
 
 /**
  * Plain words for a server validation body's fieldErrors, used only
@@ -386,6 +425,12 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
   const [selectedPageKeys, setSelectedPageKeys] = React.useState<string[]>([]);
   const [pageSearchQuery, setPageSearchQuery] = React.useState('');
   const [isDiscovering, setIsDiscovering] = React.useState(false);
+  // Spec 346: the last discovery came back incomplete for at
+  // least one account (truncated, partial, or pages dropped), so
+  // the pages-found count must not present itself as the whole
+  // truth. Reset whenever a new discovery starts, on Back, and
+  // on Start over.
+  const [discoveryIncomplete, setDiscoveryIncomplete] = React.useState(false);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
   const [postType, setPostType] = React.useState<PublishNowPostType>('text');
   const [text, setText] = React.useState('');
@@ -400,6 +445,15 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
   const [isUploadingTemp, setIsUploadingTemp] = React.useState(false);
   const [isPublishing, setIsPublishing] = React.useState(false);
   const [isRetrying, setIsRetrying] = React.useState(false);
+  // Spec 346 batch progress, shown only while a multi-batch
+  // publish/retry is running; null otherwise (a single batch
+  // needs no progress line).
+  const [publishProgress, setPublishProgress] = React.useState<{
+    verb: 'Publishing' | 'Retrying';
+    pageCount: number;
+    currentBatch: number;
+    totalBatches: number;
+  } | null>(null);
   const [results, setResults] = React.useState<PublishNowResultItem[]>([]);
   const [hasRun, setHasRun] = React.useState(false);
   const [retryingCommentKey, setRetryingCommentKey] = React.useState<
@@ -419,12 +473,54 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
 
   const accountsQuery = useQuery({
     queryKey: ['publish-now', 'accounts', subdomain],
-    queryFn: ({ signal }) =>
-      api.get(buildTenantApiPath(subdomain, '/accounts'), {
-        schema: ListFacebookAccountsResponseSchema,
-        query: { page: 1, limit: 50 },
-        signal,
-      }),
+    // Spec 346: load EVERY account, not just the first page. The
+    // route clamps limit to 50, so page through it until the
+    // reported total is collected — the header counts and Select
+    // All must cover accounts past the first 50. Any page failing,
+    // or the pages together coming up short of the total, fails
+    // the whole load (the error state) rather than presenting a
+    // silently truncated list as complete. isPending covers the
+    // whole fetch, so the loading state stays honest throughout.
+    queryFn: async ({ signal }) => {
+      const fetchAccountsPage = (page: number) =>
+        api.get(buildTenantApiPath(subdomain, '/accounts'), {
+          schema: ListFacebookAccountsResponseSchema,
+          query: { page, limit: ACCOUNTS_PAGE_SIZE },
+          signal,
+        });
+      const first = await fetchAccountsPage(1);
+      if (first.accounts.length >= first.total) return first;
+      const totalPages =
+        first.totalPages ??
+        Math.ceil(first.total / ACCOUNTS_PAGE_SIZE);
+      const remainingPages = Array.from(
+        { length: Math.max(0, totalPages - 1) },
+        (_, index) => index + 2
+      );
+      const byId = new Map(first.accounts.map((account) => [account.id, account]));
+      for (
+        let start = 0;
+        start < remainingPages.length;
+        start += ACCOUNTS_FETCH_PARALLELISM
+      ) {
+        const chunk = remainingPages.slice(
+          start,
+          start + ACCOUNTS_FETCH_PARALLELISM
+        );
+        const responses = await Promise.all(chunk.map(fetchAccountsPage));
+        for (const response of responses) {
+          for (const account of response.accounts) {
+            byId.set(account.id, account);
+          }
+        }
+      }
+      if (byId.size < first.total) {
+        throw new Error(
+          `Accounts list incomplete: collected ${byId.size} of ${first.total}.`
+        );
+      }
+      return { ...first, accounts: [...byId.values()] };
+    },
   });
   const accounts = React.useMemo<FacebookAccountItem[]>(
     () => (accountsQuery.data?.accounts ?? []) as FacebookAccountItem[],
@@ -515,6 +611,7 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
     );
     if (selectedAccounts.length === 0) return;
     setIsDiscovering(true);
+    setDiscoveryIncomplete(false);
     setErrorMessage(null);
     try {
       // Live discovery (spec 180): the selected accounts' pages
@@ -542,6 +639,11 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
       // recovered reports nothing.
       let hasAuthDeadFailure = false;
       let hasTransientFailure = false;
+      // Spec 346: any account whose discovery came back capped,
+      // cut short, or with pages dropped makes the whole list
+      // possibly incomplete — the pages step says so instead of
+      // presenting the smaller count as complete.
+      let hasIncompleteDiscovery = false;
       settled.forEach((result, index) => {
         const account = selectedAccounts[index];
         if (!account) return;
@@ -557,6 +659,13 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
             pages: [],
           });
           return;
+        }
+        if (
+          result.value.truncated ||
+          result.value.partial ||
+          result.value.droppedCount > 0
+        ) {
+          hasIncompleteDiscovery = true;
         }
         const pages: PublishNowSelectedPage[] = [];
         for (const page of result.value.pages) {
@@ -585,6 +694,7 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
         });
       });
       setGroups(nextGroups);
+      setDiscoveryIncomplete(hasIncompleteDiscovery);
       setSelectedPageKeys([]);
       setPageSearchQuery('');
       if (hasAuthDeadFailure) {
@@ -612,6 +722,7 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
   const handleBackToAccounts = React.useCallback(() => {
     setView('accounts');
     setGroups([]);
+    setDiscoveryIncomplete(false);
     setSelectedPageKeys([]);
     setPageSearchQuery('');
     setErrorMessage(null);
@@ -1275,6 +1386,82 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
   );
 
   /**
+   * Spec 346: publish any number of pages as sequential batches
+   * of at most PUBLISH_BATCH_SIZE (the route's per-request
+   * contract), each batch under its own fresh idempotency key.
+   * Results merge into the run's list after every batch, so the
+   * panel fills in as batches land and earlier successes are
+   * never re-published or lost. If a batch request itself fails,
+   * no further batches are sent: that batch's pages and every
+   * page still waiting become failed rows with a plain reason
+   * (never silently dropped), earlier batches keep their real
+   * results, and the error is returned for the banner. Returns
+   * null when every batch completed.
+   */
+  const publishInBatches = React.useCallback(
+    async (
+      targets: PublishNowSelectedPage[],
+      verb: 'Publishing' | 'Retrying'
+    ): Promise<unknown> => {
+      const batches: PublishNowSelectedPage[][] = [];
+      for (let start = 0; start < targets.length; start += PUBLISH_BATCH_SIZE) {
+        batches.push(targets.slice(start, start + PUBLISH_BATCH_SIZE));
+      }
+      try {
+        for (let index = 0; index < batches.length; index++) {
+          if (batches.length > 1) {
+            setPublishProgress({
+              verb,
+              pageCount: targets.length,
+              currentBatch: index + 1,
+              totalBatches: batches.length,
+            });
+            // Show the results panel filling in from the first
+            // batch, not only once the whole run ends.
+            setHasRun(true);
+          }
+          let batchResults: PublishNowResultItem[];
+          try {
+            batchResults = await publishTargets(
+              batches[index] ?? [],
+              crypto.randomUUID()
+            );
+          } catch (error) {
+            const notFinished = batches.slice(index).flat();
+            const httpStatus =
+              isApiError(error) && typeof error.status === 'number'
+                ? error.status
+                : null;
+            setResults((prev) =>
+              mergePublishResults(
+                prev,
+                notFinished.map((page) => ({
+                  accountId: page.accountId,
+                  fbPageId: page.fbPageId,
+                  pageName: page.pageName,
+                  status: 'failed' as const,
+                  postId: null,
+                  reason:
+                    "Publishing didn't finish for this page. Please try again.",
+                  httpStatus,
+                }))
+              )
+            );
+            setHasRun(true);
+            return error;
+          }
+          setResults((prev) => mergePublishResults(prev, batchResults));
+          setHasRun(true);
+        }
+        return null;
+      } finally {
+        setPublishProgress(null);
+      }
+    },
+    [publishTargets]
+  );
+
+  /**
    * Pages already published in this run must never be published
    * again by a second Publish click: the composer is deliberately
    * kept after a run, so without this exclusion a second click
@@ -1321,40 +1508,20 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
     setIsPublishing(true);
     setErrorMessage(null);
     try {
-      const nextResults = await publishTargets(
+      // Merge, never replace (inside publishInBatches, per
+      // batch): run-1 successes must still show after run 2,
+      // run-2 results update their own rows (a previously failed
+      // page re-attempted here), and newly published pages are
+      // appended.
+      const error = await publishInBatches(
         unpublishedSelectedPages,
-        crypto.randomUUID()
+        'Publishing'
       );
-      // Merge, never replace: run-1 successes must still show
-      // after run 2, run-2 results update their own rows (a
-      // previously failed page re-attempted here), and newly
-      // published pages are appended.
-      setResults((prev) => {
-        const byKey = new Map(
-          nextResults.map((result) => [
-            `${result.accountId}:${result.fbPageId}`,
-            result,
-          ])
+      if (error !== null) {
+        setErrorMessage(
+          errorText(error, 'Publishing failed. Please try again.')
         );
-        const merged = prev.map((result) => {
-          const replacement = byKey.get(
-            `${result.accountId}:${result.fbPageId}`
-          );
-          return replacement ?? result;
-        });
-        for (const result of nextResults) {
-          const key = `${result.accountId}:${result.fbPageId}`;
-          if (!prev.some((p) => `${p.accountId}:${p.fbPageId}` === key)) {
-            merged.push(result);
-          }
-        }
-        return merged;
-      });
-      setHasRun(true);
-    } catch (error) {
-      setErrorMessage(
-        errorText(error, 'Publishing failed. Please try again.')
-      );
+      }
     } finally {
       setIsPublishing(false);
     }
@@ -1365,7 +1532,7 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
     isOverLimit,
     isFirstCommentOverLimit,
     isPublishing,
-    publishTargets,
+    publishInBatches,
   ]);
 
   const handleRetryFailedOnly = React.useCallback(async () => {
@@ -1388,29 +1555,19 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
     setIsRetrying(true);
     setErrorMessage(null);
     try {
-      const retried = await publishTargets(failedPages, crypto.randomUUID());
-      setResults((prev) => {
-        const byKey = new Map(
-          retried.map((result) => [
-            `${result.accountId}:${result.fbPageId}`,
-            result,
-          ])
+      const error = await publishInBatches(failedPages, 'Retrying');
+      if (error !== null) {
+        setErrorMessage(
+          errorText(
+            error,
+            'Retrying failed pages did not work. Please try again.'
+          )
         );
-        return prev.map((result) => {
-          const replacement = byKey.get(
-            `${result.accountId}:${result.fbPageId}`
-          );
-          return replacement ?? result;
-        });
-      });
-    } catch (error) {
-      setErrorMessage(
-        errorText(error, 'Retrying failed pages did not work. Please try again.')
-      );
+      }
     } finally {
       setIsRetrying(false);
     }
-  }, [selectedPages, results, isRetrying, publishTargets]);
+  }, [selectedPages, results, isRetrying, publishInBatches]);
 
   /**
    * BG16 first-comment recovery: resend the run's key for just
@@ -1469,6 +1626,8 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
       setSelectedAccountIds([]);
       setAccountSearchQuery('');
       setGroups([]);
+      setDiscoveryIncomplete(false);
+      setPublishProgress(null);
       setSelectedPageKeys([]);
       setPageSearchQuery('');
       setErrorMessage(null);
@@ -1503,6 +1662,27 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
       [...new Set(selectedPages.map((page) => page.accountName))],
     [selectedPages]
   );
+
+  // Spec 346 incomplete-discovery note: amber (the link/gold
+  // warning tint the other discover surfaces use), under the
+  // pages-found count. No Retry — re-running discovery is Back
+  // and Continue again, and the note must not promise more.
+  const incompleteDiscoveryNote = discoveryIncomplete ? (
+    <div
+      data-testid="publish-now-discovery-incomplete"
+      role="status"
+      className="mb-4 flex items-start gap-2.5 rounded-sm border border-link/35 bg-link/10 px-3 py-2 text-body leading-body text-ink"
+    >
+      <TriangleAlertIcon
+        className="mt-0.5 size-4 shrink-0 text-link"
+        aria-hidden
+      />
+      <span>
+        Some pages couldn&apos;t be loaded from Facebook — the list may be
+        incomplete.
+      </span>
+    </div>
+  ) : null;
 
   const errorBanner = errorMessage ? (
     <div
@@ -1740,9 +1920,12 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
                   </div>
                 )}
                 {!isDiscovering && allPages.length === 0 && (
-                  <div className="p-6 text-center text-body text-ink-sub">
-                    No Facebook Pages were found on the selected accounts.
-                  </div>
+                  <>
+                    {incompleteDiscoveryNote}
+                    <div className="p-6 text-center text-body text-ink-sub">
+                      No Facebook Pages were found on the selected accounts.
+                    </div>
+                  </>
                 )}
                 {!isDiscovering && allPages.length > 0 && (
                   <>
@@ -1790,6 +1973,7 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
                         </button>
                       )}
                     </div>
+                    {incompleteDiscoveryNote}
                     <div className="max-h-100 overflow-y-auto pr-2">
                       {filteredGroups.map((group) => (
                         <div key={group.accountId} className="mb-4">
@@ -1828,9 +2012,16 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
                                       {page.pageName}
                                     </div>
                                     <div className="mt-0.5 text-metadata text-ink-sub">
-                                      {page.category || 'Facebook Page'} •{' '}
-                                      {page.followers.toLocaleString('en-US')}{' '}
-                                      followers
+                                      {page.category || 'Facebook Page'}
+                                      {page.followers !== null && (
+                                        <>
+                                          {' • '}
+                                          {page.followers.toLocaleString(
+                                            'en-US'
+                                          )}{' '}
+                                          followers
+                                        </>
+                                      )}
                                     </div>
                                     {disabled && page.disabledReason && (
                                       <div className="mt-1 text-metadata font-medium text-ink-dim">
@@ -2355,16 +2546,34 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
                 <h2 className="text-lg font-semibold text-ink">
                   Publish results
                 </h2>
-                {hasRun && (
+                {hasRun && results.length > 0 && (
                   <p className="mt-1 text-metadata text-ink-sub">
                     {publishedCount} of {results.length}{' '}
                     {results.length === 1 ? 'page' : 'pages'} published
                   </p>
                 )}
+                {publishProgress && (
+                  <p
+                    data-testid="publish-now-batch-progress"
+                    role="status"
+                    className="mt-1 flex flex-wrap items-center gap-2 text-metadata leading-body text-ink-sub"
+                  >
+                    <Loader2 className="size-4 shrink-0 animate-spin" aria-hidden />
+                    <span>
+                      {publishProgress.verb === 'Publishing'
+                        ? 'Publishing to'
+                        : 'Retrying'}{' '}
+                      {publishProgress.pageCount}{' '}
+                      {publishProgress.pageCount === 1 ? 'page' : 'pages'} —
+                      batch {publishProgress.currentBatch} of{' '}
+                      {publishProgress.totalBatches}
+                    </span>
+                  </p>
+                )}
               </div>
 
               <div className="flex-1 overflow-y-auto p-3">
-                {!hasRun && (
+                {!hasRun && !publishProgress && (
                   <div className="flex h-40 flex-col items-center justify-center text-center">
                     <SendIcon
                       className="mb-2 size-8 text-ink-dim"
@@ -2570,7 +2779,9 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
                   {failedResults.length > 0 && (
                     <Button
                       type="button"
-                      disabled={isRetrying || retryableFailedCount === 0}
+                      disabled={
+                        isRetrying || isPublishing || retryableFailedCount === 0
+                      }
                       onClick={() => void handleRetryFailedOnly()}
                     >
                       {isRetrying
