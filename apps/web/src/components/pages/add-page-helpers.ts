@@ -234,7 +234,9 @@ export interface BulkDiscoveredPageRow {
   pageName: string;
   profilePictureUrl: string | null;
   category: string | null;
-  followers: number;
+  // Spec 347: null = unknown (Graph omitted followers_count);
+  // never coerced to 0. Real 0 stays 0.
+  followers: number | null;
   isImported: boolean;
 }
 
@@ -262,7 +264,7 @@ export function toBulkRows(
     pageName: page.pageName,
     profilePictureUrl: page.profilePictureUrl ?? null,
     category: page.category ?? null,
-    followers: page.currentFollowers ?? page.followersCount ?? 0,
+    followers: page.currentFollowers ?? page.followersCount ?? null,
     isImported: page.isImported,
   }));
 }
@@ -285,13 +287,23 @@ export function sortBulkRows(
   rows: BulkDiscoveredPageRow[],
   sort: AddPagePageSort
 ): BulkDiscoveredPageRow[] {
-  if (sort === 'Highest first') {
-    return [...rows].sort((a, b) => b.followers - a.followers);
-  }
-  if (sort === 'Lowest first') {
-    return [...rows].sort((a, b) => a.followers - b.followers);
-  }
-  return rows;
+  if (sort === 'Default order') return rows;
+  const direction = sort === 'Highest first' ? -1 : 1;
+  // Spec 347: unknown followers sort last in both directions —
+  // unknown is neither 0 nor infinity. Known values order among
+  // themselves; original position breaks ties (stable).
+  return rows
+    .map((row, index) => ({ row, index }))
+    .sort((a, b) => {
+      const af = a.row.followers;
+      const bf = b.row.followers;
+      if (af === null && bf === null) return a.index - b.index;
+      if (af === null) return 1;
+      if (bf === null) return -1;
+      const byFollowers = direction * (af - bf);
+      return byFollowers !== 0 ? byFollowers : a.index - b.index;
+    })
+    .map(({ row }) => row);
 }
 
 export function getSelectableBulkKeys(
