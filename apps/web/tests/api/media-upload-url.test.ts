@@ -3,6 +3,7 @@ import { NextRequest } from 'next/server';
 import { signSessionToken } from '@fbuploadpro/contracts';
 import { handleCreateUploadUrl } from '../../src/app/api/tenant/[subdomain]/media/upload-url/route';
 import { MockStorageProvider } from '../helpers/mock-storage';
+import { _resetRateLimiter } from '../../src/lib/rate-limiter';
 
 const TEST_SECRET = 'super-secret-session-signing-key-minimum-32-chars-long';
 
@@ -12,6 +13,7 @@ describe('Presigned Upload URL Endpoint (POST /api/tenant/[subdomain]/media/uplo
   let mockStorage: MockStorageProvider;
 
   beforeEach(async () => {
+    _resetRateLimiter();
     process.env.SESSION_SECRET = TEST_SECRET;
 
     const token = await signSessionToken(

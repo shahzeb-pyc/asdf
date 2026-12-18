@@ -135,13 +135,23 @@ describe('upload-url route guards', () => {
   });
 
   it('returns 429 after 30 requests from one IP', async () => {
+    // Spec 334: the mint limiter runs after auth + validation (so
+    // agent keys can be scoped per key), so this presents a valid
+    // browser session and body; the per-IP session limit itself is
+    // unchanged at 30/min.
     const ip = '10.2.0.4';
+    const body = JSON.stringify({
+      fileName: 'photo.jpg',
+      fileSize: 1024,
+      mimeType: 'image/jpeg',
+    });
     let lastStatus = 0;
     for (let i = 0; i < 31; i++) {
       const res = await uploadUrlPOST(
-        req(url, { body: '{}', ip }),
+        req(url, { body, ip, cookie: sessionCookie }),
         { params: Promise.resolve({ subdomain: 'acme' }) }
       );
+      if (i < 30) expect(res.status).not.toBe(429);
       lastStatus = res.status;
     }
     expect(lastStatus).toBe(429);

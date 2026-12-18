@@ -110,6 +110,9 @@ function cleanupStores(): void {
 /**
  * Sliding window rate limiter.
  * Checks whether the request with `key` exceeds `maxRequests` in the last `windowMs` milliseconds.
+ * `cost` weights the check (default 1): a batch operation charging
+ * per item passes its item count and is denied whole when the full
+ * cost does not fit in the remaining budget.
  *
  * Production: distributed sliding window via Upstash Redis. Fail-closed —
  * if Redis is unreachable or misconfigured the request is denied rather
@@ -121,14 +124,15 @@ function cleanupStores(): void {
 export async function checkRateLimit(
   key: string,
   maxRequests: number,
-  windowMs: number
+  windowMs: number,
+  cost: number = 1
 ): Promise<RateLimitResult> {
   if (process.env.NODE_ENV === 'production') {
     try {
       const { success, remaining, reset } = await getUpstashLimiter(
         maxRequests,
         windowMs
-      ).limit(key);
+      ).limit(key, { rate: cost });
       return {
         allowed: success,
         remaining: Math.max(0, remaining),
@@ -155,10 +159,13 @@ export async function checkRateLimit(
     rateLimitStore.set(key, entry);
   }
 
-  // Keep only timestamps within window
+  // Keep only timestamps within window. A weighted check (cost > 1,
+  // e.g. a batch mint charging per item — spec 334) records one
+  // timestamp per unit of cost and is denied whole when the full
+  // cost does not fit, matching Upstash's weighted sliding window.
   entry.timestamps = entry.timestamps.filter((ts) => now - ts < windowMs);
 
-  if (entry.timestamps.length >= maxRequests) {
+  if (entry.timestamps.length + cost > maxRequests) {
     const oldestTimestamp = entry.timestamps[0] ?? now;
     const retryAfterMs = Math.max(0, windowMs - (now - oldestTimestamp));
     const retryAfterSeconds = Math.ceil(retryAfterMs / 1000);
@@ -169,7 +176,7 @@ export async function checkRateLimit(
     };
   }
 
-  entry.timestamps.push(now);
+  for (let i = 0; i < cost; i += 1) entry.timestamps.push(now);
   const remaining = Math.max(0, maxRequests - entry.timestamps.length);
 
   return {
