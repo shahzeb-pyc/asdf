@@ -340,7 +340,7 @@ describe('Facebook Accounts UI Components (Spec 027, Spec 029 & Spec 031)', () =
         title: "Couldn't Connect to Facebook",
         description: "Couldn't connect to Facebook. Check your permissions and try again.",
       });
-      expect(getConnectErrorCopy(undefined).title).toBe('Connection Link Expired or Invalid');
+      expect(getConnectErrorCopy(undefined).title).toBe('Connection Link Invalid');
 
       const cancelledRender = render(<ConnectErrorView reason="cancelled" />);
       expect(cancelledRender.hasText('Connection Canceled')).toBe(true);
@@ -357,7 +357,7 @@ describe('Facebook Accounts UI Components (Spec 027, Spec 029 & Spec 031)', () =
       ).toBe(true);
 
       const expiredRender = render(<ConnectErrorView />);
-      expect(expiredRender.hasText('Connection Link Expired or Invalid')).toBe(true);
+      expect(expiredRender.hasText('Connection Link Invalid')).toBe(true);
     });
   });
 

@@ -73,9 +73,19 @@ describe('connect error page (spec 136 §3.4, OD-136-4 default map)', () => {
     });
     // Audit UX1: distinct failures get their own copy instead of
     // all reading as "link expired".
-    expect(getConnectErrorCopy('expired_or_invalid').title).toBe(
-      'Connection Link Expired or Invalid'
-    );
+    // Spec 340: a timed-out reference-link attempt says the same link
+    // still works; it must never steer the user into regenerating and
+    // revoking it.
+    expect(getConnectErrorCopy('state_expired')).toEqual({
+      title: 'Connection Timed Out',
+      description:
+        'This took too long, so the connection was not completed. Open your connect link again. It still works.',
+    });
+    expect(getConnectErrorCopy('expired_or_invalid')).toEqual({
+      title: 'Connection Link Expired or Invalid',
+      description:
+        'This connect link has expired or is no longer valid. Normal connect links are valid for 15 minutes. Generate a fresh link from your FBUploadPro dashboard.',
+    });
     expect(getConnectErrorCopy('missing_token').title).toBe('Connection Link Invalid');
     expect(getConnectErrorCopy('app_not_configured').title).toBe(
       'Facebook Connect Unavailable'
@@ -83,9 +93,11 @@ describe('connect error page (spec 136 §3.4, OD-136-4 default map)', () => {
     expect(getConnectErrorCopy('credentials_required').title).toBe(
       'Facebook Connect Unavailable'
     );
-    // Only genuinely unknown reasons fall through to the default copy.
-    for (const reason of [null, undefined]) {
-      expect(getConnectErrorCopy(reason).title).toBe('Connection Link Expired or Invalid');
+    // Unknown reasons get honest generic copy with no expiry claim.
+    for (const reason of [null, undefined, 'not_a_real_reason']) {
+      const copy = getConnectErrorCopy(reason);
+      expect(copy.title).toBe('Connection Link Invalid');
+      expect(copy.description).not.toContain('15 minutes');
     }
   });
 
@@ -98,10 +110,11 @@ describe('connect error page (spec 136 §3.4, OD-136-4 default map)', () => {
     expect(screen.getByText('Error')).toBeTruthy();
     unmount();
 
-    render(<ConnectErrorView />);
+    render(<ConnectErrorView reason="state_expired" />);
     expect(
-      screen.getByRole('heading', { level: 1, name: 'Connection Link Expired or Invalid' })
+      screen.getByRole('heading', { level: 1, name: 'Connection Timed Out' })
     ).toBeTruthy();
+    expect(screen.getByText(/It still works/)).toBeTruthy();
   });
 
   it('renders no inline styles', () => {

@@ -355,6 +355,30 @@ describe('Facebook Vinsmoke central callback (spec 313)', () => {
     expect(mock.upsertCalls).toBe(1);
   });
 
+  it('routes an expired reference-link state to the timed-out reason (spec 340)', async () => {
+    const fetchMock = vi.fn();
+    global.fetch = fetchMock;
+    const mock = makeSupabaseMock();
+    const now = Math.floor(Date.now() / 1000);
+    const state = await bridgeState({
+      isMagic: true,
+      externalReference: '143',
+      iat: now - 3700,
+      exp: now - 60,
+    });
+    const req = new NextRequest(
+      `http://localhost:3000/api/auth/facebook/vinsmoke-callback?code=bridge_code_123&state=${encodeURIComponent(state)}`
+    );
+
+    const res = await handleVinsmokeCallback(req, mock.client);
+    expect(res.status).toBe(307);
+    expect(res.headers.get('location')).toContain(
+      '/connect/facebook/error?reason=state_expired'
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mock.upsertCalls).toBe(0);
+  });
+
   it('completes a white-label bridge flow and redirects to the white-label workspace (spec 313)', async () => {
     const fetchMock = mockGraphSuccess();
     const mock = makeSupabaseMock();

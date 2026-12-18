@@ -4,12 +4,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   BulkGenerateMagicLinksRequestSchema,
+  BulkGenerateMagicLinksResponseSchema,
   ConnectLinkCodeRowSchema,
   ExternalReferenceSchema,
   FacebookAccountViewSchema,
   GenerateMagicLinkRequestSchema,
   GenerateMagicLinkResponseSchema,
   IssueConnectLinkCodeInputSchema,
+  IssueConnectLinkCodeResultSchema,
   OAuthStatePayloadSchema,
 } from '../src/index.js';
 
@@ -60,16 +62,39 @@ describe('GenerateMagicLinkResponseSchema', () => {
     expect(parsed.expiresInSeconds).toBe(900);
   });
 
-  it('reference link carries null expiry and echoes the reference', () => {
+  it('reference link carries null expiry, echoes the reference, and reports revocations', () => {
     const parsed = GenerateMagicLinkResponseSchema.parse({
       success: true,
       magicUrl: 'https://app.fbuploadpro.com/connect/facebook?token=abc',
       expiresAt: null,
       expiresInSeconds: null,
       externalReference: '143',
+      revokedCount: 1,
     });
     expect(parsed.expiresAt).toBeNull();
     expect(parsed.externalReference).toBe('143');
+    expect(parsed.revokedCount).toBe(1);
+  });
+
+  it('requires revokedCount for reference links and forbids it on normal links', () => {
+    expect(
+      GenerateMagicLinkResponseSchema.safeParse({
+        success: true,
+        magicUrl: 'https://app.fbuploadpro.com/connect/facebook',
+        expiresAt: null,
+        expiresInSeconds: null,
+        externalReference: '143',
+      }).success
+    ).toBe(false);
+    expect(
+      GenerateMagicLinkResponseSchema.safeParse({
+        success: true,
+        magicUrl: 'https://app.fbuploadpro.com/connect/facebook',
+        expiresAt: '2026-12-12T00:15:00.000Z',
+        expiresInSeconds: 900,
+        revokedCount: 0,
+      }).success
+    ).toBe(false);
   });
 });
 
@@ -105,6 +130,58 @@ describe('BulkGenerateMagicLinksRequestSchema', () => {
         references: ['ok', 'bad ref'],
       }).success
     ).toBe(false);
+  });
+});
+
+describe('BulkGenerateMagicLinksResponseSchema revoked count', () => {
+  it('reports how many active links the batch replaced', () => {
+    const parsed = BulkGenerateMagicLinksResponseSchema.parse({
+      success: true,
+      revokedCount: 3,
+      links: [
+        {
+          externalReference: '101',
+          magicUrl: 'https://app.fbuploadpro.com/connect/facebook',
+        },
+      ],
+    });
+    expect(parsed.revokedCount).toBe(3);
+  });
+
+  it('rejects a missing, negative, or over-cap revoked count', () => {
+    for (const revokedCount of [undefined, -1, 501]) {
+      expect(
+        BulkGenerateMagicLinksResponseSchema.safeParse({
+          success: true,
+          revokedCount,
+          links: [],
+        }).success
+      ).toBe(false);
+    }
+  });
+});
+
+describe('IssueConnectLinkCodeResultSchema', () => {
+  it('carries the atomic per-code revoked count', () => {
+    expect(
+      IssueConnectLinkCodeResultSchema.parse({
+        id: '00000000-0000-4000-8000-000000000001',
+        external_reference: '143',
+        revoked_count: 1,
+      }).revoked_count
+    ).toBe(1);
+  });
+
+  it('rejects a missing or impossible revoked count', () => {
+    for (const revoked_count of [undefined, -1, 2]) {
+      expect(
+        IssueConnectLinkCodeResultSchema.safeParse({
+          id: '00000000-0000-4000-8000-000000000001',
+          external_reference: '143',
+          revoked_count,
+        }).success
+      ).toBe(false);
+    }
   });
 });
 

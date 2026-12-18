@@ -105,6 +105,7 @@ describe('Magic Link Facebook Connection Endpoints (Spec 027)', () => {
             data: (args.p_codes as any[]).map((code, index) => ({
               id: `00000000-0000-4000-8000-00000000000${index}`,
               external_reference: code.external_reference,
+              revoked_count: 0,
             })),
             error: null,
           };

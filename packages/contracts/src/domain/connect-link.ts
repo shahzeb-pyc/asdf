@@ -45,13 +45,30 @@ export type GenerateMagicLinkRequest = z.infer<
  * on it). Reference links never expire, so both expiry fields are null
  * and the reference is echoed back.
  */
-export const GenerateMagicLinkResponseSchema = z.object({
-  success: z.boolean(),
-  magicUrl: z.string().url(),
-  expiresAt: z.string().datetime({ offset: true }).nullable(),
-  expiresInSeconds: z.number().int().positive().nullable(),
-  externalReference: ExternalReferenceSchema.nullable().optional(),
-});
+export const GenerateMagicLinkResponseSchema = z
+  .object({
+    success: z.boolean(),
+    magicUrl: z.string().url(),
+    expiresAt: z.string().datetime({ offset: true }).nullable(),
+    expiresInSeconds: z.number().int().positive().nullable(),
+    externalReference: ExternalReferenceSchema.nullable().optional(),
+    /**
+     * Spec 340: reference-link issuance reports whether it revoked the
+     * previously active link for that reference. Normal links revoke
+     * nothing and keep the pre-existing modal response shape.
+     */
+    revokedCount: z.number().int().min(0).max(1).optional(),
+  })
+  .refine(
+    (response) =>
+      response.externalReference
+        ? response.revokedCount !== undefined
+        : response.revokedCount === undefined,
+    {
+      message:
+        'reference-link responses must report revokedCount; normal-link responses must not',
+    }
+  );
 export type GenerateMagicLinkResponse = z.infer<
   typeof GenerateMagicLinkResponseSchema
 >;
@@ -77,6 +94,8 @@ export type BulkGenerateMagicLinksRequest = z.infer<
 
 export const BulkGenerateMagicLinksResponseSchema = z.object({
   success: z.boolean(),
+  /** Spec 340: previously active links revoked by this batch. */
+  revokedCount: z.number().int().min(0).max(BULK_MAGIC_LINK_MAX_REFERENCES),
   links: z.array(
     z.object({
       externalReference: ExternalReferenceSchema,
@@ -148,4 +167,20 @@ export const IssueConnectLinkCodeInputSchema = z
   );
 export type IssueConnectLinkCodeInput = z.infer<
   typeof IssueConnectLinkCodeInputSchema
+>;
+
+/**
+ * One row returned by `issue_connect_link_codes`. `revoked_count` is
+ * captured from the replacement update inside the issuance transaction
+ * (spec 340), so regeneration warnings report atomic truth rather than
+ * a route-side pre-count that concurrent issuance could invalidate.
+ * At most one previous active code can exist per reference.
+ */
+export const IssueConnectLinkCodeResultSchema = z.object({
+  id: z.string().uuid(),
+  external_reference: ExternalReferenceSchema.nullable(),
+  revoked_count: z.number().int().min(0).max(1),
+});
+export type IssueConnectLinkCodeResult = z.infer<
+  typeof IssueConnectLinkCodeResultSchema
 >;
