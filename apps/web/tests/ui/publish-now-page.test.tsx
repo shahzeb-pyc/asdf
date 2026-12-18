@@ -1450,7 +1450,7 @@ describe('PublishNowPage count honesty + batched publish (spec 346)', () => {
       profilePictureUrl: null,
       status: index >= total - expired ? 'expired' : 'active',
       tokenExpiresAt: null,
-      connectedPagesCount: 0,
+      totalConnectedPagesCount: 0,
       createdAt: '2026-10-01T00:00:00.000Z',
       updatedAt: '2026-10-01T00:00:00.000Z',
     }));
