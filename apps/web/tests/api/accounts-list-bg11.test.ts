@@ -834,15 +834,17 @@ describe('Supabase (prod) path — DB-side paging (F3)', () => {
     expect(body.total).toBe(2);
   });
 
-  it('trims connectedPages to id + pageName (no page avatar URLs)', async () => {
+  it('trims totalConnectedPages to id + pageName (no page avatar URLs)', async () => {
     const { body } = await listAccounts('?page=1&limit=30');
     const sunrise = body.accounts.find(
       (a: { displayName: string }) => a.displayName === 'Sunrise Media'
     );
-    expect(sunrise.connectedPagesCount).toBe(2);
+    expect(sunrise.totalConnectedPagesCount).toBe(2);
     // Spec 342: Schedule-only count excludes the ADU copy.
     expect(sunrise.scheduleConnectedPagesCount).toBe(1);
-    expect(sunrise.connectedPages).toEqual([
+    // Spec 344: mirror-only count; total spans every section.
+    expect(sunrise.mirrorConnectedPagesCount).toBe(0);
+    expect(sunrise.totalConnectedPages).toEqual([
       { id: 'bbbbbbbb-0000-4000-8000-000000000011', pageName: 'Alpha Page' },
       { id: 'bbbbbbbb-0000-4000-8000-000000000012', pageName: 'Beta Page' },
     ]);
@@ -851,9 +853,11 @@ describe('Supabase (prod) path — DB-side paging (F3)', () => {
     );
     // Delta (active) + Zeta (disconnected but paused); Epsilon
     // (disconnected, not paused) is excluded.
-    expect(moonbeam.connectedPagesCount).toBe(2);
+    expect(moonbeam.totalConnectedPagesCount).toBe(2);
     expect(moonbeam.scheduleConnectedPagesCount).toBe(1);
-    expect(moonbeam.connectedPages.map((p: { pageName: string }) => p.pageName)).toEqual([
+    // Spec 344: Zeta is the mirror copy (paused counts as linked).
+    expect(moonbeam.mirrorConnectedPagesCount).toBe(1);
+    expect(moonbeam.totalConnectedPages.map((p: { pageName: string }) => p.pageName)).toEqual([
       'Delta Page',
       'Zeta Page',
     ]);
@@ -886,7 +890,7 @@ describe('Supabase (prod) path — DB-side paging (F3)', () => {
       (a: { displayName: string }) => a.displayName === 'Moonlight Pages'
     );
     expect(moonlight.status).toBe('expired');
-    expect(moonlight.connectedPagesCount).toBe(1);
+    expect(moonlight.totalConnectedPagesCount).toBe(1);
   });
 
   it('matches the JS predicate model (filterAndSortAccounts) on the same rows', async () => {

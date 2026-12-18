@@ -30,7 +30,7 @@ const expiredAccount: FacebookAccountItem = {
   displayName: 'Expired Erin',
   profilePictureUrl: null,
   status: 'expired',
-  connectedPagesCount: 2,
+  totalConnectedPagesCount: 2,
   createdAt: '2026-09-15T10:00:00Z',
 };
 
@@ -40,7 +40,7 @@ const connectedAccount: FacebookAccountItem = {
   displayName: 'Connected Carl',
   profilePictureUrl: null,
   status: 'active',
-  connectedPagesCount: 1,
+  totalConnectedPagesCount: 1,
   createdAt: '2026-09-15T10:00:00Z',
 };
 
@@ -51,7 +51,7 @@ const expiringSoonAccount: FacebookAccountItem = {
   profilePictureUrl: null,
   status: 'active',
   tokenExpiresAt: new Date(Date.now() + 3 * 86400000).toISOString(),
-  connectedPagesCount: 1,
+  totalConnectedPagesCount: 1,
   createdAt: '2026-09-15T10:00:00Z',
 };
 
@@ -61,7 +61,7 @@ const errorAccount: FacebookAccountItem = {
   displayName: 'Error Eddie',
   profilePictureUrl: null,
   status: 'disconnected',
-  connectedPagesCount: 1,
+  totalConnectedPagesCount: 1,
   createdAt: '2026-09-15T10:00:00Z',
 };
 

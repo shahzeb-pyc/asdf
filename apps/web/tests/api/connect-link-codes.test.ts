@@ -744,8 +744,8 @@ describe('Spec 326 connect short codes + external reference', () => {
               token_expires_at: null,
               created_at: '2026-01-01T00:00:00.000Z',
               updated_at: '2026-01-01T00:00:00.000Z',
-              connected_pages_count: 0,
-              connected_pages: [],
+              total_connected_pages_count: 0,
+              total_connected_pages: [],
             },
             {
               id: '44444444-4444-4444-8444-444444444444',
@@ -759,8 +759,8 @@ describe('Spec 326 connect short codes + external reference', () => {
               token_expires_at: null,
               created_at: '2026-01-01T00:00:00.000Z',
               updated_at: '2026-01-01T00:00:00.000Z',
-              connected_pages_count: 0,
-              connected_pages: [],
+              total_connected_pages_count: 0,
+              total_connected_pages: [],
             },
           ]);
         }

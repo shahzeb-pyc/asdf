@@ -31,7 +31,7 @@ const accountA: FacebookAccountItem = {
   displayName: 'Alpha Account',
   profilePictureUrl: null,
   status: 'active',
-  connectedPagesCount: 9,
+  totalConnectedPagesCount: 9,
   scheduleConnectedPagesCount: 1,
   createdAt: '2026-10-01T00:00:00.000Z',
   updatedAt: '2026-10-01T00:00:00.000Z',

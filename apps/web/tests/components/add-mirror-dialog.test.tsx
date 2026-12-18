@@ -36,7 +36,10 @@ const activeAccount = {
   profilePictureUrl: null,
   status: 'active',
   tokenExpiresAt: null,
-  connectedPagesCount: 2,
+  totalConnectedPagesCount: 2,
+  // Spec 344: only 1 of the 2 linked pages is in Auto Repost; the
+  // dialog label must show the mirror count, not the total.
+  mirrorConnectedPagesCount: 1,
   createdAt: '2026-10-01T00:00:00.000Z',
   updatedAt: '2026-10-01T00:00:00.000Z',
 };
@@ -48,7 +51,8 @@ const expiredAccount = {
   profilePictureUrl: null,
   status: 'expired',
   tokenExpiresAt: null,
-  connectedPagesCount: 1,
+  totalConnectedPagesCount: 1,
+  mirrorConnectedPagesCount: 1,
   createdAt: '2026-09-15T00:00:00.000Z',
   updatedAt: '2026-09-15T00:00:00.000Z',
 };
@@ -135,7 +139,7 @@ describe('AddMirrorDialog', () => {
     renderDialog();
     expect(await screen.findByTestId('select-account-list')).toBeTruthy();
     expect(screen.getByText('Sarah Connor')).toBeTruthy();
-    expect(screen.getByText('2 pages linked')).toBeTruthy();
+    expect(screen.getByText('1 page linked')).toBeTruthy();
     // Expired: dimmed row with a Reconnect action, not a pickable row.
     expect(screen.getByTestId(`expired-account-${expiredAccount.id}`)).toBeTruthy();
     expect(screen.getByText('1 page linked · Session expired')).toBeTruthy();

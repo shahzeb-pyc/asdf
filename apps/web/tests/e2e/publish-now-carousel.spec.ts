@@ -44,7 +44,7 @@ for (const viewport of [
             profilePictureUrl: null,
             status: 'active',
             tokenExpiresAt: null,
-            connectedPagesCount: 0,
+            totalConnectedPagesCount: 0,
             createdAt: '2026-10-01T00:00:00.000Z',
             updatedAt: '2026-10-01T00:00:00.000Z',
           },

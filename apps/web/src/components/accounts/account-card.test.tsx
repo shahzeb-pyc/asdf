@@ -27,7 +27,7 @@ function makeAccount(
     profilePictureUrl: AVATAR_URL,
     status: 'active',
     tokenExpiresAt: '2099-01-01T00:00:00.000Z',
-    connectedPagesCount: 0,
+    totalConnectedPagesCount: 0,
     createdAt: '2026-11-01T10:00:00.000Z',
     ...overrides,
   };
@@ -88,8 +88,8 @@ describe('AccountCard pages-linked removal (spec 300)', () => {
     const { container } = render(
       <AccountCard
         account={makeAccount({
-          connectedPagesCount: 3,
-          connectedPages: [
+          totalConnectedPagesCount: 3,
+          totalConnectedPages: [
             {
               id: 'page-1',
               pageName: 'Baby Boss Diaries',

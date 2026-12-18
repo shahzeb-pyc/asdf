@@ -63,8 +63,8 @@ describe('Facebook Accounts UI Components (Spec 027, Spec 029 & Spec 031)', () =
     gender: 'female',
     accountLink: 'https://facebook.com/sarahconnor',
     status: 'active',
-    connectedPagesCount: 3,
-    connectedPages: [
+    totalConnectedPagesCount: 3,
+    totalConnectedPages: [
       { id: 'page-1', pageName: 'Cyberdyne Reels', profilePictureUrl: 'https://graph.facebook.com/v26.0/p1/picture' },
       { id: 'page-2', pageName: 'Tech Resistance Daily', profilePictureUrl: null },
       { id: 'page-3', pageName: 'Future Chronicles', profilePictureUrl: null },
@@ -76,8 +76,8 @@ describe('Facebook Accounts UI Components (Spec 027, Spec 029 & Spec 031)', () =
     ...mockActiveAccount,
     id: 'acc-zero',
     displayName: 'Zero Pages Profile',
-    connectedPagesCount: 0,
-    connectedPages: [],
+    totalConnectedPagesCount: 0,
+    totalConnectedPages: [],
   };
 
   const mockExpiredAccount: FacebookAccountItem = {
@@ -88,7 +88,7 @@ describe('Facebook Accounts UI Components (Spec 027, Spec 029 & Spec 031)', () =
     gender: 'male',
     accountLink: null,
     status: 'expired',
-    connectedPagesCount: 1,
+    totalConnectedPagesCount: 1,
     createdAt: '2026-09-15T10:00:00Z',
   };
 
@@ -260,7 +260,7 @@ describe('Facebook Accounts UI Components (Spec 027, Spec 029 & Spec 031)', () =
   // (Testing Library, jsdom project) with equivalent assertions, plus
   // the interaction checks the research pattern requires.
   describe('DisconnectAccountDialog', () => {
-    it('renders destructive linked pages warning and linked page names list when connectedPagesCount > 0 (Spec 031)', async () => {
+    it('renders destructive linked pages warning and linked page names list when totalConnectedPagesCount > 0 (Spec 031)', async () => {
       const onConfirm = vi.fn().mockResolvedValue(undefined);
       const onOpenChange = vi.fn();
 
@@ -301,7 +301,7 @@ describe('Facebook Accounts UI Components (Spec 027, Spec 029 & Spec 031)', () =
       expect(onConfirm).toHaveBeenCalledWith('acc-123');
     });
 
-    it('renders calm neutral notice when connectedPagesCount === 0 without Before you disconnect warning (Spec 029)', () => {
+    it('renders calm neutral notice when totalConnectedPagesCount === 0 without Before you disconnect warning (Spec 029)', () => {
       const onConfirm = vi.fn();
       const onOpenChange = vi.fn();
 

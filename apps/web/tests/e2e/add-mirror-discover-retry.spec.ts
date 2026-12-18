@@ -189,7 +189,7 @@ for (const viewport of [
               profilePictureUrl: null,
               status: 'active',
               tokenExpiresAt: null,
-              connectedPagesCount: 2,
+              totalConnectedPagesCount: 2,
               createdAt: '2026-10-01T00:00:00.000Z',
               updatedAt: '2026-10-01T00:00:00.000Z',
             },

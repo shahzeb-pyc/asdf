@@ -54,8 +54,8 @@ function makeAccountRow(i: number, status = 'active') {
     token_expires_at: null,
     created_at: new Date(Date.UTC(2026, 0, 1 + i)).toISOString(),
     updated_at: new Date(Date.UTC(2026, 0, 1 + i)).toISOString(),
-    connected_pages_count: 0,
-    connected_pages: [],
+    total_connected_pages_count: 0,
+    total_connected_pages: [],
   };
 }
 

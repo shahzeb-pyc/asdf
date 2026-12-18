@@ -216,7 +216,7 @@ describe('Facebook Multi-Account Health Monitoring & Expiration (User Story 3 - 
                   'https://www.facebook.com/app_scoped_user_id/fb_act_active/',
                 status: 'active',
                 tokenExpiresAt: futureDate,
-                connectedPagesCount: 2,
+                totalConnectedPagesCount: 2,
                 createdAt: new Date().toISOString(),
                 updatedAt: new Date().toISOString(),
               },
@@ -226,7 +226,7 @@ describe('Facebook Multi-Account Health Monitoring & Expiration (User Story 3 - 
                 displayName: 'Expired Client Account',
                 status: 'active', // Raw status in DB is active, but token is past
                 tokenExpiresAt: pastDate,
-                connectedPagesCount: 1,
+                totalConnectedPagesCount: 1,
                 createdAt: new Date().toISOString(),
                 updatedAt: new Date().toISOString(),
               },
@@ -256,7 +256,7 @@ describe('Facebook Multi-Account Health Monitoring & Expiration (User Story 3 - 
       );
 
       expect(activeAcc.status).toBe('active');
-      expect(activeAcc.connectedPagesCount).toBe(2);
+      expect(activeAcc.totalConnectedPagesCount).toBe(2);
       expect(activeAcc.profilePictureUrl).toBe(
         'https://platform-lookaside.fbsbx.com/platform/profilepic/creator.jpg'
       );
@@ -266,7 +266,7 @@ describe('Facebook Multi-Account Health Monitoring & Expiration (User Story 3 - 
       );
 
       expect(expiredAcc.status).toBe('expired'); // Evaluated to expired
-      expect(expiredAcc.connectedPagesCount).toBe(1);
+      expect(expiredAcc.totalConnectedPagesCount).toBe(1);
       expect(expiredAcc.profilePictureUrl).toBeNull();
       expect(expiredAcc.gender).toBeNull();
       expect(expiredAcc.accountLink).toBeNull();
@@ -298,7 +298,7 @@ describe('Facebook Multi-Account Health Monitoring & Expiration (User Story 3 - 
                 display_name: 'Sync Expired Account',
                 status: 'active', // In DB it is active
                 token_expires_at: pastDate,
-                connected_pages_count: 0,
+                total_connected_pages_count: 0,
                 created_at: pastDate,
                 updated_at: pastDate,
               },

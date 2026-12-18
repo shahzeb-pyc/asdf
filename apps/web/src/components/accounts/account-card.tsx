@@ -10,7 +10,7 @@
  *
  * The "N pages linked" affordance is gone (owner order, folded into this
  * redesign): no count, no link, no expanded linked-pages list. The
- * `connectedPages` / `connectedPagesCount` fields stay on the item type
+ * `totalConnectedPages` / `totalConnectedPagesCount` fields stay on the item type
  * because the disconnect dialog renders its linked-pages warning from
  * them — the card just no longer renders them.
  *
@@ -58,10 +58,12 @@ export interface FacebookAccountItem {
   accountLink?: string | null | undefined;
   status: 'active' | 'disconnected' | 'expired';
   tokenExpiresAt?: string | null | undefined;
-  connectedPagesCount: number;
+  totalConnectedPagesCount: number;
   /** Spec 342: In-App Schedule-section linked pages only. */
   scheduleConnectedPagesCount?: number | undefined;
-  connectedPages?: FacebookAccountLinkedPageItem[] | undefined;
+  /** Spec 344: Auto Repost (mirror)-section linked pages only. */
+  mirrorConnectedPagesCount?: number | undefined;
+  totalConnectedPages?: FacebookAccountLinkedPageItem[] | undefined;
   createdAt: string;
   updatedAt?: string | undefined;
 }

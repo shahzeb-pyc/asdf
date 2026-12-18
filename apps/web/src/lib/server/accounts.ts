@@ -64,12 +64,14 @@ interface AccountRow {
   status?: FacebookAccountStatus | null;
   token_expires_at?: string | Date | null;
   tokenExpiresAt?: string | Date | null;
-  connected_pages_count?: number | string | null;
-  connectedPagesCount?: number | string | null;
+  total_connected_pages_count?: number | string | null;
+  totalConnectedPagesCount?: number | string | null;
   schedule_connected_pages_count?: number | string | null;
   scheduleConnectedPagesCount?: number | string | null;
-  connected_pages?: unknown;
-  connectedPages?: unknown;
+  mirror_connected_pages_count?: number | string | null;
+  mirrorConnectedPagesCount?: number | string | null;
+  total_connected_pages?: unknown;
+  totalConnectedPages?: unknown;
   created_at?: string | Date | null;
   createdAt?: string | Date | null;
   updated_at?: string | Date | null;
@@ -83,7 +85,7 @@ function mapAccountRowToView(row: AccountRow) {
     status: row.status ?? 'active',
     tokenExpiresAt,
   });
-  const rawConnectedPages = row.connected_pages ?? row.connectedPages;
+  const rawConnectedPages = row.total_connected_pages ?? row.totalConnectedPages;
 
   return {
     id: row.id,
@@ -98,15 +100,18 @@ function mapAccountRowToView(row: AccountRow) {
     externalReference: row.external_reference ?? row.externalReference ?? null,
     status: computedStatus,
     tokenExpiresAt,
-    connectedPagesCount: Number(
-      row.connected_pages_count ?? row.connectedPagesCount ?? 0
+    totalConnectedPagesCount: Number(
+      row.total_connected_pages_count ?? row.totalConnectedPagesCount ?? 0
     ),
     scheduleConnectedPagesCount: Number(
       row.schedule_connected_pages_count ??
         row.scheduleConnectedPagesCount ??
         0
     ),
-    connectedPages: Array.isArray(rawConnectedPages) ? rawConnectedPages : [],
+    mirrorConnectedPagesCount: Number(
+      row.mirror_connected_pages_count ?? row.mirrorConnectedPagesCount ?? 0
+    ),
+    totalConnectedPages: Array.isArray(rawConnectedPages) ? rawConnectedPages : [],
     createdAt: row.created_at || row.createdAt,
     updatedAt: row.updated_at || row.updatedAt,
   };
@@ -359,13 +364,14 @@ async function fetchSqlAccountsPage(
       sa.token_expires_at,
       sa.created_at,
       sa.updated_at,
-      // F3 (spec 170): connected_pages carries id + name only — the
+      // F3 (spec 170): total_connected_pages carries id + name only — the
       // disconnect dialog renders names, the card only needs the
       // count, and the card's expanded list falls back to initials
       // without a page avatar URL. The avatar URLs were the bulk of
       // the 59 kB list payload for 14 accounts.
-      COUNT(d.id)::int AS connected_pages_count,
+      COUNT(d.id)::int AS total_connected_pages_count,
       COUNT(d.id) FILTER (WHERE d.section = 'schedule')::int AS schedule_connected_pages_count,
+      COUNT(d.id) FILTER (WHERE d.section = 'mirror')::int AS mirror_connected_pages_count,
       COALESCE(
         json_agg(
           json_build_object(
@@ -374,7 +380,7 @@ async function fetchSqlAccountsPage(
           ) ORDER BY d.name ASC
         ) FILTER (WHERE d.id IS NOT NULL),
         '[]'::json
-      ) AS connected_pages
+      ) AS total_connected_pages
     FROM social_accounts sa
     LEFT JOIN destinations d
       ON d.account_id = sa.id
@@ -785,12 +791,15 @@ async function fetchSupabaseAccountsPage(
       external_reference: acc.external_reference ?? null,
       created_at: acc.created_at,
       updated_at: acc.updated_at,
-      connected_pages_count: linked.length,
+      total_connected_pages_count: linked.length,
       schedule_connected_pages_count: linked.filter(
         (p) => p.section === 'schedule'
       ).length,
+      mirror_connected_pages_count: linked.filter(
+        (p) => p.section === 'mirror'
+      ).length,
       // F3: id + name only — see the json_agg note in the SQL path.
-      connected_pages: linked.map((p) => ({ id: p.id, pageName: p.name })),
+      total_connected_pages: linked.map((p) => ({ id: p.id, pageName: p.name })),
     };
   });
 
@@ -1370,7 +1379,7 @@ export async function listThreadsAccounts(
     // Per-account destination info (bounded to the page slice):
     // the @handle for the profile link and the destination count
     // the disconnect dialog shows. Facebook's list returns
-    // connectedPagesCount from a join; Threads returns the
+    // totalConnectedPagesCount from a join; Threads returns the
     // destination equivalent. Non-disconnected destinations only.
     const destinationInfoByAccount = new Map<string, ThreadsDestinationInfo>();
     if (rows.length > 0) {

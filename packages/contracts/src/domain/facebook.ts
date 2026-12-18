@@ -56,10 +56,17 @@ export const FacebookAccountViewSchema = z.object({
    * card. Defaults to null so pre-326 payloads still parse.
    */
   externalReference: ExternalReferenceSchema.nullable().default(null),
-  connectedPagesCount: z.number().int().nonnegative().default(0),
-  /** Spec 342: pages linked in In-App Schedule only (section='schedule'); connectedPagesCount spans every section. */
+  /**
+   * Spec 344: linked pages across EVERY section (schedule/adu/mirror).
+   * Only surfaces whose copy means the total (disconnect warning) may
+   * show this; section surfaces use their per-section count below.
+   */
+  totalConnectedPagesCount: z.number().int().nonnegative().default(0),
+  /** Spec 342: pages linked in In-App Schedule only (section='schedule'). */
   scheduleConnectedPagesCount: z.number().int().nonnegative().default(0),
-  connectedPages: z.array(FacebookAccountLinkedPageSchema).optional(),
+  /** Spec 344: pages linked in Auto Repost only (section='mirror'). */
+  mirrorConnectedPagesCount: z.number().int().nonnegative().default(0),
+  totalConnectedPages: z.array(FacebookAccountLinkedPageSchema).optional(),
   createdAt: z.coerce.date(),
   updatedAt: z.coerce.date(),
 });

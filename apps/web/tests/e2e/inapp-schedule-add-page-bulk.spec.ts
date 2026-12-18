@@ -21,7 +21,7 @@ const SECOND_ACCOUNT = {
   id: '44444444-4444-4444-8444-444444444444',
   fbAccountId: '100000000000100',
   displayName: 'E2E Second Account',
-  connectedPagesCount: 0,
+  totalConnectedPagesCount: 0,
   scheduleConnectedPagesCount: 0,
 };
 

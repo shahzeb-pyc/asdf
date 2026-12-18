@@ -105,10 +105,8 @@ export function DiscoveredPageAvatar({
   );
 }
 
-function pagesLinkedLabel(account: FacebookAccountItem): string {
-  return `${account.connectedPagesCount} ${
-    account.connectedPagesCount === 1 ? 'page linked' : 'pages linked'
-  }`;
+function pagesLinkedLabel(count: number): string {
+  return `${count} ${count === 1 ? 'page linked' : 'pages linked'}`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -130,6 +128,12 @@ export interface SelectAccountStepProps {
   onSelectAccount: (account: FacebookAccountItem) => void;
   onReconnectAccount: (account: FacebookAccountItem) => void;
   onGoToAccounts: () => void;
+  /**
+   * Spec 344: "N pages linked" must count the CALLER's section only
+   * (ADU/Schedule precedent) — required, no total-count default that
+   * could silently lie in a section surface.
+   */
+  pagesLinkedCountFor: (account: FacebookAccountItem) => number;
 }
 
 export function SelectAccountStep({
@@ -141,6 +145,7 @@ export function SelectAccountStep({
   onSelectAccount,
   onReconnectAccount,
   onGoToAccounts,
+  pagesLinkedCountFor,
 }: Readonly<SelectAccountStepProps>) {
   const hasAnyAccounts =
     activeAccounts.length > 0 ||
@@ -205,7 +210,7 @@ export function SelectAccountStep({
                     {account.displayName}
                   </div>
                   <div className="mt-0.5 text-metadata text-ink-sub">
-                    {pagesLinkedLabel(account)}
+                    {pagesLinkedLabel(pagesLinkedCountFor(account))}
                   </div>
                 </div>
               </div>
@@ -240,7 +245,7 @@ export function SelectAccountStep({
                     {account.displayName}
                   </div>
                   <div className="mt-0.5 text-metadata text-ink-sub">
-                    {pagesLinkedLabel(account)} · Connection issue
+                    {pagesLinkedLabel(pagesLinkedCountFor(account))} · Connection issue
                   </div>
                 </div>
               </div>
@@ -282,7 +287,7 @@ export function SelectAccountStep({
                     {account.displayName}
                   </div>
                   <div className="mt-0.5 text-metadata text-ink-sub">
-                    {pagesLinkedLabel(account)} · Session expired
+                    {pagesLinkedLabel(pagesLinkedCountFor(account))} · Session expired
                   </div>
                 </div>
               </div>
