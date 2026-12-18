@@ -145,6 +145,7 @@ jobs:
           TIKWMAPI_KEYS: ${{ secrets.TIKWMAPI_KEYS }}
           FACEBOOK_APP_ID: ${{ secrets.FACEBOOK_APP_ID }}
           FACEBOOK_APP_SECRET: ${{ secrets.FACEBOOK_APP_SECRET }}
+          RATE_LIMITER_PAUSED: ${{ secrets.RATE_LIMITER_PAUSED }}
         run: |
           {
             echo "list<<EOF"
@@ -201,6 +202,16 @@ jobs:
               echo "FACEBOOK_APP_SECRET"
             else
               echo "Global Facebook App Secret is not set yet; deploying without it (Facebook connect falls back to BYOC only)." >&2
+            fi
+            # Rate-limiter kill-switch (spec 341): optional — unset
+            # means the limiter is active. Set RATE_LIMITER_PAUSED=true
+            # in Doppler prd (syncs to GitHub secrets) + redeploy to
+            # pause Upstash limiting completely; 'false' + redeploy
+            # resumes it.
+            if [ -n "$RATE_LIMITER_PAUSED" ]; then
+              echo "RATE_LIMITER_PAUSED"
+            else
+              echo "RATE_LIMITER_PAUSED is not set; deploying with the rate limiter active." >&2
             fi
             # B2 vars (spec 281): required now — R2 is retired and
             # B2 is the only backend, so the check step above already
@@ -259,6 +270,7 @@ jobs:
           B2_REGION: ${{ secrets.B2_REGION }}
           FACEBOOK_APP_ID: ${{ secrets.FACEBOOK_APP_ID }}
           FACEBOOK_APP_SECRET: ${{ secrets.FACEBOOK_APP_SECRET }}
+          RATE_LIMITER_PAUSED: ${{ secrets.RATE_LIMITER_PAUSED }}
 
       # Smoke-check the deployed app: /api/health answers 200 when its
       # database, auth and config checks all pass, 503 otherwise, so
