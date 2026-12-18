@@ -10,7 +10,8 @@
  *   per page — the refresh is per account, not per page).
  * - A fresh name + picture updates the row; a missing picture
  *   keeps the stored avatar_url; an empty name keeps the stored
- *   display_name.
+ *   display_name. Spec 339: a silhouette picture (no profile
+ *   photo) writes avatar_url null so cards render initials.
  * - A dead token (Graph 400) or an undecryptable token leaves the
  *   row untouched and the run continues with the other accounts.
  * - Expired / revoked / error rows and non-Facebook rows are never
@@ -176,7 +177,7 @@ describe('InsightsAccountsRefreshMessageSchema', () => {
 });
 
 describe('fetchAccountIdentityFromGraph', () => {
-  it('requests /me with id, name and picture{url} and returns the identity', async () => {
+  it('requests /me with id, name and picture{url,is_silhouette} and returns the identity', async () => {
     const seen: string[] = [];
     const fetchImpl = async (url: string, init?: RequestInit) => {
       seen.push(url);
@@ -194,11 +195,14 @@ describe('fetchAccountIdentityFromGraph', () => {
     );
     expect(identity).toEqual({
       name: 'Fresh Name',
-      pictureUrl: 'https://platform-lookaside.fbsbx.com/fresh.jpg',
+      picture: {
+        kind: 'url',
+        url: 'https://platform-lookaside.fbsbx.com/fresh.jpg',
+      },
     });
     expect(seen).toHaveLength(1);
     expect(seen[0]).toBe(
-      'https://graph.facebook.com/v26.0/me?fields=id,name,picture{url}&access_token=tok%2Fen%20x%26y'
+      'https://graph.facebook.com/v26.0/me?fields=id,name,picture{url,is_silhouette}&access_token=tok%2Fen%20x%26y'
     );
   });
 
@@ -229,7 +233,10 @@ describe('fetchAccountIdentityFromGraph', () => {
           (async () => mockResponse(200, body)) as never
         );
         expect(out.name).toBeNull();
-        expect(out.pictureUrl).toBe('https://example.com/p.jpg');
+        expect(out.picture).toEqual({
+          kind: 'url',
+          url: 'https://example.com/p.jpg',
+        });
       }
       expect(warnSpy).toHaveBeenCalledWith(
         expect.stringContaining('identity incomplete (missing: name)')
@@ -239,7 +246,7 @@ describe('fetchAccountIdentityFromGraph', () => {
     }
   });
 
-  it('a missing or non-https picture URL yields null while the name still returns', async () => {
+  it('a missing or non-https picture URL yields missing while the name still returns', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       for (const body of [
@@ -252,11 +259,38 @@ describe('fetchAccountIdentityFromGraph', () => {
           (async () => mockResponse(200, body)) as never
         );
         expect(out.name).toBe('Name');
-        expect(out.pictureUrl).toBeNull();
+        expect(out.picture).toEqual({ kind: 'missing' });
       }
       expect(warnSpy).toHaveBeenCalledWith(
         expect.stringContaining('identity incomplete (missing: picture)')
       );
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('a silhouette picture is a definite no-photo, not missing data (spec 339)', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const out = await fetchAccountIdentityFromGraph(
+        'fb-user-a',
+        'token',
+        (async () =>
+          mockResponse(200, {
+            id: 'x',
+            name: 'Name',
+            picture: {
+              data: {
+                url: 'https://scontent.xx.fbcdn.net/v/t1.30497-1/84628273_default.jpg',
+                is_silhouette: true,
+              },
+            },
+          })) as never
+      );
+      expect(out.name).toBe('Name');
+      expect(out.picture).toEqual({ kind: 'silhouette' });
+      // No incomplete-identity warning: Facebook answered clearly.
+      expect(warnSpy).not.toHaveBeenCalled();
     } finally {
       warnSpy.mockRestore();
     }
@@ -466,6 +500,66 @@ describe('refreshFacebookAccounts', () => {
     expect(result).toEqual({ scanned: 1, updated: 1, skipped: 0, failed: 0 });
     expect(account.display_name).toBe('Fresh Name');
     expect(account.avatar_url).toBe('https://platform-lookaside.fbsbx.com/old.jpg');
+  });
+
+  it('a silhouette picture clears avatar_url to null, even over a stored real photo (spec 339)', async () => {
+    const db = fakeDb();
+    const account = await seedAccount(db, {
+      avatar_url: 'https://scontent.xx.fbcdn.net/v/t39.30808-1/real.jpg',
+    });
+    const { fetchImpl } = countingFetch(() => ({
+      status: 200,
+      body: {
+        id: 'fb-user-a',
+        name: 'Fresh Name',
+        picture: {
+          data: {
+            url: 'https://scontent.xx.fbcdn.net/v/t1.30497-1/84628273_default.jpg',
+            is_silhouette: true,
+          },
+        },
+      },
+    }));
+    const result = await refreshFacebookAccounts(
+      fakeClient(db) as unknown as InsightsAccountsDb,
+      MASTER_KEY,
+      RUN_ID,
+      NOW,
+      { fetchImpl }
+    );
+    expect(result).toEqual({ scanned: 1, updated: 1, skipped: 0, failed: 0 });
+    expect(account.display_name).toBe('Fresh Name');
+    // Null, not the silhouette URL: the card renders initials.
+    expect(account.avatar_url).toBeNull();
+  });
+
+  it('a real photo after a silhouette self-heals avatar_url (spec 339)', async () => {
+    const db = fakeDb();
+    const account = await seedAccount(db, { avatar_url: null });
+    const { fetchImpl } = countingFetch(() => ({
+      status: 200,
+      body: {
+        id: 'fb-user-a',
+        name: 'Fresh Name',
+        picture: {
+          data: {
+            url: 'https://scontent.xx.fbcdn.net/v/t39.30808-1/real.jpg',
+            is_silhouette: false,
+          },
+        },
+      },
+    }));
+    const result = await refreshFacebookAccounts(
+      fakeClient(db) as unknown as InsightsAccountsDb,
+      MASTER_KEY,
+      RUN_ID,
+      NOW,
+      { fetchImpl }
+    );
+    expect(result).toEqual({ scanned: 1, updated: 1, skipped: 0, failed: 0 });
+    expect(account.avatar_url).toBe(
+      'https://scontent.xx.fbcdn.net/v/t39.30808-1/real.jpg'
+    );
   });
 
   it('an account with no usable name and no usable picture is skipped, not NULLed', async () => {

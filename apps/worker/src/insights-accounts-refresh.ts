@@ -1,11 +1,15 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
-import { decryptToken, InternalError } from '@fbuploadpro/contracts';
+import {
+  decryptToken,
+  facebookAvatarFromPicture,
+  InternalError,
+  type FacebookAvatar,
+} from '@fbuploadpro/contracts';
 import {
   GRAPH_BASE_URL,
   INSIGHTS_GRAPH_TIMEOUT_MS,
   InsightsGraphError,
-  usablePictureUrl,
   withGraphBackoff,
 } from './insights-followers-tick.js';
 
@@ -18,7 +22,8 @@ export { InsightsGraphError };
  *
  * One queue message per run on the existing `insights-cycle`
  * queue (see consumers.ts dispatch): this module lists the active
- * Facebook `social_accounts`, fetches `/me?fields=id,name,picture{url}`
+ * Facebook `social_accounts`, fetches
+ * `/me?fields=id,name,picture{url,is_silhouette}`
  * once per account with the account's decrypted token, and updates
  * `display_name` / `avatar_url` by row id. It never touches status,
  * tokens, expiry, or any other account column — a dead token is
@@ -35,7 +40,10 @@ export { InsightsGraphError };
  * D1): a missing/empty name or a missing/non-https picture URL
  * yields null for that field — the field's write is skipped, a
  * warning is logged, and the other field still updates. A missing
- * picture is absence of data, not a deletion.
+ * picture is absence of data, not a deletion. Spec 339 adds the one
+ * exception: `is_silhouette` is Facebook stating the account has no
+ * profile photo, so avatar_url is written null (clearing any stored
+ * photo/silhouette) and cards render initials.
  */
 
 type FetchFn = (url: string, init?: RequestInit) => Promise<Response>;
@@ -77,8 +85,11 @@ export interface InsightsAccountsRefreshResult {
 export interface AccountIdentity {
   /** null = Facebook returned no usable name (missing, empty, non-string). */
   name: string | null;
-  /** null = Facebook returned no usable picture URL (missing, non-https). */
-  pictureUrl: string | null;
+  /**
+   * Spec 339 tri-state: `url` writes the photo, `silhouette` writes
+   * null (no profile photo), `missing` skips the write entirely.
+   */
+  picture: FacebookAvatar;
 }
 
 interface AccountRow {
@@ -118,7 +129,7 @@ export async function fetchAccountIdentityFromGraph(
 ): Promise<AccountIdentity> {
   const url =
     `${GRAPH_BASE_URL}/me` +
-    `?fields=id,name,picture{url}&access_token=${encodeURIComponent(accessToken)}`;
+    `?fields=id,name,picture{url,is_silhouette}&access_token=${encodeURIComponent(accessToken)}`;
   let res: Response;
   try {
     res = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
@@ -135,21 +146,26 @@ export async function fetchAccountIdentityFromGraph(
   }
   const body = (await res.json().catch(() => null)) as {
     name?: unknown;
-    picture?: { data?: { url?: unknown } } | null;
+    picture?: {
+      data?: { url?: unknown; is_silhouette?: unknown } | null;
+    } | null;
   } | null;
   const rawName = body?.name;
   const name =
     typeof rawName === 'string' && rawName.trim().length > 0 ? rawName : null;
-  const pictureUrl = usablePictureUrl(body?.picture?.data?.url);
+  // Spec 339: same shared rule as the connect callback. A silhouette
+  // is a definite "no profile photo", not missing data, so it does
+  // not join the incomplete-identity warning.
+  const picture = facebookAvatarFromPicture(body?.picture);
   const missing: string[] = [];
   if (name === null) missing.push('name');
-  if (pictureUrl === null) missing.push('picture');
+  if (picture.kind === 'missing') missing.push('picture');
   if (missing.length > 0) {
     console.warn(
       `[insights-accounts-refresh] account ${externalAccountId} identity incomplete (missing: ${missing.join(', ')}); keeping stored values for those fields`
     );
   }
-  return { name, pictureUrl };
+  return { name, picture };
 }
 
 /**
@@ -225,7 +241,14 @@ async function refreshOneAccount(
   }
   const patch: Record<string, unknown> = { updated_at: nowIso };
   if (identity.name !== null) patch.display_name = identity.name;
-  if (identity.pictureUrl !== null) patch.avatar_url = identity.pictureUrl;
+  // Spec 339: a real photo writes its URL, a silhouette writes null
+  // (the account has no profile photo — cards render initials), and
+  // missing picture data skips the write, keeping the stored value.
+  if (identity.picture.kind === 'url') {
+    patch.avatar_url = identity.picture.url;
+  } else if (identity.picture.kind === 'silhouette') {
+    patch.avatar_url = null;
+  }
   if (Object.keys(patch).length === 1) {
     // No usable fresh value for either field — nothing to write.
     return 'skipped';

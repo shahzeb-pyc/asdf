@@ -1053,7 +1053,7 @@ describe('InsightsChunkMessageSchema', () => {
       });
       expect(ack).toHaveBeenCalledTimes(1);
       expect(seen).toHaveLength(1);
-      expect(seen[0]).toContain('/me?fields=id,name,picture{url}');
+      expect(seen[0]).toContain('/me?fields=id,name,picture{url,is_silhouette}');
       expect(account.display_name).toBe('Fresh Name');
       expect(account.avatar_url).toBe('https://platform-lookaside.fbsbx.com/fresh.jpg');
     } finally {

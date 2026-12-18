@@ -4,6 +4,7 @@ import {
   FacebookTokenExchangeResponseSchema,
   FacebookUserProfileResponseSchema,
   OAuthStatePayloadSchema,
+  facebookAvatarFromPicture,
   peekOAuthStatePayload,
   signOAuthState,
   verifyOAuthState,
@@ -222,5 +223,83 @@ describe('Facebook OAuth Contracts & State Signing', () => {
     expect(FacebookUserProfileResponseSchema.parse(profileWithMetadata)).toEqual(
       profileWithMetadata
     );
+  });
+
+  it('should parse picture.data.is_silhouette true, false, and absent (spec 339)', () => {
+    const base = { id: '1000123456789', name: 'Taylor Mark' };
+    const silhouette = {
+      ...base,
+      picture: {
+        data: {
+          url: 'https://scontent.xx.fbcdn.net/v/t1.30497-1/84628273_default.jpg',
+          is_silhouette: true,
+        },
+      },
+    };
+    expect(FacebookUserProfileResponseSchema.parse(silhouette)).toEqual(
+      silhouette
+    );
+
+    const realPhoto = {
+      ...base,
+      picture: {
+        data: {
+          url: 'https://scontent.xx.fbcdn.net/v/t39.30808-1/real.jpg',
+          is_silhouette: false,
+        },
+      },
+    };
+    expect(FacebookUserProfileResponseSchema.parse(realPhoto)).toEqual(
+      realPhoto
+    );
+
+    const noFlag = {
+      ...base,
+      picture: { data: { url: 'https://example.com/p.jpg' } },
+    };
+    expect(
+      FacebookUserProfileResponseSchema.parse(noFlag).picture?.data
+        ?.is_silhouette
+    ).toBeUndefined();
+  });
+
+  it('facebookAvatarFromPicture: real photo, silhouette, and missing (spec 339)', () => {
+    expect(
+      facebookAvatarFromPicture({
+        data: { url: 'https://example.com/p.jpg', is_silhouette: false },
+      })
+    ).toEqual({ kind: 'url', url: 'https://example.com/p.jpg' });
+
+    // No flag (older responses) with a usable URL is still a real photo.
+    expect(
+      facebookAvatarFromPicture({ data: { url: 'https://example.com/p.jpg' } })
+    ).toEqual({ kind: 'url', url: 'https://example.com/p.jpg' });
+
+    // Silhouette wins over URL presence — the URL is Facebook's default.
+    expect(
+      facebookAvatarFromPicture({
+        data: {
+          url: 'https://scontent.xx.fbcdn.net/v/t1.30497-1/84628273_default.jpg',
+          is_silhouette: true,
+        },
+      })
+    ).toEqual({ kind: 'silhouette' });
+    expect(facebookAvatarFromPicture({ data: { is_silhouette: true } })).toEqual(
+      { kind: 'silhouette' }
+    );
+
+    // Absence of data is missing, never silhouette.
+    expect(facebookAvatarFromPicture(undefined)).toEqual({ kind: 'missing' });
+    expect(facebookAvatarFromPicture(null)).toEqual({ kind: 'missing' });
+    expect(facebookAvatarFromPicture({})).toEqual({ kind: 'missing' });
+    expect(facebookAvatarFromPicture({ data: {} })).toEqual({
+      kind: 'missing',
+    });
+    expect(
+      facebookAvatarFromPicture({ data: { url: 'http://example.com/p.jpg' } })
+    ).toEqual({ kind: 'missing' });
+    expect(facebookAvatarFromPicture({ data: { url: 42 } })).toEqual({
+      kind: 'missing',
+    });
   });
 });
