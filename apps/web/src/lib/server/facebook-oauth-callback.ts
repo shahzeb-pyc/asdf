@@ -2,6 +2,7 @@ import { type NextRequest, NextResponse } from 'next/server';
 import {
   buildTenantUrl,
   encryptToken,
+  facebookAvatarFromPicture,
   fetchAllFacebookPages,
   FacebookTokenExchangeResponseSchema,
   type FacebookUserProfileResponse,
@@ -606,6 +607,12 @@ async function upsertConnectedFacebookAccount(
         : null;
   const legacyDb = db && 'query' in db && typeof db.query === 'function' ? db : null;
 
+  // Spec 339: one avatar rule for both upsert paths — a silhouette
+  // (no profile photo) stores null so cards render initials; a real
+  // photo stores its URL; no picture stores null, as before.
+  const avatar = facebookAvatarFromPicture(meProfile.picture);
+  const profilePictureUrl = avatar.kind === 'url' ? avatar.url : null;
+
   if (supabase) {
     const { data: existing, error: existingError } = await supabase
       .from('social_accounts')
@@ -629,7 +636,6 @@ async function upsertConnectedFacebookAccount(
     // deliberately disconnected reads as a fresh connect on
     // reconnect, not a session refresh.
     const wasDisconnected = existing?.status === 'disconnected';
-    const profilePictureUrl = meProfile.picture?.data?.url ?? null;
     const gender = meProfile.gender ?? null;
     const accountLink = meProfile.link ?? null;
 
@@ -699,7 +705,6 @@ async function upsertConnectedFacebookAccount(
     Array.isArray(existingRows) &&
     existingRows.some((row) => row?.status === 'disconnected');
 
-  const profilePictureUrl = meProfile.picture?.data?.url ?? null;
   const gender = meProfile.gender ?? null;
   const accountLink = meProfile.link ?? null;
 
@@ -849,7 +854,13 @@ export async function completeFacebookOAuthConnect(
 
     // 4. Fetch user profile from /me
     const meUrl = new URL('https://graph.facebook.com/v26.0/me');
-    meUrl.searchParams.set('fields', 'id,name,gender,link,picture{url}');
+    // Spec 339: is_silhouette distinguishes "no profile photo"
+    // (Facebook's default picture) from a real photo, so the account
+    // stores null and cards render initials instead of the silhouette.
+    meUrl.searchParams.set(
+      'fields',
+      'id,name,gender,link,picture{url,is_silhouette}'
+    );
     const meRes = await fetchWithTimeout(
       meUrl.toString(),
       {

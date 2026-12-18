@@ -80,6 +80,11 @@ export const FacebookUserProfileResponseSchema = z.object({
       data: z
         .object({
           url: z.string().url().optional(),
+          // Spec 339: true when the account has no profile photo and
+          // `url` is Facebook's default grey silhouette. Requested as
+          // picture{url,is_silhouette} so writers can store null and
+          // surfaces render initials instead of the silhouette.
+          is_silhouette: z.boolean().optional(),
         })
         .optional(),
     })
@@ -89,6 +94,45 @@ export const FacebookUserProfileResponseSchema = z.object({
 export type FacebookUserProfileResponse = z.infer<
   typeof FacebookUserProfileResponseSchema
 >;
+
+/**
+ * Spec 339 — the one rule both avatar writers (web connect callback,
+ * worker daily identity refresh) apply to a Graph `picture` node:
+ *
+ * - `url`: a real profile photo (usable https URL, not a silhouette);
+ * - `silhouette`: the account has no profile photo — Facebook returned
+ *   its default picture. Writers store null so surfaces render the
+ *   initials fallback. Silhouette wins over URL presence.
+ * - `missing`: no picture node or no usable https URL — absence of
+ *   data, which the refresh treats as "keep the stored value" while
+ *   connect stores null, as before.
+ */
+export type FacebookAvatar =
+  | { kind: 'url'; url: string }
+  | { kind: 'silhouette' }
+  | { kind: 'missing' };
+
+export function facebookAvatarFromPicture(
+  picture:
+    | {
+        data?:
+          | { url?: unknown; is_silhouette?: unknown }
+          | null
+          | undefined;
+      }
+    | null
+    | undefined
+): FacebookAvatar {
+  const data = picture?.data;
+  if (data?.is_silhouette === true) {
+    return { kind: 'silhouette' };
+  }
+  const url = data?.url;
+  if (typeof url === 'string' && url.startsWith('https://')) {
+    return { kind: 'url', url };
+  }
+  return { kind: 'missing' };
+}
 
 function base64UrlEncode(str: string): string {
   const bytes = new TextEncoder().encode(str);
