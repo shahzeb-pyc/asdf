@@ -34,13 +34,14 @@ export async function enforceIpRateLimit(
   request: NextRequest,
   keyPrefix: string,
   maxRequests: number,
-  options: { windowMs?: number; scope?: string } = {}
+  options: { windowMs?: number; scope?: string; cost?: number } = {}
 ): Promise<NextResponse | null> {
-  const { windowMs = RATE_LIMIT_WINDOW_MS, scope } = options;
+  const { windowMs = RATE_LIMIT_WINDOW_MS, scope, cost = 1 } = options;
   const result = await checkRateLimit(
     scope ? `${keyPrefix}:${scope}` : `${keyPrefix}:ip:${extractClientIp(request.headers)}`,
     maxRequests,
-    windowMs
+    windowMs,
+    cost
   );
   if (result.allowed) return null;
   return NextResponse.json(
@@ -52,6 +53,46 @@ export async function enforceIpRateLimit(
       status: 429,
       headers: { 'Retry-After': String(result.retryAfterSeconds) },
     }
+  );
+}
+
+/**
+ * Media upload mint limits (spec 334). Agent-key minting is bounded
+ * per key, not per IP: per-IP punishes shared IPs and is rotated
+ * around by proxy pools while bounding nothing per key. The budget
+ * is charged per item (a batch of 50 costs 50), so the bound is on
+ * files minted, however they are grouped. 600 items/min = 36,000
+ * files/hour per key — ~2.6x the fastest observed bulk upload
+ * (~14,000/hour), leaving headroom for several uploaders sharing
+ * one key plus retries, while still capping a runaway or leaked
+ * key. Browser/session mint keeps the historical per-IP request
+ * limit, unchanged in effect (a batch still counts as one request).
+ */
+export const AGENT_KEY_UPLOAD_MINT_ITEMS_PER_MINUTE = 600;
+export const SESSION_UPLOAD_MINT_REQUESTS_PER_MINUTE = 30;
+
+/**
+ * Rate limit for the media mint routes (single + batch). Call after
+ * auth and body validation so the agent-key identity and the item
+ * count are known; invalid requests do not consume budget.
+ */
+export async function enforceUploadMintRateLimit(
+  request: NextRequest,
+  agentKeyId: string | undefined,
+  itemCount: number
+): Promise<NextResponse | null> {
+  if (agentKeyId) {
+    return enforceIpRateLimit(
+      request,
+      'tenant_upload_url',
+      AGENT_KEY_UPLOAD_MINT_ITEMS_PER_MINUTE,
+      { scope: `key:${agentKeyId}`, cost: itemCount }
+    );
+  }
+  return enforceIpRateLimit(
+    request,
+    'tenant_upload_url',
+    SESSION_UPLOAD_MINT_REQUESTS_PER_MINUTE
   );
 }
 

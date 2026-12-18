@@ -6,6 +6,7 @@ import { handleConfirmBatchUpload } from '../../src/app/api/tenant/[subdomain]/m
 import { handleConfirmUpload } from '../../src/app/api/tenant/[subdomain]/media/confirm/route';
 import type { MediaStorageVerifier } from '../../src/app/api/tenant/[subdomain]/media/upload-lib';
 import { MockStorageProvider } from '../helpers/mock-storage';
+import { _resetRateLimiter } from '../../src/lib/rate-limiter';
 
 const TEST_SECRET = 'test-session-secret-for-batch-upload-333';
 const userId = '11111111-1111-4111-a111-111111111111';
@@ -101,6 +102,7 @@ describe('Batch media upload (spec 333)', () => {
   let db: FakeMediaDb;
 
   beforeEach(async () => {
+    _resetRateLimiter();
     process.env.SESSION_SECRET = TEST_SECRET;
     const token = await signSessionToken(
       {

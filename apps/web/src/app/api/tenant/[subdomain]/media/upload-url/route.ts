@@ -5,7 +5,7 @@ import {
 } from '@fbuploadpro/contracts';
 import { resolveTenantSession } from '@/lib/agent-auth';
 import { getStorageService } from '../../../../../../lib/storage';
-import { bodyTooLargeResponse, enforceIpRateLimit, readJsonBody } from '@/lib/request-body';
+import { bodyTooLargeResponse, enforceUploadMintRateLimit, readJsonBody } from '@/lib/request-body';
 import { checkStorageQuota } from '@/lib/billing/storage-quota';
 import {
   defaultUploadQuotaState,
@@ -44,6 +44,12 @@ export async function handleCreateUploadUrl(
   }
 
   const body = parsed.data;
+
+  // 3a. Mint rate limit (spec 334): per agent key when a key was
+  // presented, per IP for browser sessions. Runs after auth and
+  // validation so identity is known and invalid requests are free.
+  const limited = await enforceUploadMintRateLimit(request, resolved.agentKeyId, 1);
+  if (limited) return limited;
 
   // 3b. Storage quota gate (declared size — advisory: a presigned PUT
   // carries no size bound, so the confirm step re-checks the verified
@@ -87,7 +93,5 @@ export async function POST(
   context: { params: Promise<{ subdomain: string }> }
 ): Promise<NextResponse> {
   const { subdomain } = await context.params;
-  const limited = await enforceIpRateLimit(request, 'tenant_upload_url', 30);
-  if (limited) return limited;
   return handleCreateUploadUrl(request, subdomain);
 }

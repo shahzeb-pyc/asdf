@@ -56,6 +56,13 @@ function getRedis(): Redis {
 
 const upstashLimiters = new Map<string, Ratelimit>();
 
+/**
+ * Bucket-key prefix shared by the Upstash Ratelimit class (cost-1
+ * checks) and the weighted Lua check below, so both paths draw on
+ * the same buckets for a given key.
+ */
+const RATE_LIMIT_KEY_PREFIX = 'fbuploadpro:ratelimit';
+
 function toWindowString(windowMs: number): Duration {
   if (windowMs % 3600000 === 0) return `${windowMs / 3600000} h`;
   if (windowMs % 60000 === 0) return `${windowMs / 60000} m`;
@@ -71,10 +78,97 @@ function getUpstashLimiter(maxRequests: number, windowMs: number): Ratelimit {
     redis: getRedis(),
     limiter: Ratelimit.slidingWindow(maxRequests, toWindowString(windowMs)),
     analytics: true,
-    prefix: 'fbuploadpro:ratelimit',
+    prefix: RATE_LIMIT_KEY_PREFIX,
   });
   upstashLimiters.set(cacheKey, limiter);
   return limiter;
+}
+
+/**
+ * Weighted sliding-window check for production (spec 334).
+ *
+ * Mirrors @upstash/ratelimit's single-region sliding-window script —
+ * same bucket keys (`<prefix>:<key>:<windowIndex>`), same
+ * previous-window weighting, same PEXPIRE on first increment — with
+ * one correction: the deny check includes the increment. Upstream
+ * denies only when `previousWeighted + current >= limit` and then
+ * INCRBYs the full cost anyway, so a denied weighted request (a
+ * batch mint that does not fit the remaining budget) still consumes
+ * budget and pushes the key over its limit, refusing smaller
+ * requests that would have fit. Here a request whose full cost does
+ * not fit is denied WITHOUT incrementing: exact per-item
+ * accounting, matching the in-memory window below.
+ *
+ * Weighted checks also bypass the Ratelimit class's ephemeral cache
+ * and analytics: the cache blocks a denied identifier until the
+ * window resets, which would refuse a smaller batch that fits the
+ * remaining budget. Cost-1 checks keep using the Ratelimit class
+ * unchanged — upstream's script is already exact at cost 1 (a
+ * denied request consumes nothing) — and both paths share the same
+ * buckets, so a key's single (cost 1) and batch (cost N) mints draw
+ * on one budget.
+ */
+export const WEIGHTED_SLIDING_WINDOW_SCRIPT = `#!lua flags=allow-key-locking
+  local currentKey  = KEYS[1]           -- identifier including prefixes
+  local previousKey = KEYS[2]           -- key of the previous bucket
+  local tokens      = tonumber(ARGV[1]) -- limit per window
+  local now         = ARGV[2]           -- current timestamp in milliseconds
+  local window      = ARGV[3]           -- interval in milliseconds
+  local incrementBy = tonumber(ARGV[4]) -- cost of this request
+
+  local requestsInCurrentWindow = redis.call("GET", currentKey)
+  if requestsInCurrentWindow == false then
+    requestsInCurrentWindow = 0
+  end
+
+  local requestsInPreviousWindow = redis.call("GET", previousKey)
+  if requestsInPreviousWindow == false then
+    requestsInPreviousWindow = 0
+  end
+  local percentageInCurrent = ( now % window ) / window
+  -- weighted requests to consider from the previous window
+  requestsInPreviousWindow = math.floor(( 1 - percentageInCurrent ) * requestsInPreviousWindow)
+
+  -- Deny WITHOUT incrementing when the full cost does not fit.
+  if requestsInPreviousWindow + requestsInCurrentWindow + incrementBy > tokens then
+    return {-1, tokens}
+  end
+
+  local newValue = redis.call("INCRBY", currentKey, incrementBy)
+  if newValue == incrementBy then
+    -- The first time this key is set, the value will be equal to incrementBy.
+    -- So we only need the expire command once
+    redis.call("PEXPIRE", currentKey, window * 2 + 1000) -- Enough time to overlap with a new window + 1 second
+  end
+  return {tokens - ( newValue + requestsInPreviousWindow ), tokens}
+`;
+
+async function checkWeightedRateLimitProduction(
+  key: string,
+  maxRequests: number,
+  windowMs: number,
+  cost: number
+): Promise<RateLimitResult> {
+  const now = Date.now();
+  const currentWindow = Math.floor(now / windowMs);
+  const identifier = `${RATE_LIMIT_KEY_PREFIX}:${key}`;
+  const [remainingTokens] = await getRedis().eval<
+    [number, number, number, number],
+    [number, number]
+  >(
+    WEIGHTED_SLIDING_WINDOW_SCRIPT,
+    [`${identifier}:${currentWindow}`, `${identifier}:${currentWindow - 1}`],
+    [maxRequests, now, windowMs, cost]
+  );
+  const success = remainingTokens >= 0;
+  const reset = (currentWindow + 1) * windowMs;
+  return {
+    allowed: success,
+    remaining: Math.max(0, remainingTokens),
+    retryAfterSeconds: success
+      ? 0
+      : Math.max(1, Math.ceil((reset - now) / 1000)),
+  };
 }
 
 const CLEANUP_INTERVAL_MS = 60 * 1000;
@@ -110,10 +204,17 @@ function cleanupStores(): void {
 /**
  * Sliding window rate limiter.
  * Checks whether the request with `key` exceeds `maxRequests` in the last `windowMs` milliseconds.
+ * `cost` weights the check (default 1): a batch operation charging
+ * per item passes its item count and is denied whole when the full
+ * cost does not fit in the remaining budget.
  *
- * Production: distributed sliding window via Upstash Redis. Fail-closed —
- * if Redis is unreachable or misconfigured the request is denied rather
- * than silently allowed (brute-force protection must not fail open).
+ * Production: distributed sliding window via Upstash Redis. Cost-1
+ * checks go through the @upstash/ratelimit class; weighted checks
+ * (cost > 1) run WEIGHTED_SLIDING_WINDOW_SCRIPT instead, because
+ * upstream's script consumes budget on a denied weighted request.
+ * Fail-closed — if Redis is unreachable or misconfigured the
+ * request is denied rather than silently allowed (brute-force
+ * protection must not fail open).
  *
  * Non-production: in-memory sliding window (single instance is fine for
  * dev/test).
@@ -121,14 +222,23 @@ function cleanupStores(): void {
 export async function checkRateLimit(
   key: string,
   maxRequests: number,
-  windowMs: number
+  windowMs: number,
+  cost: number = 1
 ): Promise<RateLimitResult> {
   if (process.env.NODE_ENV === 'production') {
     try {
+      if (cost > 1) {
+        return await checkWeightedRateLimitProduction(
+          key,
+          maxRequests,
+          windowMs,
+          cost
+        );
+      }
       const { success, remaining, reset } = await getUpstashLimiter(
         maxRequests,
         windowMs
-      ).limit(key);
+      ).limit(key, { rate: cost });
       return {
         allowed: success,
         remaining: Math.max(0, remaining),
@@ -155,10 +265,17 @@ export async function checkRateLimit(
     rateLimitStore.set(key, entry);
   }
 
-  // Keep only timestamps within window
+  // Keep only timestamps within window. A weighted check (cost > 1,
+  // e.g. a batch mint charging per item — spec 334) records one
+  // timestamp per unit of cost and is denied whole, consuming
+  // nothing, when the full cost does not fit. The production
+  // weighted check enforces the same semantics atomically in Lua
+  // (WEIGHTED_SLIDING_WINDOW_SCRIPT above); @upstash/ratelimit's own
+  // weighted script does not, which is why production weighted
+  // checks bypass it.
   entry.timestamps = entry.timestamps.filter((ts) => now - ts < windowMs);
 
-  if (entry.timestamps.length >= maxRequests) {
+  if (entry.timestamps.length + cost > maxRequests) {
     const oldestTimestamp = entry.timestamps[0] ?? now;
     const retryAfterMs = Math.max(0, windowMs - (now - oldestTimestamp));
     const retryAfterSeconds = Math.ceil(retryAfterMs / 1000);
@@ -169,7 +286,7 @@ export async function checkRateLimit(
     };
   }
 
-  entry.timestamps.push(now);
+  for (let i = 0; i < cost; i += 1) entry.timestamps.push(now);
   const remaining = Math.max(0, maxRequests - entry.timestamps.length);
 
   return {

@@ -15,6 +15,7 @@ import { toUnifiedQueueItemView } from '../../src/lib/publishing/destination-que
 import { buildMediaListScope } from '../../src/components/media/media-data';
 import { isPostableMediaItem } from '../../src/components/pages/dedicated/create-posts/create-posts-types';
 import { MockStorageProvider } from '../helpers/mock-storage';
+import { _resetRateLimiter } from '../../src/lib/rate-limiter';
 
 const TEST_SECRET = 'test-secret-for-txt-support-337-padding';
 const userId = '11111111-1111-4111-a111-111111111111';
@@ -112,6 +113,7 @@ describe('Spec 337 .txt file support', () => {
   let cookie: string;
 
   beforeEach(async () => {
+    _resetRateLimiter();
     process.env.SESSION_SECRET = TEST_SECRET;
     const token = await signSessionToken(
       {

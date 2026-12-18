@@ -7,7 +7,7 @@ import {
 } from '@fbuploadpro/contracts';
 import { resolveTenantSession } from '@/lib/agent-auth';
 import { getStorageService } from '../../../../../../../lib/storage';
-import { bodyTooLargeResponse, enforceIpRateLimit, readJsonBody } from '@/lib/request-body';
+import { bodyTooLargeResponse, enforceUploadMintRateLimit, readJsonBody } from '@/lib/request-body';
 import { checkStorageQuota } from '@/lib/billing/storage-quota';
 import { logServerError } from '@/lib/server-analytics';
 import {
@@ -54,6 +54,17 @@ export async function handleCreateBatchUploadUrls(
     );
   }
   const { items } = parsed.data;
+
+  // Mint rate limit (spec 334): per agent key charged per item, so
+  // a batch of 50 costs 50 of the key's per-minute item budget;
+  // browser sessions keep the per-IP request limit (one batch =
+  // one request, unchanged).
+  const limited = await enforceUploadMintRateLimit(
+    request,
+    resolved.agentKeyId,
+    items.length
+  );
+  if (limited) return limited;
 
   const libraryBytes = items
     .filter((item) => item.purpose !== 'post-staging')
@@ -113,9 +124,5 @@ export async function POST(
   context: { params: Promise<{ subdomain: string }> }
 ): Promise<NextResponse> {
   const { subdomain } = await context.params;
-  // Same per-IP limiter as single mint until spec 334 scopes it per
-  // agent key; one batch counts as one request.
-  const limited = await enforceIpRateLimit(request, 'tenant_upload_url', 30);
-  if (limited) return limited;
   return handleCreateBatchUploadUrls(request, subdomain);
 }
