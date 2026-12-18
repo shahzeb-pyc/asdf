@@ -503,6 +503,8 @@ export interface IssueConnectLinkCodesArgs {
 export interface IssueConnectLinkCodesResult {
   id: string;
   external_reference: string | null;
+  /** Spec 340: previous active codes revoked for this issued code. */
+  revoked_count: number;
 }
 
 export interface StampSocialAccountExternalReferenceArgs {

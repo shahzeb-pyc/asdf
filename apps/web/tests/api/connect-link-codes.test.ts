@@ -201,6 +201,7 @@ class FakeDb {
         const now = new Date().toISOString();
         const issued = [];
         for (const code of args.p_codes as any[]) {
+          let revokedCount = 0;
           if (code.external_reference) {
             for (const existing of this.codes) {
               if (
@@ -210,6 +211,7 @@ class FakeDb {
                 existing.revoked_at === null
               ) {
                 existing.revoked_at = now;
+                revokedCount += 1;
               }
             }
           }
@@ -232,6 +234,7 @@ class FakeDb {
           issued.push({
             id: row.id,
             external_reference: row.external_reference,
+            revoked_count: revokedCount,
           });
         }
         return { data: issued, error: null };
@@ -406,6 +409,7 @@ describe('Spec 326 connect short codes + external reference', () => {
     expect(data.expiresInSeconds).toBe(900);
     expect(typeof data.expiresAt).toBe('string');
     expect(data.externalReference).toBeUndefined();
+    expect(data.revokedCount).toBeUndefined();
     expect(data.magicUrl.length).toBeLessThanOrEqual(255);
     const token = tokenOf(data.magicUrl);
     expect(token).toMatch(/^[A-Za-z0-9_-]{20}$/);
@@ -416,6 +420,7 @@ describe('Spec 326 connect short codes + external reference', () => {
     expect(first.payload.isMagic).toBe(true);
     expect(first.payload.externalReference).toBeUndefined();
     const now = Math.floor(Date.now() / 1000);
+    expect(first.payload.exp).toBeGreaterThan(now + 590);
     expect(first.payload.exp).toBeLessThanOrEqual(now + 600);
 
     // BL3: reusable within the window, not single-use.
@@ -497,17 +502,20 @@ describe('Spec 326 connect short codes + external reference', () => {
     expect(first.data.expiresAt).toBeNull();
     expect(first.data.expiresInSeconds).toBeNull();
     expect(first.data.externalReference).toBe('143');
+    expect(first.data.revokedCount).toBe(0);
     expect(first.data.magicUrl.length).toBeLessThanOrEqual(255);
     const firstToken = tokenOf(first.data.magicUrl);
 
     const { payload } = await stateFromForward(firstToken);
     expect(payload.externalReference).toBe('143');
-    // The link never expires; the OAuth state still gets 10 minutes.
+    // The link never expires; spec 340 gives the post-open OAuth
+    // state 60 minutes for slow Facebook login/checkpoint steps.
     const now = Math.floor(Date.now() / 1000);
-    expect(payload.exp).toBeGreaterThan(now + 590);
-    expect(payload.exp).toBeLessThanOrEqual(now + 600);
+    expect(payload.exp).toBeGreaterThan(now + 3590);
+    expect(payload.exp).toBeLessThanOrEqual(now + 3600);
 
     const second = await generate({ externalReference: '143' });
+    expect(second.data.revokedCount).toBe(1);
     const secondToken = tokenOf(second.data.magicUrl);
     expect(secondToken).not.toBe(firstToken);
 
@@ -643,6 +651,7 @@ describe('Spec 326 connect short codes + external reference', () => {
       });
       expect(res.status).toBe(200);
       expect(data.success).toBe(true);
+      expect(data.revokedCount).toBe(0);
       expect(data.links.map((l: any) => l.externalReference)).toEqual([
         '101',
         '102',
@@ -656,9 +665,11 @@ describe('Spec 326 connect short codes + external reference', () => {
     });
 
     it('regeneration revokes the previous bulk code for a reference', async () => {
-      const first = await bulk({ references: ['101'] });
+      const first = await bulk({ references: ['101', '102', '103'] });
+      expect(first.data.revokedCount).toBe(0);
       const firstToken = tokenOf(first.data.links[0].magicUrl);
-      const second = await bulk({ references: ['101'] });
+      const second = await bulk({ references: ['101', '102', '103'] });
+      expect(second.data.revokedCount).toBe(3);
       const secondToken = tokenOf(second.data.links[0].magicUrl);
       expect(secondToken).not.toBe(firstToken);
       const revoked = await forward(firstToken);
@@ -790,6 +801,7 @@ describe('Spec 326 legacy SQL paths and failure branches', () => {
           return codes.map((code: any, i: number) => ({
             id: `00000000-0000-4000-8000-00000000000${i}`,
             external_reference: code.external_reference,
+            revoked_count: 0,
           }));
         }
         if (sql.includes('FROM public.connect_link_codes')) {
@@ -836,6 +848,7 @@ describe('Spec 326 legacy SQL paths and failure branches', () => {
       ],
     });
     expect(issued[0]!.externalReference).toBe('143');
+    expect(issued[0]!.revokedCount).toBe(0);
 
     const lookup = await lookupConnectLinkCode(
       legacy as never,

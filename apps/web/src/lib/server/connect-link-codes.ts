@@ -20,6 +20,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import {
   ConnectLinkCodeRowSchema,
   IssueConnectLinkCodeInputSchema,
+  IssueConnectLinkCodeResultSchema,
   type ConnectLinkCodeRow,
   type Database,
   type DatabaseClient,
@@ -89,13 +90,16 @@ export interface IssueConnectLinkCodesArgs {
 /**
  * Issues 1..500 codes atomically. For reference codes the RPC revokes
  * the previous active code for the same (workspace, platform,
- * reference) in the same transaction. Returns the issued row ids in
- * input order; throws on any failure (nothing is issued).
+ * reference) in the same transaction and reports that revocation count
+ * per code (spec 340). Returns issued rows in input order; throws on
+ * any failure (nothing is issued).
  */
 export async function issueConnectLinkCodes(
   client: ConnectLinkDbClient,
   args: IssueConnectLinkCodesArgs
-): Promise<Array<{ id: string; externalReference: string | null }>> {
+): Promise<
+  Array<{ id: string; externalReference: string | null; revokedCount: number }>
+> {
   const codes = args.codes.map((code) =>
     IssueConnectLinkCodeInputSchema.parse(code)
   );
@@ -105,14 +109,11 @@ export async function issueConnectLinkCodes(
     );
   }
 
-  let rows: Array<{ id: string; external_reference: string | null }>;
+  let rawRows: unknown;
   const legacy = resolveLegacy(client);
   if (legacy) {
-    rows = await legacy.query<{
-      id: string;
-      external_reference: string | null;
-    }>(
-      'SELECT id, external_reference FROM public.issue_connect_link_codes($1, $2, $3, $4::public.platform, $5::jsonb)',
+    rawRows = await legacy.query(
+      'SELECT id, external_reference, revoked_count FROM public.issue_connect_link_codes($1, $2, $3, $4::public.platform, $5::jsonb)',
       [
         args.workspaceId,
         args.tenantSubdomain,
@@ -133,27 +134,39 @@ export async function issueConnectLinkCodes(
     if (error) {
       throw new Error(`Failed to issue connect link codes: ${error.message}`);
     }
-    rows = (data ?? []) as Array<{
-      id: string;
-      external_reference: string | null;
-    }>;
+    rawRows = data ?? [];
   }
 
-  if (!Array.isArray(rows) || rows.length !== codes.length) {
+  if (!Array.isArray(rawRows) || rawRows.length !== codes.length) {
     throw new Error(
       `Failed to issue connect link codes: expected ${codes.length} rows, got ${
-        Array.isArray(rows) ? rows.length : 'none'
+        Array.isArray(rawRows) ? rawRows.length : 'none'
       }`
     );
   }
-  return rows.map((row, index) => {
+  return rawRows.map((rawRow, index) => {
+    const parsed = IssueConnectLinkCodeResultSchema.safeParse(rawRow);
+    if (!parsed.success) {
+      throw new Error(
+        'Failed to issue connect link codes: malformed issuance result',
+        { cause: parsed.error }
+      );
+    }
+    const row = parsed.data;
     const expectedReference = codes[index]?.external_reference ?? null;
-    if (row.external_reference !== expectedReference) {
+    if (
+      row.external_reference !== expectedReference ||
+      (expectedReference === null && row.revoked_count !== 0)
+    ) {
       throw new Error(
         'Failed to issue connect link codes: issued rows do not match the requested references'
       );
     }
-    return { id: row.id, externalReference: row.external_reference };
+    return {
+      id: row.id,
+      externalReference: row.external_reference,
+      revokedCount: row.revoked_count,
+    };
   });
 }
 

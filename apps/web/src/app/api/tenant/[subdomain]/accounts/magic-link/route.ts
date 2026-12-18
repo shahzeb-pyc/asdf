@@ -90,8 +90,9 @@ export async function handleGenerateMagicLink(
     : null;
   const code = generateConnectLinkCode();
 
+  let revokedCount = 0;
   try {
-    await issueConnectLinkCodes(client, {
+    const issued = await issueConnectLinkCodes(client, {
       workspaceId,
       tenantSubdomain: subdomain,
       userId: session.userId,
@@ -106,6 +107,8 @@ export async function handleGenerateMagicLink(
         },
       ],
     });
+    // issueConnectLinkCodes validates exactly one result row.
+    revokedCount = issued[0].revokedCount;
   } catch (err) {
     // Fail loud: a code that could not be stored must never be handed
     // out as a link — it would land on the expired/invalid page.
@@ -131,7 +134,7 @@ export async function handleGenerateMagicLink(
       magicUrl,
       expiresAt: expiresAt ? expiresAt.toISOString() : null,
       expiresInSeconds,
-      ...(externalReference ? { externalReference } : {}),
+      ...(externalReference ? { externalReference, revokedCount } : {}),
     })
   );
 }

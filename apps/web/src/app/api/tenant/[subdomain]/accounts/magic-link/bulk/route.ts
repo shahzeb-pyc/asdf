@@ -76,14 +76,19 @@ export async function handleBulkGenerateMagicLinks(
     };
   });
 
+  let revokedCount = 0;
   try {
-    await issueConnectLinkCodes(client, {
+    const issued = await issueConnectLinkCodes(client, {
       workspaceId,
       tenantSubdomain: subdomain,
       userId: session.userId,
       platform: 'facebook',
       codes: codes.map((entry) => entry.input),
     });
+    revokedCount = issued.reduce(
+      (total, entry) => total + entry.revokedCount,
+      0
+    );
   } catch (err) {
     // Fail loud, all-or-nothing: no link from a failed batch is handed
     // out, because none of its codes were stored.
@@ -104,6 +109,7 @@ export async function handleBulkGenerateMagicLinks(
   return NextResponse.json(
     BulkGenerateMagicLinksResponseSchema.parse({
       success: true,
+      revokedCount,
       links: codes.map((entry) => ({
         externalReference: entry.externalReference,
         magicUrl: `${appUrl}/connect/facebook?token=${encodeURIComponent(entry.code)}`,

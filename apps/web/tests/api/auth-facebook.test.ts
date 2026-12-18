@@ -1019,16 +1019,17 @@ process.env.SESSION_SECRET = TEST_SECRET;
     } as unknown as DatabaseClient;
   }
 
-  async function expiredMagicState() {
+  async function expiredMagicState(externalReference?: string) {
     const now = Math.floor(Date.now() / 1000);
     return signOAuthState(
       {
         tenantSubdomain: 'acme',
         userId,
         nonce: 'expired_magic_nonce_12345',
-        iat: now - 1200,
-        exp: now - 600,
+        iat: now - 3700,
+        exp: now - 60,
         isMagic: true,
+        ...(externalReference ? { externalReference } : {}),
       },
       TEST_SECRET
     );
@@ -1073,6 +1074,20 @@ process.env.SESSION_SECRET = TEST_SECRET;
     expect(location).toContain('/connect/facebook/error');
     expect(location).toContain('reason=expired_or_invalid');
     expect(location).not.toContain('/accounts?error=');
+  });
+
+  it('spec 340: an expired reference-link state routes to the timed-out reason', async () => {
+    const state = await expiredMagicState('143');
+    const mockDb = { query: vi.fn() } as unknown as DatabaseClient;
+    const req = new NextRequest(
+      `http://localhost:3000/api/auth/facebook/callback?code=mock_code_123&state=${state}`
+    );
+    const res = await handleFacebookCallback(req, mockDb);
+    expect(res.status).toBe(307);
+    const location = res.headers.get('location')!;
+    expect(location).toContain('/connect/facebook/error');
+    expect(location).toContain('reason=state_expired');
+    expect(location).not.toContain('reason=expired_or_invalid');
   });
 
   it('BG13: an expired magic state on a Facebook error also routes to the magic error page', async () => {

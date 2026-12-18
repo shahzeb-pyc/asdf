@@ -25,6 +25,9 @@ import {
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { resolveWorkspaceFacebookCredentials } from '@/lib/server/byoc-resolver';
 
+const NORMAL_LINK_STATE_WINDOW_SECONDS = 600;
+const REFERENCE_LINK_STATE_WINDOW_SECONDS = 3600;
+
 /**
  * What admitted this connect, whichever link form carried it:
  * a stored short code (spec 326) or a legacy signed token still in
@@ -146,14 +149,14 @@ export async function handleConnectFacebook(
       );
 
   // 3. Generate signed OAuth state flagged with isMagic: true.
-  // Audit BG12 — window composition rule: the link window bounds
-  // the flow end-to-end. The OAuth state for a magic flow never
-  // outlives the link that admitted it, so a user who enters at
-  // minute 14 does NOT get a fresh 10 minutes (no ~25-minute
-  // composition). A reference link itself never expires (spec 326),
-  // but the OAuth state minted from it still gets only the standard
-  // 10 minutes. Direct flows keep their own 10-minute state (see
-  // /api/auth/facebook).
+  // Audit BG12 — window composition rule: a normal link window bounds
+  // the flow end-to-end. Its OAuth state never outlives the link that
+  // admitted it, so a user who enters at minute 14 does NOT get a fresh
+  // 10 minutes (no ~25-minute composition). A reference link itself
+  // never expires (spec 326); spec 340 gives the state minted when it
+  // is opened 60 minutes so slow Facebook login/checkpoint steps do
+  // not strand the user. Direct flows keep their own 10-minute state
+  // (see /api/auth/facebook).
   const now = Math.floor(Date.now() / 1000);
   const nonce = crypto.randomUUID().replaceAll('-', '');
   const signedState = await signOAuthState(
@@ -164,8 +167,11 @@ export async function handleConnectFacebook(
       iat: now,
       exp:
         admitted.expiresAtSeconds === null
-          ? now + 600
-          : Math.min(now + 600, admitted.expiresAtSeconds),
+          ? now + REFERENCE_LINK_STATE_WINDOW_SECONDS
+          : Math.min(
+              now + NORMAL_LINK_STATE_WINDOW_SECONDS,
+              admitted.expiresAtSeconds
+            ),
       isMagic: true,
       redirectUri,
       ...(admitted.expectedFbAccountId

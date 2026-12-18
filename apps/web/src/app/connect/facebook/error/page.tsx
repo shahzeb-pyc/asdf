@@ -78,6 +78,16 @@ export function getConnectErrorCopy(
         'No Facebook app is available for this workspace right now, so the connection can\u2019t be completed. The workspace owner can add their own Facebook App ID and Secret in Workspace Settings → Facebook, then generate a fresh link.',
     };
   }
+  if (reason === 'state_expired') {
+    // Spec 340: only the post-open connection window ran out. The
+    // reference link itself still works, and generating a replacement
+    // would revoke it, so the next step is to open the same link again.
+    return {
+      title: 'Connection Timed Out',
+      description:
+        'This took too long, so the connection was not completed. Open your connect link again. It still works.',
+    };
+  }
   if (reason === 'missing_token') {
     // Audit UX1: a link with no token is invalid, not expired —
     // saying "expired" sends the user to regenerate a link that
@@ -88,10 +98,17 @@ export function getConnectErrorCopy(
         `This link is missing its authorization token and can’t be used. Please generate a fresh link from your ${brandName} dashboard.`,
     };
   }
+  if (reason === 'expired_or_invalid') {
+    return {
+      title: 'Connection Link Expired or Invalid',
+      description:
+        `This connect link has expired or is no longer valid. Normal connect links are valid for 15 minutes. Generate a fresh link from your ${brandName} dashboard.`,
+    };
+  }
   return {
-    title: 'Connection Link Expired or Invalid',
+    title: 'Connection Link Invalid',
     description:
-      'This Facebook authorization link has expired or is no longer valid (links are valid for 15 minutes). Please generate a fresh link.',
+      `This connect link could not be used. Open the link again, or generate a fresh link from your ${brandName} dashboard.`,
   };
 }
 

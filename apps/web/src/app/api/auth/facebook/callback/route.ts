@@ -78,12 +78,12 @@ export async function handleFacebookCallback(
   try {
     statePayload = await verifyOAuthState(state, sessionSecret);
   } catch (_e) {
-    // Audit BG13: an expired-but-signed magic state routes to
-    // the magic error page (reason expired_or_invalid → the
-    // page's default "link expired, generate a fresh link"
-    // copy), not to the tenant accounts page whose login gate
-    // would drop the user at /login with the error lost. A
-    // tampered state peeks to null and keeps the tenant
+    // Audit BG13: an expired-but-signed magic state routes to the
+    // magic error page, not to the tenant accounts page whose login
+    // gate would drop the user at /login with the error lost. Spec
+    // 340: an expired reference-link state gets its own reason — the
+    // link still works and must not be regenerated (regeneration
+    // revokes it). A tampered state peeks to null and keeps the tenant
     // fallback — magic cannot be proven from it.
     const peeked = await peekOAuthStatePayload(state, sessionSecret);
     if (peeked?.isMagic) {
@@ -93,7 +93,14 @@ export async function handleFacebookCallback(
         rootDomain,
         appUrl
       );
-      magicErrorUrl.searchParams.set('reason', 'expired_or_invalid');
+      const stateExpired =
+        peeked.exp < Math.floor(Date.now() / 1000);
+      magicErrorUrl.searchParams.set(
+        'reason',
+        stateExpired && peeked.externalReference
+          ? 'state_expired'
+          : 'expired_or_invalid'
+      );
       return NextResponse.redirect(magicErrorUrl);
     }
     const target = new URL('/accounts', request.url);
