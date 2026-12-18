@@ -614,6 +614,40 @@ describe('POST publish-now', () => {
     expect(deletedStorageKeys).toContain(POST_OWNED_PHOTO_KEY);
   });
 
+  it('keepMedia:true full success keeps post-owned bytes for later batches (spec 346)', async () => {
+    // Non-final batch of a >50-page publish: deleting here would
+    // make batch 2+ fail 400 "upload no longer available".
+    const { status, body } = await callPost({
+      caption: 'Hello',
+      postType: 'image',
+      keepMedia: true,
+      targets: [target('111', 'Page One')],
+      media: postOwnedMedia(POST_OWNED_PHOTO_KEY, 'image'),
+    });
+    expect(status).toBe(200);
+    expect(body.results[0]).toMatchObject({
+      status: 'published',
+      postId: 'photo-post-111',
+    });
+    expect(deletedStorageKeys).not.toContain(POST_OWNED_PHOTO_KEY);
+    expect(existingStorageKeys.has(POST_OWNED_PHOTO_KEY)).toBe(true);
+  });
+
+  it('keepMedia absent full success still deletes post-owned bytes (spec 346 final batch)', async () => {
+    const { status, body } = await callPost({
+      caption: 'Hello',
+      postType: 'image',
+      targets: [target('111', 'Page One'), target('222', 'Page Two')],
+      media: postOwnedMedia(POST_OWNED_PHOTO_KEY, 'image'),
+    });
+    expect(status).toBe(200);
+    expect(body.results.map((r: { status: string }) => r.status)).toEqual([
+      'published',
+      'published',
+    ]);
+    expect(deletedStorageKeys).toContain(POST_OWNED_PHOTO_KEY);
+  });
+
   it('publishes a photo from staged bytes, not a library row', async () => {
     const { status, body } = await callPost({
       caption: 'Hello',

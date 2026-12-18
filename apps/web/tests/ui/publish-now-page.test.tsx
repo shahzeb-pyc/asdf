@@ -470,7 +470,14 @@ describe('PublishNowPage wizard', () => {
     );
     const retryBody = publishCalls[1].body as {
       targets: Array<{ fbPageId: string }>;
+      keepMedia?: boolean;
     };
+    // Single-batch publish and retry send no keepMedia flag —
+    // the route's existing cleanup behaviour is unchanged.
+    expect(
+      (publishCalls[0].body as { keepMedia?: boolean }).keepMedia
+    ).toBeUndefined();
+    expect(retryBody.keepMedia).toBeUndefined();
     expect(retryBody.targets).toHaveLength(1);
     expect(retryBody.targets[0].fbPageId).toBe('page-222');
     await waitFor(
@@ -1466,6 +1473,7 @@ describe('PublishNowPage count honesty + batched publish (spec 346)', () => {
     body: {
       targets: Array<{ accountId: string; fbPageId: string; pageName: string }>;
       media?: { source: string; postOwnedKey: string | null } | null;
+      keepMedia?: boolean;
     };
     headers: Record<string, string>;
   };
@@ -1732,6 +1740,14 @@ describe('PublishNowPage count honesty + batched publish (spec 346)', () => {
         { timeout: 5000 }
       );
       expect(calls.map((call) => call.body.targets.length)).toEqual([50, 50, 20]);
+      // Non-final batches keep the post-owned bytes for later
+      // batches; the final batch sends no flag so the route's
+      // full-success cleanup still runs (spec 346 part 3).
+      expect(calls.map((call) => call.body.keepMedia)).toEqual([
+        true,
+        true,
+        undefined,
+      ]);
       expect(calls[0].body.targets[0].fbPageId).toBe('page-1');
       expect(calls[1].body.targets[0].fbPageId).toBe('page-51');
       expect(calls[2].body.targets[0].fbPageId).toBe('page-101');
@@ -1827,9 +1843,22 @@ describe('PublishNowPage count honesty + batched publish (spec 346)', () => {
         () => expect(screen.getByText(/115 of 120 pages published/)).toBeTruthy(),
         { timeout: 5000 }
       );
+      // Initial publish batches carry the flag the same way.
+      expect(calls.slice(0, 3).map((call) => call.body.keepMedia)).toEqual([
+        true,
+        true,
+        undefined,
+      ]);
       const retryCalls = calls.slice(3);
       expect(retryCalls.map((call) => call.body.targets.length)).toEqual([
         50, 50, 15,
+      ]);
+      // Retry re-batches likewise: keepMedia on non-final retry
+      // batches only, absent on the final one.
+      expect(retryCalls.map((call) => call.body.keepMedia)).toEqual([
+        true,
+        true,
+        undefined,
       ]);
       const retriedIds = retryCalls.flatMap((call) =>
         call.body.targets.map((target) => target.fbPageId)
@@ -1892,6 +1921,11 @@ describe('PublishNowPage count honesty + batched publish (spec 346)', () => {
         { timeout: 5000 }
       );
       expect(calls.map((call) => call.body.targets.length)).toEqual([50, 50, 20]);
+      expect(calls.map((call) => call.body.keepMedia)).toEqual([
+        true,
+        true,
+        undefined,
+      ]);
       for (const call of calls) {
         expect(call.body.media?.source).toBe('post-owned');
         expect(call.body.media?.postOwnedKey).toBe(copyKey);

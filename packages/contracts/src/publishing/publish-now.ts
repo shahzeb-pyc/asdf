@@ -115,6 +115,16 @@ export const PublishNowRequestSchema = z
      * failed post and never a republication.
      */
     aiGeneratedLabel: z.boolean().optional(),
+    /**
+     * Spec 346 batched publish: the client sends targets past the
+     * 50-per-request cap as sequential batches reusing the same
+     * post-owned media. A non-final batch sets keepMedia so a
+     * fully successful batch does NOT delete the post-owned bytes
+     * later batches still need (they would 400 "upload no longer
+     * available"). Absent/false (final batch, single batch) keeps
+     * the existing cleanup: full success deletes the bytes.
+     */
+    keepMedia: z.boolean().optional(),
     targets: z.array(PublishNowTargetSchema).min(1).max(50),
     media: PublishNowMediaSchema.nullable(),
     /**
@@ -388,6 +398,7 @@ const VALIDATION_FIELD_LABELS: Record<string, string> = {
   media: 'Media',
   mediaList: 'Photos',
   aiGeneratedLabel: 'AI-generated label',
+  keepMedia: 'Media',
   mediaId: 'Media',
   tempKey: 'Media',
   url: 'Media',

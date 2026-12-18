@@ -1325,7 +1325,16 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
   );
 
   const publishTargets = React.useCallback(
-    async (targets: PublishNowSelectedPage[], idempotencyKey: string) => {
+    async (
+      targets: PublishNowSelectedPage[],
+      idempotencyKey: string,
+      // Spec 346: true only for a non-final batch — the route
+      // then keeps the post-owned bytes later batches publish
+      // from instead of deleting them on this batch's full
+      // success. Absent otherwise (final/single batch, comment
+      // retry), so existing cleanup is unchanged there.
+      keepMedia = false
+    ) => {
       const toMediaPayload = (item: PublishNowAttachedMedia) => ({
         source: item.postOwnedKey ? ('post-owned' as const) : ('temp' as const),
         mediaId: null,
@@ -1353,6 +1362,7 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
           (postType === 'image' || postType === 'carousel')
             ? { aiGeneratedLabel: true }
             : {}),
+          ...(keepMedia ? { keepMedia: true } : {}),
           ...(postType === 'carousel'
             ? { mediaList: carouselPhotos.map(toMediaPayload) }
             : {}),
@@ -1424,7 +1434,12 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
           try {
             batchResults = await publishTargets(
               batches[index] ?? [],
-              crypto.randomUUID()
+              crypto.randomUUID(),
+              // Non-final batches keep the post-owned bytes for
+              // the batches still to come (spec 346); the final
+              // batch — and a single batch — sends no flag, so
+              // the route's full-success cleanup still runs.
+              index < batches.length - 1
             );
           } catch (error) {
             const notFinished = batches.slice(index).flat();

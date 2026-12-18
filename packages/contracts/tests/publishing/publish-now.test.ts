@@ -151,6 +151,29 @@ describe('PublishNowRequestSchema', () => {
     ).toBe(true);
   });
 
+  it('accepts keepMedia as an optional boolean only (spec 346 batches)', () => {
+    // Non-final batch of a >50-page publish: keep post-owned bytes.
+    const kept = PublishNowRequestSchema.safeParse(
+      baseRequest({ keepMedia: true })
+    );
+    expect(kept.success).toBe(true);
+    if (kept.success) expect(kept.data.keepMedia).toBe(true);
+    // Final/single batch sends it absent (or false): cleanup runs.
+    const absent = PublishNowRequestSchema.safeParse(baseRequest());
+    expect(absent.success).toBe(true);
+    if (absent.success) expect(absent.data.keepMedia).toBeUndefined();
+    expect(
+      PublishNowRequestSchema.safeParse(baseRequest({ keepMedia: false }))
+        .success
+    ).toBe(true);
+    // A non-boolean is a client bug, rejected fail-loud — never
+    // coerced into keeping or deleting bytes by accident.
+    expect(
+      PublishNowRequestSchema.safeParse(baseRequest({ keepMedia: 'yes' }))
+        .success
+    ).toBe(false);
+  });
+
   it('rejects a non-UUID account id and a caption over 63,206 characters', () => {
     expect(
       PublishNowRequestSchema.safeParse(
