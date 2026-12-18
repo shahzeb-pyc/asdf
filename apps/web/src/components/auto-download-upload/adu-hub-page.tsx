@@ -22,6 +22,7 @@ import {
 } from '@/components/shared/ui/dialog';
 import { EmptyState } from '@/components/shared/ui/empty-state';
 import { Input } from '@/components/shared/ui/input';
+import { Progress } from '@/components/shared/ui/progress';
 import {
   Select,
   SelectContent,
@@ -1293,6 +1294,17 @@ export function AddPageDialog({ subdomain, open, onOpenChange, onCreated }: {
   // and a never-imported page has no destination id yet.
   const [selectedPageKeys, setSelectedPageKeys] = React.useState<string[]>([]);
   const [discoverByAccount, setDiscoverByAccount] = React.useState<Record<string, DiscoverEntry>>({});
+  // Spec 343: the account list of the discover run started from
+  // step 1, or null when no run is in flight. While it is set, the
+  // dialog body is the progress view (the account list is replaced)
+  // and Next is disabled, so Next / Select All can never act on a
+  // partial list. The snapshot is the selection Next was clicked
+  // with. The ref mirrors the state so the open-effect below can
+  // tell a run is in flight without depending on it (closing and
+  // reopening mid-run keeps the run's entries, so the progress
+  // count stays true and step 2 still opens on settle).
+  const [discoverRunAccountIds, setDiscoverRunAccountIds] = React.useState<string[] | null>(null);
+  const discoverRunRef = React.useRef<string[] | null>(null);
   const [sources, setSources] = React.useState<Record<string, { platform: Platform; username: string }>>({});
   const [pasteOpen, setPasteOpen] = React.useState(false);
   const [pasteText, setPasteText] = React.useState('');
@@ -1338,7 +1350,10 @@ export function AddPageDialog({ subdomain, open, onOpenChange, onCreated }: {
   React.useEffect(() => {
     if (!open) return;
     setStep(1); setError(null); setResult(null); setOptionsMigrationMissing(false);
-    setDiscoverByAccount({});
+    // Spec 343: a discover run in flight keeps its per-account
+    // entries across a close/reopen, so the progress count stays
+    // true; otherwise each open starts discovery fresh.
+    if (discoverRunRef.current === null) setDiscoverByAccount({});
     setOptionsLoading(true);
     void fetchAduOptions(subdomain)
       .then((body) => {
@@ -1510,17 +1525,26 @@ export function AddPageDialog({ subdomain, open, onOpenChange, onCreated }: {
     );
   };
 
-  // True while step 1 is waiting for every selected account's discover
-  // to settle. Step 2 renders only after that, so Next / Select All can
-  // never act on a partial list.
-  const [discovering, setDiscovering] = React.useState(false);
+  // Spec 343: settled = 'ready' or 'error' in the run's accounts,
+  // derived from the per-account discover state. A failed account
+  // counts — its error + Retry render on the pages step — so the
+  // progress count never stalls below the total.
+  const discovering = discoverRunAccountIds !== null;
+  const discoverSettledCount =
+    discoverRunAccountIds?.filter((accountId) => {
+      const status = discoverByAccount[accountId]?.status;
+      return status === 'ready' || status === 'error';
+    }).length ?? 0;
 
   const goToPagesStep = async () => {
-    setDiscovering(true);
+    const accountIds = selectedAccountIds;
+    discoverRunRef.current = accountIds;
+    setDiscoverRunAccountIds(accountIds);
     try {
-      await discoverAccounts(selectedAccountIds);
+      await discoverAccounts(accountIds);
     } finally {
-      setDiscovering(false);
+      discoverRunRef.current = null;
+      setDiscoverRunAccountIds(null);
     }
     setStep(2);
   };
@@ -1632,7 +1656,27 @@ export function AddPageDialog({ subdomain, open, onOpenChange, onCreated }: {
         {error ? <Banner variant="critical" title="Could not add pages" description={error} /> : null}
         {result ? <Banner variant="success" title="Done" description={result} /> : null}
 
-        {step === 1 ? (
+        {step === 1 && discoverRunAccountIds !== null ? (
+          // Spec 343: the progress view replaces the account list
+          // while discover runs (the Schedule treatment). The
+          // subtitle stays "Step 1 of 4: Select Accounts"; the gold
+          // bar is the shared Progress primitive, filled settled/total.
+          <div data-testid="adu-discover-progress" aria-live="polite" className="px-2 py-8 text-center">
+            <p className="text-body font-bold">
+              Loading pages from {discoverSettledCount} of {discoverRunAccountIds.length} accounts…
+            </p>
+            <p className="mt-1 text-metadata text-ink-sub">
+              Pages from every selected account are loaded together.
+            </p>
+            <Progress
+              data-testid="adu-discover-progress-bar"
+              value={discoverSettledCount}
+              max={discoverRunAccountIds.length}
+              aria-label="Loading pages from selected accounts"
+              className="mx-auto mt-4 max-w-95"
+            />
+          </div>
+        ) : step === 1 ? (
           <div className="flex flex-col gap-4">
             {optionsLoading ? (
               // Never render "0 accounts found" while the picker data
@@ -2119,8 +2163,7 @@ export function AddPageDialog({ subdomain, open, onOpenChange, onCreated }: {
             <Button
               type="button"
               data-testid="adu-accounts-next-btn"
-              disabled={selectedAccountIds.length === 0}
-              loading={discovering}
+              disabled={selectedAccountIds.length === 0 || discovering}
               onClick={() => void goToPagesStep()}
             >
               Next

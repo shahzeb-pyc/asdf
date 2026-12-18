@@ -929,4 +929,75 @@ describe('ADU Add Page dialog — live discovery', () => {
       postingTimes: ['09:00', '10:00'],
     });
   });
+
+  // Spec 343: clicking Next swaps the account list for the discover
+  // progress view; the count ticks as accounts settle, Next is
+  // disabled, and the subtitle stays on step 1 until step 2 opens.
+  it('discover progress view replaces the account list and counts settled accounts', async () => {
+    await openDialog([], DISCOVER, {
+      '11111111-1111-4111-8111-111111111111': 200,
+      '22222222-2222-4222-8222-222222222222': 700,
+    });
+    fireEvent.click(screen.getByText('Shahzeb Malik'));
+    fireEvent.click(screen.getByText('Example Account'));
+    fireEvent.click(screen.getByTestId('adu-accounts-next-btn'));
+
+    expect(await screen.findByText('Loading pages from 0 of 2 accounts…')).toBeTruthy();
+    expect(screen.getByText('Pages from every selected account are loaded together.')).toBeTruthy();
+    expect(screen.getByText('Step 1 of 4: Select Accounts')).toBeTruthy();
+    // The account list is replaced, not kept visible.
+    expect(screen.queryByTestId('adu-accounts-list')).toBeNull();
+    expect(screen.queryByText('Shahzeb Malik')).toBeNull();
+    expect((screen.getByTestId('adu-accounts-next-btn') as HTMLButtonElement).disabled).toBe(true);
+    const bar = screen.getByTestId('adu-discover-progress-bar');
+    expect(bar.getAttribute('aria-valuenow')).toBe('0');
+    expect(bar.getAttribute('aria-valuemax')).toBe('2');
+
+    // One account settled, one still loading: the count moves and
+    // step 2 has not opened on the partial list.
+    expect(await screen.findByText('Loading pages from 1 of 2 accounts…')).toBeTruthy();
+    expect(screen.getByTestId('adu-discover-progress-bar').getAttribute('aria-valuenow')).toBe('1');
+    expect(screen.queryByTestId('adu-pages-list')).toBeNull();
+
+    // All settled: step 2 opens and the progress view is gone.
+    await screen.findByTestId('adu-pages-list');
+    expect(screen.getByText('Step 2 of 4: Select Pages')).toBeTruthy();
+    expect(screen.queryByTestId('adu-discover-progress')).toBeNull();
+  });
+
+  it('a failed account counts toward the progress total and still errors on step 2', async () => {
+    // Account B fails auth-dead (403, never retried) at once; A is
+    // still loading, so the count reaching 1 of 2 can only be B.
+    await openDialog(
+      [],
+      DISCOVER,
+      { '11111111-1111-4111-8111-111111111111': 500 },
+      { '22222222-2222-4222-8222-222222222222': 403 },
+    );
+    fireEvent.click(screen.getByText('Shahzeb Malik'));
+    fireEvent.click(screen.getByText('Example Account'));
+    fireEvent.click(screen.getByTestId('adu-accounts-next-btn'));
+
+    expect(await screen.findByText('Loading pages from 1 of 2 accounts…')).toBeTruthy();
+    expect(screen.queryByTestId('adu-pages-list')).toBeNull();
+
+    await screen.findByTestId('adu-pages-list');
+    expect(screen.getByTestId('adu-discover-error-22222222-2222-4222-8222-222222222222')).toBeTruthy();
+    expect(screen.getByTestId('adu-discover-retry-22222222-2222-4222-8222-222222222222')).toBeTruthy();
+    // The healthy account's pages stay listed.
+    expect(screen.getByText('Ellie Blossom')).toBeTruthy();
+  });
+
+  it('one account selected still shows the progress view (0 of 1)', async () => {
+    await openDialog([], DISCOVER, { '11111111-1111-4111-8111-111111111111': 400 });
+    fireEvent.click(screen.getByText('Shahzeb Malik'));
+    fireEvent.click(screen.getByTestId('adu-accounts-next-btn'));
+
+    expect(await screen.findByText('Loading pages from 0 of 1 accounts…')).toBeTruthy();
+    expect(screen.queryByTestId('adu-accounts-list')).toBeNull();
+    expect((screen.getByTestId('adu-accounts-next-btn') as HTMLButtonElement).disabled).toBe(true);
+
+    await screen.findByTestId('adu-pages-list');
+    expect(screen.queryByTestId('adu-discover-progress')).toBeNull();
+  });
 });
