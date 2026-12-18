@@ -169,6 +169,81 @@ describe('Facebook Pages Discovery, Import, Follower Tracking & Soft-Delete (Spe
       expect(resString).not.toContain('group_9999');
     });
 
+    it('returns null followers when Graph omits or garbles followers_count, and keeps a real 0 as 0 (spec 346)', async () => {
+      const mockDb = {
+        query: vi.fn().mockImplementation((sql: string) => {
+          if (sql.includes('FROM workspaces')) {
+            return Promise.resolve([{ id: 'ws_123' }]);
+          }
+          if (sql.includes('FROM social_accounts')) {
+            return Promise.resolve([
+              {
+                id: accountId,
+                userId,
+                fbAccountId: 'fb_act_123',
+                displayName: 'Alex Marketing Profile',
+                encryptedAccessToken: sampleEncryptedAccountToken,
+                status: 'active',
+              },
+            ]);
+          }
+          if (sql.includes('FROM destinations')) {
+            return Promise.resolve([]);
+          }
+          return Promise.resolve([]);
+        }),
+      } as unknown as DatabaseClient;
+
+      global.fetch = vi.fn().mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: 'page_unknown',
+                name: 'Unknown Followers Page',
+                category: 'Retail Company',
+                tasks: ['CREATE_CONTENT'],
+                // followers_count omitted by Graph: unknown, not 0.
+              },
+              {
+                id: 'page_zero',
+                name: 'Zero Followers Page',
+                category: 'Retail Company',
+                followers_count: 0,
+                tasks: ['CREATE_CONTENT'],
+              },
+              {
+                id: 'page_garbled',
+                name: 'Garbled Followers Page',
+                category: 'Retail Company',
+                followers_count: 'many',
+                tasks: ['CREATE_CONTENT'],
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      );
+
+      const req = new NextRequest(
+        `http://localhost:3000/api/tenant/acme/accounts/${accountId}/pages/discover`,
+        { headers: { cookie: validSessionCookie } }
+      );
+
+      const res = await handleDiscoverPages(req, 'acme', accountId, mockDb);
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      const byId = (id: string) =>
+        json.pages.find((p: { fbPageId: string }) => p.fbPageId === id);
+
+      expect(byId('page_unknown').currentFollowers).toBeNull();
+      expect(byId('page_unknown').followersCount).toBeNull();
+      expect(byId('page_garbled').currentFollowers).toBeNull();
+      expect(byId('page_garbled').followersCount).toBeNull();
+      expect(byId('page_zero').currentFollowers).toBe(0);
+      expect(byId('page_zero').followersCount).toBe(0);
+    });
+
     it('reports truncated=true when Graph pagination hits the page cap with a cursor remaining (BG6)', async () => {
       const mockDb = {
         query: vi.fn().mockImplementation((sql: string) => {

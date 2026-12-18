@@ -132,8 +132,10 @@ export const DiscoveredPageSchema = z.object({
   pageName: z.string().min(1),
   profilePictureUrl: z.string().nullable().optional(),
   category: z.string().nullable().optional(),
-  currentFollowers: z.number().int().nonnegative(),
-  followersCount: z.number().int().nonnegative(),
+  // Spec 346: null = unknown (Graph omitted followers_count);
+  // absent in an old payload also reads as unknown, never 0.
+  currentFollowers: z.number().int().nonnegative().nullable().default(null),
+  followersCount: z.number().int().nonnegative().nullable().default(null),
   tasks: z.array(z.string()),
   isImported: z.boolean(),
 });

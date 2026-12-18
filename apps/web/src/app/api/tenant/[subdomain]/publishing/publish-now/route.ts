@@ -748,8 +748,16 @@ export async function POST(
       { status: 400 }
     );
   }
-  const { caption, postType, firstComment, aiGeneratedLabel, targets, media, mediaList } =
-    parsed.data;
+  const {
+    caption,
+    postType,
+    firstComment,
+    aiGeneratedLabel,
+    keepMedia,
+    targets,
+    media,
+    mediaList,
+  } = parsed.data;
 
   // Subscription gate, server-side, before any Facebook call:
   // Publish Now is unlimited (owner decision 2026-10-31): the
@@ -1348,7 +1356,10 @@ export async function POST(
   // keeps the bytes: "Retry failed only" reuses the same keys, and
   // the composer deletes it when the run ends (Done / close /
   // Start over). A failed run therefore never loses its media
-  // to this cleanup.
+  // to this cleanup. Spec 346: a non-final batch of a >50-page
+  // publish sets keepMedia — its full success must not delete
+  // bytes the later batches still publish from; the final batch
+  // (flag absent) cleans up as before.
   const hasPartialCarousel = results.some(
     (result) =>
       result.publishedPhotoCount != null &&
@@ -1359,7 +1370,8 @@ export async function POST(
     postOwnedKeys.size > 0 &&
     results.length > 0 &&
     publishedCount === results.length &&
-    !hasPartialCarousel
+    !hasPartialCarousel &&
+    !keepMedia
   ) {
     await Promise.all(
       [...postOwnedKeys].map((key) =>

@@ -427,7 +427,8 @@ export function BulkDeletePage({ subdomain }: Readonly<{ subdomain: string }>) {
             fbPageId: page.fbPageId,
             pageName: page.pageName,
             profilePictureUrl: page.profilePictureUrl ?? null,
-            followers: page.currentFollowers,
+            // Spec 346: unknown (null) keeps the existing 0 display here; flagged, not silently redesigned.
+            followers: page.currentFollowers ?? 0,
           });
         }
         nextGroups.push({ accountId: account.id, accountName: account.displayName, pages });
