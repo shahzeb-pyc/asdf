@@ -1267,11 +1267,15 @@ async function executeDiscoverPages(subdomain: string, accountId: string) {
 }
 
 /**
- * Pages picker's `pagesLinkedLabel`: "N page(s) linked" for an
- * account. Pages counts the account's connected pages; here the
- * count is the options-payload pages under that account — the same
- * population (workspace Facebook destinations), so the label means
- * the same thing.
+ * "N page(s) linked" for an account. The count (`linkedPagesCount`)
+ * is computed from the ADU options payload: pages under that
+ * account that appear in the workspace's `configured` list (its
+ * `adu_configs` rows), excluding disconnected-but-not-paused
+ * leftovers. The payload is ADU-scoped (destinations filtered to
+ * `section = 'adu'`), so a page linked only in Schedule, Auto
+ * Repost, or Publish Now never enters this count. A paused page
+ * counts; a disconnected leftover does not — matching the dialog's
+ * "Already added" meaning.
  */
 function pagesLinkedLabel(count: number): string {
   return `${count} ${count === 1 ? 'page linked' : 'pages linked'}`;
