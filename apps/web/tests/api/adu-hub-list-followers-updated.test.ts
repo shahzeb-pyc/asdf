@@ -9,9 +9,10 @@
  * ADU hub and the "Updated …" line never rendered. The SQL-level
  * half is proved by the adu-rpc-grants rig (the RPC returns the
  * column); these route tests prove the wiring half: a stamped RPC
- * row surfaces as a real followersUpdatedAt on the view, and the
- * FB creation path stamps the column like the Threads one already
- * did.
+ * row surfaces as a real followersUpdatedAt on the view. Spec 347
+ * superseded the creation-path stamp: the destination-id path runs
+ * no fresh Facebook check, so it copies the metadata check time
+ * when present and seeds null when absent instead of stamping now.
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
@@ -288,12 +289,12 @@ describe('Facebook ADU hub GET (page size 50, spec 302)', () => {
   });
 });
 
-describe('Facebook ADU single create (followers_updated_at stamp)', () => {
+describe('Facebook ADU single create (followers_updated_at honesty)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it('stamps followers_updated_at on the inserted config', async () => {
+  it('does not stamp followers_updated_at when metadata has no check time (spec 347)', async () => {
     const db: Record<string, Row[]> = {
       destinations: [
         {
@@ -339,15 +340,14 @@ describe('Facebook ADU single create (followers_updated_at stamp)', () => {
     const body = (await res.json()) as { id?: string };
     expect(typeof body.id).toBe('string');
     expect(db['adu_configs']).toHaveLength(1);
-    // Spec 162 (send-back fix): the creation path writes
-    // current_followers, so it stamps followers_updated_at too —
-    // the timestamp must mean "last successful follower check"
-    // from the moment the config exists, not only after the first
-    // daily worker run. Same assertion as the Threads creation test.
+    // Spec 347 supersedes the spec-162 creation stamp: this path
+    // runs no fresh Facebook check and the metadata carries no
+    // check time, so stamping now would lie about when the count
+    // was last verified. The known count still seeds; the stamp
+    // stays null until a real check (discover ensure / daily run).
     const config = db['adu_configs'][0] as Record<string, unknown>;
     expect(config['starting_followers']).toBe(900);
     expect(config['current_followers']).toBe(900);
-    expect(typeof config['followers_updated_at']).toBe('string');
-    expect(Number.isNaN(Date.parse(config['followers_updated_at'] as string))).toBe(false);
+    expect(config['followers_updated_at']).toBeNull();
   });
 });

@@ -122,7 +122,7 @@ class FakeBuilder {
   }
 
   not(col: string, op: string, val: unknown): this {
-    if (op !== 'is') throw new Error(`fake builder: unsupported not op ${op}`);
+    if (op !== 'is') throw new InternalError(`fake builder: unsupported not op ${op}`);
     this.filters.push((r) => (r[col] ?? null) !== val);
     return this;
   }
