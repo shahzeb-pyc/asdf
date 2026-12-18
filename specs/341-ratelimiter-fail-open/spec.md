@@ -86,3 +86,33 @@ lost, never authentication.
 - No limit values, windows, bucket keys, or call sites change.
 - Behavioural tests prove the above; negative control: the fail-open and
   error-in-log tests fail against the pre-fix code.
+
+## Scope change 2026-12-18 19:00 PKT — kill-switch (same PR)
+
+Shahzeb: "remove upstash like pause it completely have a switch for
+this", then "do it fast right now" (429s live, blocking him + harvest).
+
+- **Kill-switch:** `RATE_LIMITER_PAUSED=true` (exact lowercase, same
+  convention as `MAINTENANCE_MODE`) pauses the limiter completely:
+  zero Redis calls, every check passes on every route including
+  auth/OTP/mint, OTP lockout trio no-ops. Unset/other = active,
+  behaviour exactly as before. Trade-off accepted: no brute-force
+  throttling while paused.
+- **Fast path checked and rejected:** emptying/removing the Upstash
+  env vars does NOT pause cleanly — `getRedis()` throws on missing
+  config and the catch fail-closes (denies everything), and
+  `lib/env.ts` lists both vars as required. Prod env untouched.
+- **Env path:** Doppler `prd` → GitHub secrets sync → deploy-web.yml
+  optional-secret allowlist → Worker secret. Flipping = set
+  `RATE_LIMITER_PAUSED` in Doppler prd + redeploy (env changes need a
+  deploy). The GitHub secret is also set directly so the merge deploy
+  itself lands paused; Doppler remains the durable source (a sync
+  from Doppler without the value could overwrite the GitHub copy —
+  set it in Doppler to make the pause durable, `false` there +
+  redeploy to resume).
+- Fail-open classification kept in this PR (already built + tested;
+  protects navigation after unpause if Redis blips again).
+
+Acceptance additions: paused → no Redis call, UI + abuse routes pass,
+lockout no-ops; unpaused + Redis throws → fail-open proceeds,
+fail-closed 429s; unpaused + genuine over-limit → denied.

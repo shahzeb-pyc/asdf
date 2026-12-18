@@ -27,7 +27,12 @@ const fake = vi.hoisted(() => ({
   expiries: new Map<string, number>(),
   evalCalls: [] as Array<{ script: string; keys: string[]; args: number[] }>,
   ratelimitCalls: [] as Array<{ identifier: string; options: unknown }>,
-  state: { evalError: null as Error | null },
+  ratelimitOptions: [] as Array<Record<string, unknown>>,
+  state: {
+    evalError: null as Error | null,
+    limitError: null as Error | null,
+    limitSuccess: true,
+  },
 }));
 
 vi.mock('@upstash/redis', () => ({
@@ -64,12 +69,20 @@ vi.mock('@upstash/redis', () => ({
 
 vi.mock('@upstash/ratelimit', () => ({
   Ratelimit: class {
+    constructor(options: Record<string, unknown>) {
+      fake.ratelimitOptions.push(options);
+    }
     static slidingWindow() {
       return () => ({});
     }
     async limit(identifier: string, options: unknown) {
       fake.ratelimitCalls.push({ identifier, options });
-      return { success: true, remaining: 29, reset: Date.now() + 60_000 };
+      if (fake.state.limitError) throw fake.state.limitError;
+      return {
+        success: fake.state.limitSuccess,
+        remaining: fake.state.limitSuccess ? 29 : 0,
+        reset: Date.now() + 60_000,
+      };
     }
   },
 }));
@@ -87,14 +100,20 @@ const PREVIOUS_BUCKET = `fbuploadpro:ratelimit:${KEY}:999`;
 const LIMIT = 600;
 
 let checkRateLimit: typeof import('../../src/lib/rate-limiter').checkRateLimit;
+let isLockedOut: typeof import('../../src/lib/rate-limiter').isLockedOut;
+let recordFailedAttempt: typeof import('../../src/lib/rate-limiter').recordFailedAttempt;
 let weightedScript: string;
+let logServerError: ReturnType<typeof vi.fn>;
 
 beforeEach(async () => {
   fake.store.clear();
   fake.expiries.clear();
   fake.evalCalls.length = 0;
   fake.ratelimitCalls.length = 0;
+  fake.ratelimitOptions.length = 0;
   fake.state.evalError = null;
+  fake.state.limitError = null;
+  fake.state.limitSuccess = true;
   vi.stubEnv('NODE_ENV', 'production');
   vi.stubEnv('UPSTASH_REDIS_REST_URL', 'https://example.invalid');
   vi.stubEnv('UPSTASH_REDIS_REST_TOKEN', 'test-token');
@@ -102,7 +121,12 @@ beforeEach(async () => {
   vi.resetModules();
   const mod = await import('../../src/lib/rate-limiter');
   checkRateLimit = mod.checkRateLimit;
+  isLockedOut = mod.isLockedOut;
+  recordFailedAttempt = mod.recordFailedAttempt;
   weightedScript = mod.WEIGHTED_SLIDING_WINDOW_SCRIPT;
+  const analytics = await import('../../src/lib/server-analytics');
+  logServerError = analytics.logServerError as ReturnType<typeof vi.fn>;
+  logServerError.mockClear();
 });
 
 afterEach(() => {
@@ -199,5 +223,129 @@ describe('production weighted rate limit (spec 334)', () => {
     // Bucket TTL behaviour preserved from upstream.
     expect(weightedScript).toContain('PEXPIRE');
     expect(weightedScript).toContain('window * 2 + 1000');
+  });
+});
+
+describe('fail-open allowlist + Redis error logging (spec 341)', () => {
+  const quotaError = () =>
+    Object.assign(new Error('ERR max requests limit exceeded'), {
+      name: 'UpstashError',
+      status: 429,
+    });
+
+  it('allows an allowlisted UI route when the Redis check throws, and logs the underlying error', async () => {
+    fake.state.limitError = quotaError();
+    const result = await checkRateLimit(
+      'workspaces_switch:ip:203.0.113.7',
+      30,
+      WINDOW_MS
+    );
+    expect(result.allowed).toBe(true);
+    expect(result.retryAfterSeconds).toBe(0);
+    expect(logServerError).toHaveBeenCalledTimes(1);
+    const [message, , context] = logServerError.mock.calls[0] as [
+      string,
+      unknown,
+      Record<string, unknown>,
+    ];
+    expect(message).toContain('fail-open');
+    expect(message).toContain('UpstashError: ERR max requests limit exceeded');
+    expect(message).toContain('status=429');
+    expect(context.redis_error_message).toBe(
+      'ERR max requests limit exceeded'
+    );
+    expect(context.redis_error_status).toBe(429);
+  });
+
+  it('allows every allowlisted prefix on Redis error', async () => {
+    fake.state.limitError = new Error('redis unreachable');
+    for (const prefix of [
+      'workspaces_switch',
+      'workspaces_update',
+      'tenant_accounts_list',
+      'tenant_social_list',
+      'tenant_social_detail',
+      'tenant_posting_save',
+    ]) {
+      const result = await checkRateLimit(`${prefix}:ip:203.0.113.7`, 30, WINDOW_MS);
+      expect(result.allowed, prefix).toBe(true);
+    }
+  });
+
+  it('still denies fail-closed routes when Redis throws, and logs the underlying error', async () => {
+    fake.state.limitError = quotaError();
+    for (const prefix of [
+      'login',
+      'signup',
+      'verify_otp',
+      'connect_initiate',
+      'tenant_magic_link',
+      'tenant_byoc_reveal',
+      'tenant_upload_url',
+      'tenant_publish_now',
+      'tenant_bulk_delete',
+      'csp_report',
+      'workspaces_create',
+      'some_future_unclassified_route',
+    ]) {
+      const result = await checkRateLimit(`${prefix}:ip:203.0.113.7`, 30, WINDOW_MS);
+      expect(result, prefix).toEqual({
+        allowed: false,
+        remaining: 0,
+        retryAfterSeconds: 60,
+      });
+    }
+    const [message] = logServerError.mock.calls[0] as [string];
+    expect(message).toContain('fail-closed');
+    expect(message).toContain('ERR max requests limit exceeded');
+  });
+
+  it('still denies a genuine over-limit on allowlisted routes when Redis is healthy', async () => {
+    fake.state.limitSuccess = false;
+    const result = await checkRateLimit(
+      'workspaces_switch:ip:203.0.113.7',
+      30,
+      WINDOW_MS
+    );
+    expect(result.allowed).toBe(false);
+    expect(result.retryAfterSeconds).toBeGreaterThan(0);
+    expect(logServerError).not.toHaveBeenCalled();
+  });
+
+  it('kill-switch paused: zero Redis calls, UI and abuse-surface routes both pass, lockout no-ops', async () => {
+    vi.stubEnv('RATE_LIMITER_PAUSED', 'true');
+    fake.state.limitError = new Error('redis unreachable');
+    fake.state.evalError = new Error('redis unreachable');
+    const ui = await checkRateLimit('workspaces_switch:ip:203.0.113.7', 30, WINDOW_MS);
+    const abuse = await checkRateLimit('login:ip:203.0.113.7', 10, WINDOW_MS);
+    const mint = await checkRateLimit(KEY, LIMIT, WINDOW_MS, 50);
+    expect(ui.allowed).toBe(true);
+    expect(abuse.allowed).toBe(true);
+    expect(mint.allowed).toBe(true);
+    expect(fake.ratelimitCalls).toEqual([]);
+    expect(fake.evalCalls).toEqual([]);
+    expect(await isLockedOut('otp:test')).toEqual({
+      locked: false,
+      retryAfterSeconds: 0,
+    });
+    const recorded = await recordFailedAttempt('otp:test', 5);
+    expect(recorded.locked).toBe(false);
+    expect(logServerError).not.toHaveBeenCalled();
+  });
+
+  it('kill-switch off (unset/false): limiting behaviour unchanged', async () => {
+    vi.stubEnv('RATE_LIMITER_PAUSED', 'false');
+    fake.state.limitSuccess = false;
+    const result = await checkRateLimit('login:ip:203.0.113.7', 10, WINDOW_MS);
+    expect(result.allowed).toBe(false);
+    expect(fake.ratelimitCalls.length).toBe(1);
+  });
+
+  it('constructs Ratelimit instances with analytics off (Redis volume cut)', async () => {
+    await checkRateLimit('workspaces_switch:ip:203.0.113.7', 30, WINDOW_MS);
+    expect(fake.ratelimitOptions.length).toBeGreaterThan(0);
+    for (const options of fake.ratelimitOptions) {
+      expect(options.analytics).toBe(false);
+    }
   });
 });

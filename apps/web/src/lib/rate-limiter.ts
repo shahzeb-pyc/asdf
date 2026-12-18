@@ -39,6 +39,27 @@ const lockoutStore = new Map<string, LockoutEntry>();
 // same Redis client, same fail-closed discipline).
 // ---------------------------------------------------------------------------
 
+/**
+ * Spec 341 kill-switch (Shahzeb, 2026-12-18: "remove upstash like
+ * pause it completely have a switch for this"). When
+ * RATE_LIMITER_PAUSED === 'true' (exact, lowercase — same convention
+ * as MAINTENANCE_MODE), the whole limiter pauses: zero Redis calls,
+ * every rate-limit check passes immediately on every route
+ * (auth/OTP/mint included), and the OTP lockout trio no-ops. That
+ * removes brute-force throttling while paused — the accepted
+ * trade-off for stopping a Redis outage/quota burn from denying
+ * legitimate traffic app-wide. Unset or any other value = limiter
+ * active, behaviour exactly as before.
+ *
+ * The flag is a Doppler `prd` secret synced to GitHub secrets and
+ * uploaded to the Worker by deploy-web.yml (optional-secret path);
+ * flipping it needs the Doppler value changed + a redeploy to take
+ * effect. Read fresh on every call, never captured at import.
+ */
+export function isRateLimiterPaused(): boolean {
+  return process.env.RATE_LIMITER_PAUSED === 'true';
+}
+
 let sharedRedis: Redis | null = null;
 
 function getRedis(): Redis {
@@ -63,6 +84,73 @@ const upstashLimiters = new Map<string, Ratelimit>();
  */
 const RATE_LIMIT_KEY_PREFIX = 'fbuploadpro:ratelimit';
 
+/**
+ * Spec 341: bucket-key prefixes that fail OPEN when the Redis check
+ * itself throws. 2026-12-18: Upstash checks errored intermittently and
+ * fail-closed denied everything app-wide — including workspace switch
+ * at 11 calls/3h against a 30/min limit. These prefixes are
+ * session-authenticated, non-sensitive UI routes (navigation, list
+ * reads, own-account settings): during a Redis outage they lose
+ * throttling but never authentication (the session check still runs
+ * and rejects unauthenticated callers). Everything not listed here —
+ * auth/OTP, connect, magic-link minting, secret reveal/save, upload
+ * mint, publishing, destructive and unauthenticated routes — stays
+ * fail-closed, as does any future unclassified prefix. Fail-open
+ * applies only to Redis errors; a genuine over-limit answer from a
+ * healthy Redis still denies on every route.
+ */
+export const FAIL_OPEN_RATE_LIMIT_PREFIXES: ReadonlySet<string> = new Set([
+  'workspaces_switch',
+  'workspaces_update',
+  'tenant_accounts_list',
+  'tenant_social_list',
+  'tenant_social_detail',
+  'tenant_posting_save',
+]);
+
+function isFailOpenKey(key: string): boolean {
+  return FAIL_OPEN_RATE_LIMIT_PREFIXES.has(key.split(':')[0] ?? '');
+}
+
+/**
+ * Spec 341: name the underlying Redis error in the log line itself.
+ * The 2026-12-18 incident's logs carried only our message plus a
+ * stack — Workers log serialization dropped the separate error
+ * argument's text — so quota exhaustion could not be told from an
+ * Upstash outage. Embed name/message/code in the message string and
+ * mirror them into structured context.
+ */
+function redisErrorDetail(err: unknown): {
+  summary: string;
+  context: Record<string, unknown>;
+} {
+  if (err instanceof Error) {
+    const record = err as unknown as Record<string, unknown>;
+    const code =
+      typeof record.code === 'string' || typeof record.code === 'number'
+        ? record.code
+        : undefined;
+    const status =
+      typeof record.status === 'number' ? record.status : undefined;
+    const parts = [`${err.name}: ${err.message}`];
+    if (code !== undefined) parts.push(`code=${code}`);
+    if (status !== undefined) parts.push(`status=${status}`);
+    return {
+      summary: parts.join(' '),
+      context: {
+        redis_error_name: err.name,
+        redis_error_message: err.message,
+        ...(code !== undefined ? { redis_error_code: code } : {}),
+        ...(status !== undefined ? { redis_error_status: status } : {}),
+      },
+    };
+  }
+  return {
+    summary: String(err),
+    context: { redis_error_message: String(err) },
+  };
+}
+
 function toWindowString(windowMs: number): Duration {
   if (windowMs % 3600000 === 0) return `${windowMs / 3600000} h`;
   if (windowMs % 60000 === 0) return `${windowMs / 60000} m`;
@@ -77,7 +165,9 @@ function getUpstashLimiter(maxRequests: number, windowMs: number): Ratelimit {
   const limiter = new Ratelimit({
     redis: getRedis(),
     limiter: Ratelimit.slidingWindow(maxRequests, toWindowString(windowMs)),
-    analytics: true,
+    // Spec 341: analytics writes extra Redis commands on every check;
+    // that volume helped burn the Upstash quota. Off.
+    analytics: false,
     prefix: RATE_LIMIT_KEY_PREFIX,
   });
   upstashLimiters.set(cacheKey, limiter);
@@ -214,7 +304,11 @@ function cleanupStores(): void {
  * upstream's script consumes budget on a denied weighted request.
  * Fail-closed — if Redis is unreachable or misconfigured the
  * request is denied rather than silently allowed (brute-force
- * protection must not fail open).
+ * protection must not fail open) — except the spec 341 allowlist
+ * (FAIL_OPEN_RATE_LIMIT_PREFIXES): session-authenticated,
+ * non-sensitive UI routes fail open on Redis errors only, so a
+ * Redis outage cannot lock users out of basic navigation. A
+ * genuine over-limit answer still denies everywhere.
  *
  * Non-production: in-memory sliding window (single instance is fine for
  * dev/test).
@@ -225,6 +319,9 @@ export async function checkRateLimit(
   windowMs: number,
   cost: number = 1
 ): Promise<RateLimitResult> {
+  if (isRateLimiterPaused()) {
+    return { allowed: true, remaining: maxRequests, retryAfterSeconds: 0 };
+  }
   if (process.env.NODE_ENV === 'production') {
     try {
       if (cost > 1) {
@@ -247,10 +344,19 @@ export async function checkRateLimit(
           : Math.max(1, Math.ceil((reset - Date.now()) / 1000)),
       };
     } catch (err) {
+      const detail = redisErrorDetail(err);
+      if (isFailOpenKey(key)) {
+        logServerError(
+          `[RateLimiter] Upstash rate-limit check failed; allowing request (fail-open, spec 341). Redis error: ${detail.summary}`,
+          err,
+          { key: key.slice(0, 32), maxRequests, windowMs, ...detail.context }
+        );
+        return { allowed: true, remaining: maxRequests, retryAfterSeconds: 0 };
+      }
       logServerError(
-        '[RateLimiter] Upstash rate-limit check failed; denying request (fail-closed).',
+        `[RateLimiter] Upstash rate-limit check failed; denying request (fail-closed). Redis error: ${detail.summary}`,
         err,
-        { key: key.slice(0, 32), maxRequests, windowMs }
+        { key: key.slice(0, 32), maxRequests, windowMs, ...detail.context }
       );
       return { allowed: false, remaining: 0, retryAfterSeconds: 60 };
     }
@@ -329,6 +435,9 @@ function parseLockoutEntry(raw: Record<string, unknown> | null): LockoutEntry {
 export async function isLockedOut(
   key: string
 ): Promise<{ locked: boolean; retryAfterSeconds: number }> {
+  if (isRateLimiterPaused()) {
+    return { locked: false, retryAfterSeconds: 0 };
+  }
   if (process.env.NODE_ENV === 'production') {
     try {
       const entry = parseLockoutEntry(await getRedis().hgetall(lockoutRedisKey(key)));
@@ -338,10 +447,11 @@ export async function isLockedOut(
       }
       return { locked: false, retryAfterSeconds: 0 };
     } catch (err) {
+      const detail = redisErrorDetail(err);
       logServerError(
-        '[RateLimiter] Upstash lockout check failed; treating key as locked (fail-closed).',
+        `[RateLimiter] Upstash lockout check failed; treating key as locked (fail-closed). Redis error: ${detail.summary}`,
         err,
-        { key: key.slice(0, 32) }
+        { key: key.slice(0, 32), ...detail.context }
       );
       return { locked: true, retryAfterSeconds: LOCKOUT_FAIL_CLOSED_RETRY_SECONDS };
     }
@@ -370,6 +480,14 @@ export async function recordFailedAttempt(
   maxFailures: number = 5,
   lockoutDurationMs: number = 15 * 60 * 1000 // 15 minutes default
 ): Promise<LockoutResult> {
+  if (isRateLimiterPaused()) {
+    return {
+      locked: false,
+      attempts: 0,
+      remainingAttempts: maxFailures,
+      retryAfterSeconds: 0,
+    };
+  }
   if (process.env.NODE_ENV === 'production') {
     const redisKey = lockoutRedisKey(key);
     try {
@@ -414,10 +532,11 @@ export async function recordFailedAttempt(
         retryAfterSeconds: 0,
       };
     } catch (err) {
+      const detail = redisErrorDetail(err);
       logServerError(
-        '[RateLimiter] Upstash lockout record failed; treating key as locked (fail-closed).',
+        `[RateLimiter] Upstash lockout record failed; treating key as locked (fail-closed). Redis error: ${detail.summary}`,
         err,
-        { key: key.slice(0, 32), maxFailures, lockoutDurationMs }
+        { key: key.slice(0, 32), maxFailures, lockoutDurationMs, ...detail.context }
       );
       return {
         locked: true,
@@ -468,15 +587,19 @@ export async function recordFailedAttempt(
  * Clear lockout and attempt count on successful verification.
  */
 export async function clearLockout(key: string): Promise<void> {
+  if (isRateLimiterPaused()) return;
   if (process.env.NODE_ENV === 'production') {
     try {
       await getRedis().del(lockoutRedisKey(key));
     } catch (err) {
       // Fail-closed by construction: a failed clear leaves the counter in
       // place. Logged — never silently swallowed.
-      logServerError('[RateLimiter] Upstash lockout clear failed.', err, {
-        key: key.slice(0, 32),
-      });
+      const detail = redisErrorDetail(err);
+      logServerError(
+        `[RateLimiter] Upstash lockout clear failed. Redis error: ${detail.summary}`,
+        err,
+        { key: key.slice(0, 32), ...detail.context }
+      );
     }
     return;
   }
