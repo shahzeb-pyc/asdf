@@ -174,6 +174,33 @@ describe('Facebook Account & Page Domain Schemas', () => {
       expect(parsedDiscovered.profilePictureUrl).toBe(picUrl);
     });
 
+    it('treats absent or null discovered followers as unknown, never 0, while a real 0 stays 0 (spec 346)', () => {
+      const base = { fbPageId: 'page_987654321', pageName: 'Tech Deals Daily' };
+      const absent = DiscoveredPageSchema.parse(base);
+      expect(absent.currentFollowers).toBeNull();
+      expect(absent.followersCount).toBeNull();
+
+      const explicitNull = DiscoveredPageSchema.parse({
+        ...base,
+        currentFollowers: null,
+        followersCount: null,
+      });
+      expect(explicitNull.currentFollowers).toBeNull();
+      expect(explicitNull.followersCount).toBeNull();
+
+      const realZero = DiscoveredPageSchema.parse({
+        ...base,
+        currentFollowers: 0,
+        followersCount: 0,
+      });
+      expect(realZero.currentFollowers).toBe(0);
+      expect(realZero.followersCount).toBe(0);
+
+      expect(
+        DiscoveredPageSchema.safeParse({ ...base, currentFollowers: -1 }).success
+      ).toBe(false);
+    });
+
     it('accepts accountPictureUrl on FacebookPageViewSchema and defaults it to null', () => {
       const picUrl = 'https://platform-lookaside.fbsbx.com/platform/profilepic/account.jpg';
       const withPic = FacebookPageViewSchema.parse({

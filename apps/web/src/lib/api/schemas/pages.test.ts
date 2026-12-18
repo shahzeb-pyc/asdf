@@ -14,6 +14,7 @@ import { describe, expect, it } from 'vitest';
 import { FacebookPageStatusSchema as ContractsFacebookPageStatusSchema } from '@fbuploadpro/contracts';
 
 import {
+  DiscoveredPageSchema,
   FacebookPageStatusSchema,
   ListFacebookPagesResponseSchema,
 } from './pages';
@@ -84,5 +85,38 @@ describe('FacebookPageStatusSchema (spec 280)', () => {
       expect(FacebookPageStatusSchema.options).toContain(status);
       expect(ContractsFacebookPageStatusSchema.options).toContain(status);
     }
+  });
+});
+
+describe('DiscoveredPageSchema followers (spec 346)', () => {
+  const base = {
+    fbPageId: 'page_1',
+    pageName: 'Page One',
+    profilePictureUrl: null,
+    category: null,
+    tasks: [],
+    isImported: false,
+  };
+
+  it('parses null and absent followers as unknown, and a real 0 as 0', () => {
+    const unknown = DiscoveredPageSchema.parse({
+      ...base,
+      currentFollowers: null,
+      followersCount: null,
+    });
+    expect(unknown.currentFollowers).toBeNull();
+    expect(unknown.followersCount).toBeNull();
+
+    const absent = DiscoveredPageSchema.parse(base);
+    expect(absent.currentFollowers).toBeNull();
+    expect(absent.followersCount).toBeNull();
+
+    const realZero = DiscoveredPageSchema.parse({
+      ...base,
+      currentFollowers: 0,
+      followersCount: 0,
+    });
+    expect(realZero.currentFollowers).toBe(0);
+    expect(realZero.followersCount).toBe(0);
   });
 });

@@ -17,8 +17,9 @@ export interface DiscoveredPageItem {
   pageName: string;
   profilePictureUrl?: string | null | undefined;
   category?: string | null | undefined;
-  currentFollowers?: number | undefined;
-  followersCount?: number | undefined;
+  // Spec 346: null = unknown (Graph omitted followers_count).
+  currentFollowers?: number | null | undefined;
+  followersCount?: number | null | undefined;
   tasks?: string[] | undefined;
   isImported: boolean;
 }

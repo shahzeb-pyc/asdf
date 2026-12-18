@@ -284,10 +284,13 @@ export async function handleDiscoverPages(
   const discoveredPages = rawItems
     .filter(isDiscoverablePage)
     .map((item) => {
+      // Spec 346: Graph omitting followers_count means unknown
+      // (null), never a fabricated 0; a real 0 stays 0.
       const followers =
-        typeof item.followers_count === 'number'
+        typeof item.followers_count === 'number' &&
+        Number.isFinite(item.followers_count)
           ? Math.max(0, item.followers_count)
-          : 0;
+          : null;
       return {
         fbPageId: String(item.id),
         pageName: String(item.name),
