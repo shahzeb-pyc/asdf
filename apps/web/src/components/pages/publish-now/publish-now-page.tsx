@@ -639,7 +639,7 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
       // recovered reports nothing.
       let hasAuthDeadFailure = false;
       let hasTransientFailure = false;
-      // Spec 346: any account whose discovery came back capped,
+      // Spec 346 — an account whose discovery came back capped,
       // cut short, or with pages dropped makes the whole list
       // possibly incomplete — the pages step says so instead of
       // presenting the smaller count as complete.
