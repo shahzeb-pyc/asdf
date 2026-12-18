@@ -1328,11 +1328,13 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
     async (
       targets: PublishNowSelectedPage[],
       idempotencyKey: string,
-      // Spec 346: true only for a non-final batch — the route
-      // then keeps the post-owned bytes later batches publish
-      // from instead of deleting them on this batch's full
-      // success. Absent otherwise (final/single batch, comment
-      // retry), so existing cleanup is unchanged there.
+      // Spec 346: true for a non-final batch, and for the final
+      // batch when an earlier batch in the run had a failed page
+      // — the route then keeps the post-owned bytes later
+      // batches (or a later Retry-failed) publish from instead
+      // of deleting them on this batch's full success. Absent
+      // otherwise (final/single batch with no earlier failure,
+      // comment retry), so existing cleanup is unchanged there.
       keepMedia = false
     ) => {
       const toMediaPayload = (item: PublishNowAttachedMedia) => ({
@@ -1417,6 +1419,17 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
       for (let start = 0; start < targets.length; start += PUBLISH_BATCH_SIZE) {
         batches.push(targets.slice(start, start + PUBLISH_BATCH_SIZE));
       }
+      // Spec 346 residual: if an earlier batch produced a failed
+      // page but the final batch fully succeeds, the route's
+      // full-success cleanup would delete the post-owned bytes
+      // a later Retry-failed still needs (it would 400). So the
+      // final batch also sends keepMedia when any earlier batch
+      // in this run failed a page — restricted-only failures
+      // included (simpler, harmless: the bytes are then cleaned
+      // by the existing Done/Start-over/retention paths, same
+      // as partial runs today). Applies to retry runs too via
+      // this shared helper.
+      let earlierBatchHadFailure = false;
       try {
         for (let index = 0; index < batches.length; index++) {
           if (batches.length > 1) {
@@ -1437,9 +1450,12 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
               crypto.randomUUID(),
               // Non-final batches keep the post-owned bytes for
               // the batches still to come (spec 346); the final
-              // batch — and a single batch — sends no flag, so
-              // the route's full-success cleanup still runs.
-              index < batches.length - 1
+              // batch keeps them too when an earlier batch in
+              // this run failed a page, so Retry-failed can
+              // still publish from them. A final/single batch
+              // with no earlier failure sends no flag, so the
+              // route's full-success cleanup still runs.
+              index < batches.length - 1 || earlierBatchHadFailure
             );
           } catch (error) {
             const notFinished = batches.slice(index).flat();
@@ -1464,6 +1480,9 @@ export function PublishNowPage({ subdomain }: Readonly<{ subdomain: string }>) {
             );
             setHasRun(true);
             return error;
+          }
+          if (batchResults.some((result) => result.status === 'failed')) {
+            earlierBatchHadFailure = true;
           }
           setResults((prev) => mergePublishResults(prev, batchResults));
           setHasRun(true);

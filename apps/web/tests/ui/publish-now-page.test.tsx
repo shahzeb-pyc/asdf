@@ -1760,6 +1760,46 @@ describe('PublishNowPage count honesty + batched publish (spec 346)', () => {
     }
   });
 
+  it('earlier batch failure keeps media on the final batch so Retry-failed still has the bytes (spec 346 residual)', { timeout: 20000 }, async () => {
+    const calls = mockPublish(async (call, callNumber) => ({
+      results: call.body.targets.map((target) =>
+        callNumber === 1 && target.fbPageId === 'page-1'
+          ? resultRow(target, {
+              status: 'failed',
+              postId: null,
+              reason: 'Facebook is busy',
+              graphCode: 1,
+              step: 'feed',
+              httpStatus: 400,
+            })
+          : resultRow(target)
+      ),
+    }));
+    try {
+      await reachComposerWithPages(120);
+      fireEvent.click(screen.getByRole('button', { name: 'Publish Now' }));
+      await waitFor(
+        () => expect(screen.getByText(/119 of 120 pages published/)).toBeTruthy(),
+        { timeout: 5000 }
+      );
+      expect(calls.map((call) => call.body.targets.length)).toEqual([50, 50, 20]);
+      // Batches 2-3 fully succeed, but batch 1's failed page is
+      // still retryable: the final batch must also keep the
+      // post-owned bytes, or its full-success cleanup deletes
+      // them and Retry-failed 400s.
+      expect(calls.map((call) => call.body.keepMedia)).toEqual([
+        true,
+        true,
+        true,
+      ]);
+      expect(
+        screen.getByRole('button', { name: 'Retry failed only' })
+      ).toBeTruthy();
+    } finally {
+      mockDiscoverPages = DISCOVERED;
+    }
+  });
+
   it('batch 2 failing keeps batch 1 results, marks the rest failed, and sends no batch 3', { timeout: 20000 }, async () => {
     const calls = mockPublish(async (call, callNumber) => {
       if (callNumber === 2) throw mockApiError(500);
@@ -1843,18 +1883,21 @@ describe('PublishNowPage count honesty + batched publish (spec 346)', () => {
         () => expect(screen.getByText(/115 of 120 pages published/)).toBeTruthy(),
         { timeout: 5000 }
       );
-      // Initial publish batches carry the flag the same way.
+      // Initial publish: batches 1-2 failed pages, so the final
+      // batch keeps the bytes for the retry too (spec 346
+      // residual), even though it also fails pages itself.
       expect(calls.slice(0, 3).map((call) => call.body.keepMedia)).toEqual([
         true,
         true,
-        undefined,
+        true,
       ]);
       const retryCalls = calls.slice(3);
       expect(retryCalls.map((call) => call.body.targets.length)).toEqual([
         50, 50, 15,
       ]);
       // Retry re-batches likewise: keepMedia on non-final retry
-      // batches only, absent on the final one.
+      // batches, absent on the final one (no earlier failure in
+      // the retry run, so full-success cleanup still runs).
       expect(retryCalls.map((call) => call.body.keepMedia)).toEqual([
         true,
         true,
