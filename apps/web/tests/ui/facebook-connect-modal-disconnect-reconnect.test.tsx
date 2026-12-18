@@ -38,7 +38,7 @@ function johnView(status: 'disconnected' | 'active', updatedAt: string) {
     profilePictureUrl: null,
     status,
     tokenExpiresAt: null,
-    connectedPagesCount: 0,
+    totalConnectedPagesCount: 0,
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt,
   };

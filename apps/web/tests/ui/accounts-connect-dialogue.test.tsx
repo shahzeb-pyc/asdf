@@ -33,7 +33,7 @@ const activeAccount: FacebookAccountItem = {
   displayName: 'Shahzeb Malik',
   profilePictureUrl: null,
   status: 'active',
-  connectedPagesCount: 2,
+  totalConnectedPagesCount: 2,
   createdAt: '2026-10-01T12:00:00Z',
 };
 

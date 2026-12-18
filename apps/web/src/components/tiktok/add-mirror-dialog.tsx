@@ -370,6 +370,9 @@ export function AddMirrorDialog({
               onSelectAccount={handleSelectAccount}
               onReconnectAccount={handleReconnectAccount}
               onGoToAccounts={handleClose}
+              pagesLinkedCountFor={(account) =>
+                account.mirrorConnectedPagesCount ?? 0
+              }
             />
           )}
 

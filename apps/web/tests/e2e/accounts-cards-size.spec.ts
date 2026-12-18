@@ -43,8 +43,8 @@ function fixtureAccount(overrides: Record<string, unknown>) {
     accountLink: 'https://facebook.com/e2e.connected',
     status: 'active',
     tokenExpiresAt: '2027-01-01T00:00:00.000Z',
-    connectedPagesCount: 3,
-    connectedPages: [
+    totalConnectedPagesCount: 3,
+    totalConnectedPages: [
       { id: 'b1111111-1111-4111-8111-111111111111', pageName: 'Alpha Page', profilePictureUrl: null },
       { id: 'b2222222-2222-4222-8222-222222222222', pageName: 'Beta Page', profilePictureUrl: null },
       { id: 'b3333333-3333-4333-8333-333333333333', pageName: 'Gamma Page', profilePictureUrl: null },
@@ -69,8 +69,8 @@ const EXPIRED_ACCOUNT = fixtureAccount({
   displayName: 'Expired Account',
   status: 'expired',
   tokenExpiresAt: '2026-01-01T00:00:00.000Z',
-  connectedPagesCount: 1,
-  connectedPages: [{ id: 'b4444444-4444-4444-8444-444444444444', pageName: 'Old Page', profilePictureUrl: null }],
+  totalConnectedPagesCount: 1,
+  totalConnectedPages: [{ id: 'b4444444-4444-4444-8444-444444444444', pageName: 'Old Page', profilePictureUrl: null }],
   createdAt: '2026-09-15T00:00:00.000Z',
 });
 

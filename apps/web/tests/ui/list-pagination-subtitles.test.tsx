@@ -52,7 +52,7 @@ function makeAccount(i: number): FacebookAccountItem {
     displayName: `Account ${i}`,
     profilePictureUrl: null,
     status: 'active',
-    connectedPagesCount: 0,
+    totalConnectedPagesCount: 0,
     createdAt: '2026-10-01T00:00:00.000Z',
     updatedAt: '2026-10-01T00:00:00.000Z',
   };

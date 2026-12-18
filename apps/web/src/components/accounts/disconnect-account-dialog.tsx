@@ -53,9 +53,9 @@ export function DisconnectAccountDialog({
     await onConfirm(account.id);
   };
 
-  const pagesCount = account.connectedPagesCount;
+  const pagesCount = account.totalConnectedPagesCount;
   const pagesLabel = pagesCount === 1 ? 'Facebook page' : 'Facebook pages';
-  const linkedPages = account.connectedPages ?? [];
+  const linkedPages = account.totalConnectedPages ?? [];
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>

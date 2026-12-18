@@ -16,8 +16,8 @@ const account: FacebookAccountItem = {
   displayName: 'Shahzeb Malik',
   profilePictureUrl: null,
   status: 'active',
-  connectedPagesCount: 1,
-  connectedPages: [{ id: 'page-1', pageName: 'Test Page' }],
+  totalConnectedPagesCount: 1,
+  totalConnectedPages: [{ id: 'page-1', pageName: 'Test Page' }],
   createdAt: '2026-10-01T12:00:00Z',
 };
 

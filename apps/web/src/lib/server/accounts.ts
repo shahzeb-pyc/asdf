@@ -64,12 +64,14 @@ interface AccountRow {
   status?: FacebookAccountStatus | null;
   token_expires_at?: string | Date | null;
   tokenExpiresAt?: string | Date | null;
-  connected_pages_count?: number | string | null;
-  connectedPagesCount?: number | string | null;
+  total_connected_pages_count?: number | string | null;
+  totalConnectedPagesCount?: number | string | null;
   schedule_connected_pages_count?: number | string | null;
   scheduleConnectedPagesCount?: number | string | null;
-  connected_pages?: unknown;
-  connectedPages?: unknown;
+  mirror_connected_pages_count?: number | string | null;
+  mirrorConnectedPagesCount?: number | string | null;
+  total_connected_pages?: unknown;
+  totalConnectedPages?: unknown;
   created_at?: string | Date | null;
   createdAt?: string | Date | null;
   updated_at?: string | Date | null;
@@ -83,7 +85,7 @@ function mapAccountRowToView(row: AccountRow) {
     status: row.status ?? 'active',
     tokenExpiresAt,
   });
-  const rawConnectedPages = row.connected_pages ?? row.connectedPages;
+  const rawConnectedPages = row.total_connected_pages ?? row.totalConnectedPages;
 
   return {
     id: row.id,
@@ -98,15 +100,18 @@ function mapAccountRowToView(row: AccountRow) {
     externalReference: row.external_reference ?? row.externalReference ?? null,
     status: computedStatus,
     tokenExpiresAt,
-    connectedPagesCount: Number(
-      row.connected_pages_count ?? row.connectedPagesCount ?? 0
+    totalConnectedPagesCount: Number(
+      row.total_connected_pages_count ?? row.totalConnectedPagesCount ?? 0
     ),
     scheduleConnectedPagesCount: Number(
       row.schedule_connected_pages_count ??
         row.scheduleConnectedPagesCount ??
         0
     ),
-    connectedPages: Array.isArray(rawConnectedPages) ? rawConnectedPages : [],
+    mirrorConnectedPagesCount: Number(
+      row.mirror_connected_pages_count ?? row.mirrorConnectedPagesCount ?? 0
+    ),
+    totalConnectedPages: Array.isArray(rawConnectedPages) ? rawConnectedPages : [],
     createdAt: row.created_at || row.createdAt,
     updatedAt: row.updated_at || row.updatedAt,
   };
@@ -359,22 +364,45 @@ async function fetchSqlAccountsPage(
       sa.token_expires_at,
       sa.created_at,
       sa.updated_at,
-      // F3 (spec 170): connected_pages carries id + name only — the
+      // F3 (spec 170): total_connected_pages carries id + name only — the
       // disconnect dialog renders names, the card only needs the
       // count, and the card's expanded list falls back to initials
       // without a page avatar URL. The avatar URLs were the bulk of
       // the 59 kB list payload for 14 accounts.
-      COUNT(d.id)::int AS connected_pages_count,
+      // Spec 344 (owner decision 2026-12-18): the total counts
+      // DISTINCT Facebook pages (external_destination_id), not
+      // section copies — the same page in Schedule + ADU + Auto
+      // Repost counts once in the disconnect warning. Per-section
+      // counts below stay copy counts (correct unit there). The
+      // COALESCE fallback only matters for rows predating the
+      // NOT NULL constraint; it keeps SQL and Supabase paths in
+      // exact agreement.
+      COUNT(DISTINCT COALESCE(d.external_destination_id, d.id::text))::int AS total_connected_pages_count,
       COUNT(d.id) FILTER (WHERE d.section = 'schedule')::int AS schedule_connected_pages_count,
+      COUNT(d.id) FILTER (WHERE d.section = 'mirror')::int AS mirror_connected_pages_count,
       COALESCE(
-        json_agg(
-          json_build_object(
-            'id', d.id,
-            'pageName', d.name
-          ) ORDER BY d.name ASC
-        ) FILTER (WHERE d.id IS NOT NULL),
+        (
+          SELECT json_agg(
+            json_build_object(
+              'id', p.id,
+              'pageName', p.name
+            ) ORDER BY p.name ASC, p.page_key ASC
+          )
+          FROM (
+            SELECT DISTINCT ON (COALESCE(d2.external_destination_id, d2.id::text))
+              d2.id,
+              d2.name,
+              COALESCE(d2.external_destination_id, d2.id::text) AS page_key
+            FROM destinations d2
+            WHERE d2.account_id = sa.id
+              AND d2.workspace_id = sa.workspace_id
+              AND d2.platform = 'facebook'
+              AND (d2.status != 'disconnected' OR d2.metadata->>'fb_status' = 'paused')
+            ORDER BY COALESCE(d2.external_destination_id, d2.id::text), d2.name ASC, d2.id ASC
+          ) p
+        ),
         '[]'::json
-      ) AS connected_pages
+      ) AS total_connected_pages
     FROM social_accounts sa
     LEFT JOIN destinations d
       ON d.account_id = sa.id
@@ -537,6 +565,45 @@ interface SupabaseLinkedPageRow {
   account_id: string;
   name: string;
   section?: string | null;
+  external_destination_id?: string | null;
+}
+
+/**
+ * Spec 344 (owner decision 2026-12-18): one entry per DISTINCT
+ * Facebook page across every section — the same page copied into
+ * Schedule + ADU + Auto Repost is listed (and counted) once in the
+ * disconnect warning. Representative copy is deterministic (smallest
+ * name, then destination id), list sorted by page name; mirrors the
+ * SQL path's DISTINCT ON exactly. The id fallback as page key only
+ * matters for rows predating the NOT NULL constraint on
+ * external_destination_id (and test doubles that omit it).
+ */
+function distinctLinkedPages(
+  linked: SupabaseLinkedPageRow[]
+): SupabaseLinkedPageRow[] {
+  const byPage = new Map<string, SupabaseLinkedPageRow>();
+  for (const row of linked) {
+    const key = row.external_destination_id ?? row.id;
+    const current = byPage.get(key);
+    if (
+      !current ||
+      row.name < current.name ||
+      (row.name === current.name && row.id < current.id)
+    ) {
+      byPage.set(key, row);
+    }
+  }
+  return [...byPage.entries()]
+    .sort(([keyA, a], [keyB, b]) =>
+      a.name === b.name
+        ? keyA < keyB
+          ? -1
+          : 1
+        : a.name < b.name
+          ? -1
+          : 1
+    )
+    .map(([, row]) => row);
 }
 
 const SUPABASE_LINKED_PAGES_PAGE_SIZE = 1000;
@@ -729,7 +796,7 @@ async function fetchSupabaseAccountsPage(
       const from = pageIndex * SUPABASE_LINKED_PAGES_PAGE_SIZE;
       const { data, error } = await (supabase
         .from('destinations')
-        .select('id, account_id, name, section')
+        .select('id, account_id, name, section, external_destination_id')
         .eq('workspace_id', workspaceId)
         .eq('platform', 'facebook')
         .in('account_id', accountIds)
@@ -769,6 +836,7 @@ async function fetchSupabaseAccountsPage(
   // shape the select actually returns.
   const rows: AccountRow[] = accountRows.map((acc) => {
     const linked = pagesByAccount.get(acc.id) ?? [];
+    const distinctLinked = distinctLinkedPages(linked);
     return {
       id: acc.id,
       fb_account_id: acc.external_account_id,
@@ -785,12 +853,18 @@ async function fetchSupabaseAccountsPage(
       external_reference: acc.external_reference ?? null,
       created_at: acc.created_at,
       updated_at: acc.updated_at,
-      connected_pages_count: linked.length,
+      total_connected_pages_count: distinctLinked.length,
       schedule_connected_pages_count: linked.filter(
         (p) => p.section === 'schedule'
       ).length,
+      mirror_connected_pages_count: linked.filter(
+        (p) => p.section === 'mirror'
+      ).length,
       // F3: id + name only — see the json_agg note in the SQL path.
-      connected_pages: linked.map((p) => ({ id: p.id, pageName: p.name })),
+      total_connected_pages: distinctLinked.map((p) => ({
+        id: p.id,
+        pageName: p.name,
+      })),
     };
   });
 
@@ -1370,7 +1444,7 @@ export async function listThreadsAccounts(
     // Per-account destination info (bounded to the page slice):
     // the @handle for the profile link and the destination count
     // the disconnect dialog shows. Facebook's list returns
-    // connectedPagesCount from a join; Threads returns the
+    // totalConnectedPagesCount from a join; Threads returns the
     // destination equivalent. Non-disconnected destinations only.
     const destinationInfoByAccount = new Map<string, ThreadsDestinationInfo>();
     if (rows.length > 0) {

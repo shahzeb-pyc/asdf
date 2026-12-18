@@ -43,8 +43,8 @@ describe('accounts schemas', () => {
           accountLink: null,
           status: 'active',
           tokenExpiresAt: ISO,
-          connectedPagesCount: 1,
-          connectedPages: [
+          totalConnectedPagesCount: 1,
+          totalConnectedPages: [
             { id: UUID2, pageName: 'My Page', profilePictureUrl: null },
           ],
           createdAt: ISO,
@@ -53,7 +53,7 @@ describe('accounts schemas', () => {
       ],
       total: 1,
     });
-    expect(result.accounts[0]?.connectedPages?.[0]?.pageName).toBe('My Page');
+    expect(result.accounts[0]?.totalConnectedPages?.[0]?.pageName).toBe('My Page');
   });
 
   it('rejects an account whose rendered displayName is not a string', () => {
@@ -64,7 +64,7 @@ describe('accounts schemas', () => {
           fbAccountId: '1',
           displayName: 42,
           status: 'active',
-          connectedPagesCount: 0,
+          totalConnectedPagesCount: 0,
           createdAt: ISO,
           updatedAt: ISO,
         },

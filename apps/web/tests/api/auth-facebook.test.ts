@@ -414,7 +414,7 @@ describe('Facebook OAuth Initiation & Callback Handlers (User Story 1 - T058)', 
             account_link: null,
             status: 'active',
             token_expires_at: new Date(Date.now() + 86400 * 1000).toISOString(),
-            connected_pages_count: 2,
+            total_connected_pages_count: 2,
             created_at: new Date('2026-10-10T12:00:00Z'),
             updated_at: new Date('2026-10-10T12:00:00Z'),
           },
@@ -427,7 +427,7 @@ describe('Facebook OAuth Initiation & Callback Handlers (User Story 1 - T058)', 
             account_link: null,
             status: 'expired',
             token_expires_at: new Date(Date.now() - 86400 * 1000).toISOString(),
-            connected_pages_count: 1,
+            total_connected_pages_count: 1,
             created_at: new Date('2026-09-01T12:00:00Z'),
             updated_at: new Date('2026-09-01T12:00:00Z'),
           },
@@ -545,7 +545,7 @@ describe('Facebook OAuth Initiation & Callback Handlers (User Story 1 - T058)', 
     );
   });
 
-  it('maps connected_pages onto connectedPages array in handleListAccounts (Spec 031)', async () => {
+  it('maps total_connected_pages onto totalConnectedPages array in handleListAccounts (Spec 031)', async () => {
     const page1Id = '22222222-3333-4444-8555-666666666601';
     const page2Id = '22222222-3333-4444-8555-666666666602';
     const mockDb = {
@@ -563,8 +563,8 @@ describe('Facebook OAuth Initiation & Callback Handlers (User Story 1 - T058)', 
             account_link: null,
             status: 'active',
             token_expires_at: new Date(Date.now() + 86400 * 1000).toISOString(),
-            connected_pages_count: 2,
-            connected_pages: [
+            total_connected_pages_count: 2,
+            total_connected_pages: [
               {
                 id: page1Id,
                 pageName: 'Alpha Brand Page',
@@ -591,8 +591,8 @@ describe('Facebook OAuth Initiation & Callback Handlers (User Story 1 - T058)', 
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.accounts).toHaveLength(1);
-    expect(body.accounts[0].connectedPagesCount).toBe(2);
-    expect(body.accounts[0].connectedPages).toEqual([
+    expect(body.accounts[0].totalConnectedPagesCount).toBe(2);
+    expect(body.accounts[0].totalConnectedPages).toEqual([
       {
         id: page1Id,
         pageName: 'Alpha Brand Page',

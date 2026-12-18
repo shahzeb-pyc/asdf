@@ -145,6 +145,47 @@ process.env.SESSION_SECRET = TEST_SECRET;
     expect(dataQuery).not.toContain("sa.status = 'active' AND sa.token_expires_at < now()");
   });
 
+  it('counts DISTINCT pages in the SQL total (spec 344 owner decision)', async () => {
+    const seenSql: string[] = [];
+    const db = {
+      query: vi.fn().mockImplementation((sql: string) => {
+        seenSql.push(sql);
+        if (sql.includes('FROM workspaces')) {
+          return Promise.resolve([{ id: 'ws_123' }]);
+        }
+        if (sql.includes('SELECT COUNT(*)')) {
+          return Promise.resolve([{ total: 0 }]);
+        }
+        return Promise.resolve([]);
+      }),
+    } as unknown as DatabaseClient;
+
+    const req = new NextRequest(
+      'http://localhost:3000/api/tenant/acme/accounts',
+      { headers: { cookie: validSessionCookie } }
+    );
+    const res = await handleListAccounts(req, 'acme', db);
+    expect(res.status).toBe(200);
+    const dataQuery = seenSql.find(
+      (sql) => sql.includes('FROM social_accounts sa') && sql.includes('LIMIT')
+    );
+    expect(dataQuery).toBeDefined();
+    // Total = distinct Facebook pages, list deduped the same way;
+    // per-section counts remain copy counts.
+    expect(dataQuery).toContain(
+      'COUNT(DISTINCT COALESCE(d.external_destination_id, d.id::text))'
+    );
+    expect(dataQuery).toContain(
+      'DISTINCT ON (COALESCE(d2.external_destination_id, d2.id::text))'
+    );
+    expect(dataQuery).toContain(
+      "COUNT(d.id) FILTER (WHERE d.section = 'schedule')"
+    );
+    expect(dataQuery).toContain(
+      "COUNT(d.id) FILTER (WHERE d.section = 'mirror')"
+    );
+  });
+
   it('escapes ILIKE wildcards in the search term (N2)', async () => {
     const seenSql: string[] = [];
     const db = {
@@ -630,6 +671,7 @@ function supabaseFixture(): Record<string, FakeRow[]> {
   const destinations: FakeRow[] = [
     {
       id: 'bbbbbbbb-0000-4000-8000-000000000011',
+      external_destination_id: 'fb_page_alpha',
       account_id: accounts[0]?.id,
       workspace_id: SUPABASE_WS_ID,
       platform: 'facebook',
@@ -641,6 +683,7 @@ function supabaseFixture(): Record<string, FakeRow[]> {
     },
     {
       id: 'bbbbbbbb-0000-4000-8000-000000000012',
+      external_destination_id: 'fb_page_beta',
       account_id: accounts[0]?.id,
       workspace_id: SUPABASE_WS_ID,
       platform: 'facebook',
@@ -652,6 +695,7 @@ function supabaseFixture(): Record<string, FakeRow[]> {
     },
     {
       id: 'bbbbbbbb-0000-4000-8000-000000000013',
+      external_destination_id: 'fb_page_gamma',
       account_id: accounts[1]?.id,
       workspace_id: SUPABASE_WS_ID,
       platform: 'facebook',
@@ -663,6 +707,7 @@ function supabaseFixture(): Record<string, FakeRow[]> {
     },
     {
       id: 'bbbbbbbb-0000-4000-8000-000000000014',
+      external_destination_id: 'fb_page_delta',
       account_id: accounts[3]?.id,
       workspace_id: SUPABASE_WS_ID,
       platform: 'facebook',
@@ -674,6 +719,7 @@ function supabaseFixture(): Record<string, FakeRow[]> {
     },
     {
       id: 'bbbbbbbb-0000-4000-8000-000000000015',
+      external_destination_id: 'fb_page_epsilon',
       account_id: accounts[3]?.id,
       workspace_id: SUPABASE_WS_ID,
       platform: 'facebook',
@@ -685,6 +731,7 @@ function supabaseFixture(): Record<string, FakeRow[]> {
     },
     {
       id: 'bbbbbbbb-0000-4000-8000-000000000016',
+      external_destination_id: 'fb_page_zeta',
       account_id: accounts[3]?.id,
       workspace_id: SUPABASE_WS_ID,
       platform: 'facebook',
@@ -834,15 +881,17 @@ describe('Supabase (prod) path — DB-side paging (F3)', () => {
     expect(body.total).toBe(2);
   });
 
-  it('trims connectedPages to id + pageName (no page avatar URLs)', async () => {
+  it('trims totalConnectedPages to id + pageName (no page avatar URLs)', async () => {
     const { body } = await listAccounts('?page=1&limit=30');
     const sunrise = body.accounts.find(
       (a: { displayName: string }) => a.displayName === 'Sunrise Media'
     );
-    expect(sunrise.connectedPagesCount).toBe(2);
+    expect(sunrise.totalConnectedPagesCount).toBe(2);
     // Spec 342: Schedule-only count excludes the ADU copy.
     expect(sunrise.scheduleConnectedPagesCount).toBe(1);
-    expect(sunrise.connectedPages).toEqual([
+    // Spec 344: mirror-only count; total spans every section.
+    expect(sunrise.mirrorConnectedPagesCount).toBe(0);
+    expect(sunrise.totalConnectedPages).toEqual([
       { id: 'bbbbbbbb-0000-4000-8000-000000000011', pageName: 'Alpha Page' },
       { id: 'bbbbbbbb-0000-4000-8000-000000000012', pageName: 'Beta Page' },
     ]);
@@ -851,14 +900,63 @@ describe('Supabase (prod) path — DB-side paging (F3)', () => {
     );
     // Delta (active) + Zeta (disconnected but paused); Epsilon
     // (disconnected, not paused) is excluded.
-    expect(moonbeam.connectedPagesCount).toBe(2);
+    expect(moonbeam.totalConnectedPagesCount).toBe(2);
     expect(moonbeam.scheduleConnectedPagesCount).toBe(1);
-    expect(moonbeam.connectedPages.map((p: { pageName: string }) => p.pageName)).toEqual([
+    // Spec 344: Zeta is the mirror copy (paused counts as linked).
+    expect(moonbeam.mirrorConnectedPagesCount).toBe(1);
+    expect(moonbeam.totalConnectedPages.map((p: { pageName: string }) => p.pageName)).toEqual([
       'Delta Page',
       'Zeta Page',
     ]);
     // No page avatar URL anywhere in the payload.
     expect(JSON.stringify(body)).not.toContain('example.com');
+  });
+
+  it('counts DISTINCT pages in the total across sections (spec 344 owner decision)', async () => {
+    const store = supabaseFixture();
+    const comet = store.social_accounts.find(
+      (a) => a.display_name === 'Comet Works'
+    );
+    const dest = (overrides: Record<string, unknown>) => ({
+      account_id: comet?.id,
+      workspace_id: SUPABASE_WS_ID,
+      platform: 'facebook',
+      avatar_url: null,
+      status: 'active',
+      metadata: {},
+      ...overrides,
+    });
+    store.destinations.push(
+      // Same Facebook page copied into all three sections: counts
+      // once in the total, once in each per-section count.
+      dest({ id: 'bbbbbbbb-0000-4000-8000-000000000021', external_destination_id: 'fb_page_shared', name: 'Shared Page', section: 'schedule' }),
+      dest({ id: 'bbbbbbbb-0000-4000-8000-000000000022', external_destination_id: 'fb_page_shared', name: 'Shared Page', section: 'adu' }),
+      dest({ id: 'bbbbbbbb-0000-4000-8000-000000000023', external_destination_id: 'fb_page_shared', name: 'Shared Page', section: 'mirror' }),
+      // Distinct page whose Schedule copy is disconnected-not-paused
+      // (excluded copy) but whose ADU copy counts: page included once.
+      dest({ id: 'bbbbbbbb-0000-4000-8000-000000000024', external_destination_id: 'fb_page_solo', name: 'Solo Page', section: 'adu' }),
+      dest({ id: 'bbbbbbbb-0000-4000-8000-000000000025', external_destination_id: 'fb_page_solo', name: 'Solo Page', section: 'schedule', status: 'disconnected' }),
+      // Page whose only copies are disconnected-not-paused: excluded.
+      dest({ id: 'bbbbbbbb-0000-4000-8000-000000000026', external_destination_id: 'fb_page_gone', name: 'Gone Page', section: 'schedule', status: 'disconnected' }),
+      dest({ id: 'bbbbbbbb-0000-4000-8000-000000000027', external_destination_id: 'fb_page_gone', name: 'Gone Page', section: 'mirror', status: 'disconnected' }),
+      // Legacy NULL-section row: counts in the distinct total only.
+      dest({ id: 'bbbbbbbb-0000-4000-8000-000000000028', external_destination_id: 'fb_page_legacy', name: 'Legacy Page', section: null })
+    );
+    const { body } = await listAccounts('?page=1&limit=30', store);
+    const cometBody = body.accounts.find(
+      (a: { displayName: string }) => a.displayName === 'Comet Works'
+    );
+    // Shared + Solo + Legacy = 3 distinct pages (not 6 counted copies).
+    expect(cometBody.totalConnectedPagesCount).toBe(3);
+    expect(cometBody.totalConnectedPages).toHaveLength(3);
+    expect(
+      cometBody.totalConnectedPages.map(
+        (pg: { pageName: string }) => pg.pageName
+      )
+    ).toEqual(['Legacy Page', 'Shared Page', 'Solo Page']);
+    // Per-section counts stay copy counts.
+    expect(cometBody.scheduleConnectedPagesCount).toBe(1);
+    expect(cometBody.mirrorConnectedPagesCount).toBe(1);
   });
 
   it('skips the lapse-sync UPDATE when nothing is lapsed', async () => {
@@ -886,7 +984,7 @@ describe('Supabase (prod) path — DB-side paging (F3)', () => {
       (a: { displayName: string }) => a.displayName === 'Moonlight Pages'
     );
     expect(moonlight.status).toBe('expired');
-    expect(moonlight.connectedPagesCount).toBe(1);
+    expect(moonlight.totalConnectedPagesCount).toBe(1);
   });
 
   it('matches the JS predicate model (filterAndSortAccounts) on the same rows', async () => {

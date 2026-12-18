@@ -44,7 +44,7 @@ export const ThreadsAccountViewSchema = z.object({
   /**
    * Destinations linked to this account (Threads: the profile
    * itself, normally 1). Facebook's list returns
-   * connectedPagesCount; Threads returns this instead — the
+   * totalConnectedPagesCount; Threads returns this instead — the
    * disconnect dialog shows it.
    */
   connectedDestinationsCount: z.number().int().nonnegative().default(0),

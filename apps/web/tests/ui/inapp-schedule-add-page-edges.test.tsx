@@ -46,7 +46,7 @@ const sarahAccount: FacebookAccountItem = {
   displayName: 'Sarah Connor',
   profilePictureUrl: null,
   status: 'active',
-  connectedPagesCount: 1,
+  totalConnectedPagesCount: 1,
   createdAt: '2026-10-01T00:00:00.000Z',
   updatedAt: '2026-10-01T00:00:00.000Z',
 };
@@ -57,7 +57,7 @@ const johnAccount: FacebookAccountItem = {
   displayName: 'John Doe',
   profilePictureUrl: null,
   status: 'active',
-  connectedPagesCount: 1,
+  totalConnectedPagesCount: 1,
   createdAt: '2026-09-15T00:00:00.000Z',
   updatedAt: '2026-09-15T00:00:00.000Z',
 };
@@ -68,7 +68,7 @@ const errorAccount: FacebookAccountItem = {
   displayName: 'Broken Account',
   profilePictureUrl: null,
   status: 'disconnected',
-  connectedPagesCount: 0,
+  totalConnectedPagesCount: 0,
   createdAt: '2026-09-01T00:00:00.000Z',
   updatedAt: '2026-09-01T00:00:00.000Z',
 };

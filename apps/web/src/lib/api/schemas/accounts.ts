@@ -11,7 +11,7 @@ import { PlatformSchema } from './common';
  * `tests/api/facebook-pages.test.ts` / `multi-account-oauth.test.ts`.
  *
  * Passthrough choices: none. Every nested object here
- * (`connectedPages`, `destinations`) is rendered by the UI, so all of
+ * (`totalConnectedPages`, `destinations`) is rendered by the UI, so all of
  * them are strict.
  */
 
@@ -42,10 +42,15 @@ export const FacebookAccountViewSchema = z.object({
     .regex(/^[A-Za-z0-9_-]{1,64}$/)
     .nullable()
     .optional(),
-  connectedPagesCount: z.number().int().nonnegative(),
+  // Spec 344: DISTINCT pages across every section (same page in
+  // several sections counts once) — disconnect warning only;
+  // section surfaces use their per-section count.
+  totalConnectedPagesCount: z.number().int().nonnegative(),
   // Spec 342: Schedule-section-only linked count (optional for old payloads).
   scheduleConnectedPagesCount: z.number().int().nonnegative().optional(),
-  connectedPages: z.array(FacebookAccountLinkedPageSchema).optional(),
+  // Spec 344: Auto Repost (mirror)-section-only linked count.
+  mirrorConnectedPagesCount: z.number().int().nonnegative().optional(),
+  totalConnectedPages: z.array(FacebookAccountLinkedPageSchema).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

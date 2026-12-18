@@ -274,7 +274,7 @@ describe('Facebook Pages UI Suite (Spec 032)', () => {
     displayName: 'Sarah Connor',
     profilePictureUrl: 'https://graph.facebook.com/v26.0/u1/picture',
     status: 'active',
-    connectedPagesCount: 2,
+    totalConnectedPagesCount: 2,
     scheduleConnectedPagesCount: 2,
     createdAt: '2026-10-01T00:00:00.000Z',
   };
@@ -285,7 +285,7 @@ describe('Facebook Pages UI Suite (Spec 032)', () => {
     displayName: 'John Doe',
     profilePictureUrl: null,
     status: 'expired',
-    connectedPagesCount: 1,
+    totalConnectedPagesCount: 1,
     createdAt: '2026-09-15T00:00:00.000Z',
   };
 

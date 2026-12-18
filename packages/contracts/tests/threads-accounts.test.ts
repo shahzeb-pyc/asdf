@@ -23,8 +23,8 @@ describe('Threads accounts contracts', () => {
     const parsed = ThreadsAccountViewSchema.safeParse(account);
     expect(parsed.success).toBe(true);
     if (parsed.success) {
-      expect(parsed.data).not.toHaveProperty('connectedPagesCount');
-      expect(parsed.data).not.toHaveProperty('connectedPages');
+      expect(parsed.data).not.toHaveProperty('totalConnectedPagesCount');
+      expect(parsed.data).not.toHaveProperty('totalConnectedPages');
     }
   });
 

@@ -61,8 +61,8 @@ export const CONNECTED_ACCOUNT = {
   accountLink: null,
   status: 'active',
   tokenExpiresAt: '2027-01-01T00:00:00.000Z',
-  connectedPagesCount: 1,
-  connectedPages: [],
+  totalConnectedPagesCount: 1,
+  totalConnectedPages: [],
   createdAt: '2026-10-01T00:00:00.000Z',
   updatedAt: '2026-10-01T00:00:00.000Z',
 } as const;
