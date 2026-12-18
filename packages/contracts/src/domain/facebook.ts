@@ -57,9 +57,12 @@ export const FacebookAccountViewSchema = z.object({
    */
   externalReference: ExternalReferenceSchema.nullable().default(null),
   /**
-   * Spec 344: linked pages across EVERY section (schedule/adu/mirror).
-   * Only surfaces whose copy means the total (disconnect warning) may
-   * show this; section surfaces use their per-section count below.
+   * Spec 344: DISTINCT linked Facebook pages across EVERY section
+   * (schedule/adu/mirror) — the same page in several sections counts
+   * once (owner decision 2026-12-18). Only surfaces whose copy means
+   * the total (disconnect warning) may show this; section surfaces
+   * use their per-section count below. `totalConnectedPages` is the
+   * deduped list behind it; count always equals its length.
    */
   totalConnectedPagesCount: z.number().int().nonnegative().default(0),
   /** Spec 342: pages linked in In-App Schedule only (section='schedule'). */

@@ -42,7 +42,8 @@ export const FacebookAccountViewSchema = z.object({
     .regex(/^[A-Za-z0-9_-]{1,64}$/)
     .nullable()
     .optional(),
-  // Spec 344: total across every section — disconnect warning only;
+  // Spec 344: DISTINCT pages across every section (same page in
+  // several sections counts once) — disconnect warning only;
   // section surfaces use their per-section count.
   totalConnectedPagesCount: z.number().int().nonnegative(),
   // Spec 342: Schedule-section-only linked count (optional for old payloads).
