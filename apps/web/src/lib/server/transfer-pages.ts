@@ -503,7 +503,9 @@ function pageResult(
     profilePictureUrl: first?.avatarUrl ?? null,
     sections:
       sections ??
-      [...new Set(work.copies.map((copy) => copy.section))].sort(),
+      [...new Set(work.copies.map((copy) => copy.section))].sort((a, b) =>
+        a.localeCompare(b)
+      ),
     reason,
   };
 }
