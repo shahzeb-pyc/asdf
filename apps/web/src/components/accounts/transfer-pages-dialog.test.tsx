@@ -134,10 +134,9 @@ describe('TransferPagesDialog (spec 350)', () => {
     fireEvent.click(await screen.findByTestId(`transfer-account-${TGT}`));
     fireEvent.click(screen.getByTestId('transfer-submit-btn'));
     expect(
-      await screen.findByText(
-        'This page is already added under Jordan Lee'
-      )
+      await screen.findByText('This page is added more than once')
     ).toBeTruthy();
+    expect(screen.getByText(/duplicate copies/)).toBeTruthy();
     expect(screen.getByText(/Nothing was moved/)).toBeTruthy();
     expect(apiPost).toHaveBeenCalledWith(
       `/api/tenant/acme/pages/${DEST}/transfer`,

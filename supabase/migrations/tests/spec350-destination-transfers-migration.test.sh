@@ -38,6 +38,7 @@ USR='11111111-1111-4111-a111-111111111111'
 SRC='33333333-3333-4333-8333-333333333333'
 TGT='44444444-4444-4444-8444-444444444444'
 EXP='55555555-5555-4555-8555-555555555555'
+OTHER='66666666-6666-4666-8666-666666666666'
 PAGE_JSON='{"encryptedPageToken":"cipher-new","pageName":"Moved Page","avatarUrl":"https://example.com/a.jpg","refreshAvatar":true,"category":"News","tasks":["CREATE_CONTENT","MANAGE"],"currentFollowers":900}'
 
 note "rebuilding scratch cluster in $BASE"
@@ -73,7 +74,8 @@ CREATE TABLE public.social_accounts (
 INSERT INTO public.social_accounts (id, workspace_id, platform, status) VALUES
   ('$SRC', '$WS', 'facebook', 'active'),
   ('$TGT', '$WS', 'facebook', 'active'),
-  ('$EXP', '$WS', 'facebook', 'expired');
+  ('$EXP', '$WS', 'facebook', 'expired'),
+  ('$OTHER', '$WS', 'facebook', 'active');
 CREATE TABLE public.destinations (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   workspace_id uuid NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
@@ -179,6 +181,21 @@ SQL
 assert_eq "conflict blocks whole page" "$(transfer 1002 "$TGT" key-1002-a)" "conflict_existing_copy:0:adu,schedule"
 assert_eq "conflict moved nothing" \
   "$(q spec350 "SELECT count(*) FROM destinations WHERE external_destination_id='1002' AND account_id='$SRC'")" "2"
+
+# Page 1009: duplicate schedule copies under two NON-target accounts
+# (page re-added under a second account), transferred to a third.
+# Must block with the named reason, not die on the unique index.
+psql_nb spec350 <<SQL
+INSERT INTO public.destinations (workspace_id, account_id, platform, external_destination_id, section, name, status, metadata) VALUES
+  ('$WS', '$SRC', 'facebook', '1009', 'schedule', 'Dup Elsewhere', 'active', '{}'),
+  ('$WS', '$OTHER', 'facebook', '1009', 'schedule', 'Dup Elsewhere', 'active', '{}'),
+  ('$WS', '$SRC', 'facebook', '1009', 'adu', 'Dup Elsewhere', 'active', '{}');
+SQL
+assert_eq "duplicate copies elsewhere block whole page" "$(transfer 1009 "$TGT" key-1009-a)" "conflict_existing_copy:0:adu,schedule"
+assert_eq "duplicate-elsewhere conflict moved nothing" \
+  "$(q spec350 "SELECT count(*) FROM destinations WHERE external_destination_id='1009' AND account_id='$TGT'")" "0"
+assert_eq "duplicate copies stay where they were" \
+  "$(q spec350 "SELECT count(*) FROM destinations WHERE external_destination_id='1009' AND account_id IN ('$SRC', '$OTHER')")" "3"
 
 # Page 1003: queue publishing. Page 1004: ADU job publishing.
 psql_nb spec350 <<SQL

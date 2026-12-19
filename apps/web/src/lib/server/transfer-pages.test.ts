@@ -11,6 +11,7 @@ const KEY = 'a'.repeat(64);
 const WS = '22222222-2222-4222-8222-222222222222';
 const OTHER_WS = '99999999-9999-4999-8999-999999999999';
 const SRC = '33333333-3333-4333-8333-333333333333';
+const OTHER = '55555555-5555-4555-8555-555555555555';
 const TGT = '44444444-4444-4444-8444-444444444444';
 const USER = '11111111-1111-4111-a111-111111111111';
 const DEST1 = 'a0000000-0000-4000-8000-000000000001';
@@ -262,6 +263,86 @@ describe('transfer-pages service (spec 350)', () => {
       });
       expect(result.reason).toBe(reason);
     }
+  });
+
+  it('blocks duplicate same-section copies under two non-target accounts', async () => {
+    // Page re-added under a second account: two schedule copies, neither
+    // on the target. Moving both would collide — block, move nothing,
+    // and never reach the RPC.
+    const state = baseState({
+      copies: [
+        copyRow(),
+        copyRow({
+          id: 'a0000000-0000-4000-8000-000000000009',
+          account_id: OTHER,
+        }),
+        copyRow({
+          id: 'a0000000-0000-4000-8000-000000000010',
+          section: 'adu',
+        }),
+      ],
+    });
+    const { result } = await transferSinglePage(ctx(state), {
+      destinationId: DEST1,
+      targetAccountId: TGT,
+      idempotencyKey: 'key-dup1',
+    });
+    expect(result.reason).toBe('conflict_existing_copy');
+    expect(state.rpcCalls).toHaveLength(0);
+  });
+
+  it('bulk moves other pages around a duplicate-copy page', async () => {
+    const state = baseState({
+      copies: [
+        copyRow(),
+        copyRow({
+          id: 'a0000000-0000-4000-8000-000000000002',
+          external_destination_id: '1002',
+          name: 'Dup Page',
+        }),
+        copyRow({
+          id: 'a0000000-0000-4000-8000-000000000003',
+          external_destination_id: '1002',
+          name: 'Dup Page',
+          account_id: OTHER,
+        }),
+        copyRow({
+          id: 'a0000000-0000-4000-8000-000000000004',
+          external_destination_id: '1003',
+          name: 'Third Page',
+        }),
+      ],
+    });
+    const graphPage = (id: string, name: string) => ({
+      id,
+      name,
+      tasks: ['MANAGE'],
+      access_token: `page-token-${id}`,
+    });
+    const { results } = await transferAccountPages(
+      ctx(state, {
+        fetchGraphPages: async () => ({
+          pages: [
+            graphPage('1001', 'Demo Page'),
+            graphPage('1002', 'Dup Page'),
+            graphPage('1003', 'Third Page'),
+          ],
+          truncated: false,
+          partial: false,
+        }),
+      }),
+      {
+        sourceAccountId: SRC,
+        targetAccountId: TGT,
+        idempotencyKey: 'key-bulk-dup',
+      }
+    );
+    expect(results.map((r) => [r.externalPageId, r.reason])).toEqual([
+      ['1001', 'transferred'],
+      ['1002', 'conflict_existing_copy'],
+      ['1003', 'transferred'],
+    ]);
+    expect(state.rpcCalls).toHaveLength(2);
   });
 
   it('blocks reactivation over the page cap and registers usage under it', async () => {

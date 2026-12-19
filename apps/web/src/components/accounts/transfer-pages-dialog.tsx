@@ -76,8 +76,9 @@ export function transferReasonCopy(
       };
     case 'conflict_existing_copy':
       return {
-        title: `This page is already added under ${targetAccountName}`,
-        detail: 'Remove that copy first, then transfer again. Nothing was moved.',
+        title: 'This page is added more than once',
+        detail:
+          'It has duplicate copies under different accounts. Remove the extra copy first, then transfer again. Nothing was moved.',
       };
     case 'not_on_target_account':
       return {

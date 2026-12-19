@@ -162,9 +162,13 @@ BEGIN
     RETURN;
   END IF;
 
-  -- Conflict: a section has one copy on the target and another copy
-  -- elsewhere. Moving would collide on the unique index and merging
-  -- two queues is out of scope — block, move nothing.
+  -- Conflict: a section has more than one copy of the page, under any
+  -- accounts — one already on the target plus another elsewhere, or
+  -- duplicates under two non-target accounts (page re-added under a
+  -- second account). Moving would collide on the unique index and
+  -- merging two queues is out of scope — block, move nothing. A
+  -- section with a single copy is fine wherever it sits, including
+  -- already on the target.
   SELECT EXISTS (
     SELECT 1
       FROM public.destinations d
@@ -173,8 +177,7 @@ BEGIN
        AND d.external_destination_id = p_external_page_id
        AND d.section IN ('schedule', 'adu', 'mirror')
      GROUP BY d.section
-    HAVING bool_or(d.account_id = p_target_account_id)
-       AND bool_or(d.account_id <> p_target_account_id)
+    HAVING count(*) > 1
   ) INTO v_conflict;
   IF v_conflict THEN
     reason := 'conflict_existing_copy';

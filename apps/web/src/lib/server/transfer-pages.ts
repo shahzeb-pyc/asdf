@@ -673,16 +673,19 @@ async function transferPages(
 
     // Known blocks are decided before any usage registration, so a
     // refused page never leaves a usage row behind. The RPC
-    // re-checks both under row locks for races.
-    const sectionsOnTarget = new Set(
-      work.copies
-        .filter((copy) => copy.accountId === targetAccountId)
-        .map((copy) => copy.section)
-    );
-    const hasConflict = work.copies.some(
-      (copy) =>
-        copy.accountId !== targetAccountId &&
-        sectionsOnTarget.has(copy.section)
+    // re-checks both under row locks for races. Conflict is any
+    // section with more than one copy, under any accounts — on the
+    // target plus elsewhere, or duplicates under two non-target
+    // accounts; a single copy is fine wherever it sits.
+    const copiesPerSection = new Map<string, number>();
+    for (const copy of work.copies) {
+      copiesPerSection.set(
+        copy.section,
+        (copiesPerSection.get(copy.section) ?? 0) + 1
+      );
+    }
+    const hasConflict = [...copiesPerSection.values()].some(
+      (count) => count > 1
     );
     if (hasConflict) {
       results.push(pageResult(work, 'conflict_existing_copy'));
