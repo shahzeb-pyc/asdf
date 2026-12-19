@@ -435,3 +435,98 @@ describe('spec 342 bulk Add Page flow', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 });
+
+describe('spec 347 unknown followers', () => {
+  const mixedPages = [
+    {
+      fbPageId: 'u1',
+      pageName: 'Unknown One',
+      profilePictureUrl: null,
+      category: 'Tech',
+      currentFollowers: null,
+      followersCount: null,
+      tasks: [],
+      isImported: false,
+    },
+    {
+      fbPageId: 'z1',
+      pageName: 'Zero Page',
+      profilePictureUrl: null,
+      category: 'Tech',
+      currentFollowers: 0,
+      followersCount: 0,
+      tasks: [],
+      isImported: false,
+    },
+    {
+      fbPageId: 'k1',
+      pageName: 'Known Page',
+      profilePictureUrl: null,
+      category: 'Media',
+      currentFollowers: 50,
+      followersCount: 50,
+      tasks: [],
+      isImported: false,
+    },
+    {
+      fbPageId: 'u2',
+      pageName: 'Unknown Two',
+      profilePictureUrl: null,
+      category: 'Media',
+      currentFollowers: null,
+      followersCount: null,
+      tasks: [],
+      isImported: false,
+    },
+  ];
+
+  it('toBulkRows passes unknown through as null, real 0 stays 0', () => {
+    const rows = toBulkRows(accountA, mixedPages);
+    expect(rows.map((r) => r.followers)).toEqual([null, 0, 50, null]);
+  });
+
+  it('sort: unknown last in both directions, known order, stable ties', () => {
+    const rows = toBulkRows(accountA, mixedPages);
+    expect(
+      sortBulkRows(rows, 'Highest first').map((r) => r.pageName)
+    ).toEqual(['Known Page', 'Zero Page', 'Unknown One', 'Unknown Two']);
+    expect(
+      sortBulkRows(rows, 'Lowest first').map((r) => r.pageName)
+    ).toEqual(['Zero Page', 'Known Page', 'Unknown One', 'Unknown Two']);
+    expect(sortBulkRows(rows, 'Default order')).toBe(rows);
+  });
+
+  it('row copy: unknown shows category only, real 0 shows 0 followers', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (String(url).includes('/pages/discover')) {
+        return jsonResponse(discoverBody(accountA, mixedPages));
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    global.fetch = fetchMock as unknown as typeof fetch;
+    render(
+      <AddPageModal
+        subdomain="acme"
+        open={true}
+        onOpenChange={vi.fn()}
+        accounts={[accountA]}
+        capRemaining={10}
+        onSuccess={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByTestId('select-all-accounts-btn'));
+    fireEvent.click(screen.getByTestId('accounts-next-btn'));
+    await screen.findByTestId('discovered-pages-list');
+    const unknownRow = screen.getByTestId(
+      `discovered-page-row-${accountA.id}-u1`
+    );
+    expect(unknownRow.textContent).toContain('Tech');
+    expect(unknownRow.textContent).not.toContain('followers');
+    const zeroRow = screen.getByTestId(`discovered-page-row-${accountA.id}-z1`);
+    expect(zeroRow.textContent).toContain('0 followers');
+    const knownRow = screen.getByTestId(
+      `discovered-page-row-${accountA.id}-k1`
+    );
+    expect(knownRow.textContent).toContain('50 followers');
+  });
+});

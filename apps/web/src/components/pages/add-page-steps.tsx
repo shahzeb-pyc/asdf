@@ -701,8 +701,13 @@ export function BulkSelectPagesStep({
                       {row.pageName}
                     </span>
                     <span className="mt-0.5 block truncate text-metadata text-ink-sub">
-                      {row.category || 'Facebook Page'} •{' '}
-                      {row.followers.toLocaleString('en-US')} followers
+                      {row.category || 'Facebook Page'}
+                      {row.followers !== null && (
+                        <>
+                          {' • '}
+                          {row.followers.toLocaleString('en-US')} followers
+                        </>
+                      )}
                       {suffix ? ` · Page ID ${suffix}` : ''}
                     </span>
                     <span className="mt-0.5 block truncate text-metadata text-ink-sub">
