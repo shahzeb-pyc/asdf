@@ -5,6 +5,12 @@ import {
   CreateFolderRequestSchema,
   UpdateFolderRequestSchema,
   MediaFolderSchema,
+  FolderChildrenQuerySchema,
+  FolderChildrenResponseSchema,
+  FolderPathsRequestSchema,
+  FolderPathsResponseSchema,
+  FolderImpactResponseSchema,
+  MAX_FOLDER_PATH_LOOKUPS,
   MediaListQuerySchema,
   UpdateMediaItemRequestSchema,
   DeleteMediaItemResponseSchema,
@@ -143,6 +149,60 @@ describe('Media Domain Contracts', () => {
         deletedItemsCount: 42,
       });
       expect(res.success).toBe(true);
+    });
+
+    it('validates children-only listing query and response (spec 351)', () => {
+      expect(FolderChildrenQuerySchema.safeParse({}).success).toBe(true);
+      expect(
+        FolderChildrenQuerySchema.safeParse({
+          parentId: '22222222-2222-4222-a222-222222222222',
+        }).success
+      ).toBe(true);
+      expect(
+        FolderChildrenQuerySchema.safeParse({ parentId: 'not-a-uuid' })
+          .success
+      ).toBe(false);
+      const res = FolderChildrenResponseSchema.safeParse({
+        folders: [],
+        parentId: null,
+        unorganizedCount: 0,
+      });
+      expect(res.success).toBe(true);
+    });
+
+    it('bounds folder path lookups and validates path + impact shapes (spec 351)', () => {
+      const id = '22222222-2222-4222-a222-222222222222';
+      expect(
+        FolderPathsRequestSchema.safeParse({ folderIds: [id] }).success
+      ).toBe(true);
+      expect(
+        FolderPathsRequestSchema.safeParse({ folderIds: [] }).success
+      ).toBe(false);
+      expect(
+        FolderPathsRequestSchema.safeParse({
+          folderIds: Array.from(
+            { length: MAX_FOLDER_PATH_LOOKUPS + 1 },
+            () => id
+          ),
+        }).success
+      ).toBe(false);
+      expect(
+        FolderPathsResponseSchema.safeParse({
+          paths: [
+            {
+              folderId: id,
+              path: [{ id, parentId: null, name: 'Root Folder' }],
+            },
+          ],
+        }).success
+      ).toBe(true);
+      expect(
+        FolderImpactResponseSchema.safeParse({
+          folderId: id,
+          subfolderCount: 3,
+          totalMediaCount: 14,
+        }).success
+      ).toBe(true);
     });
   });
 
