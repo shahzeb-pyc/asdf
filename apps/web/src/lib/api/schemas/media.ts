@@ -62,7 +62,7 @@ export const BatchMediaResponseSchema = z.object({
 });
 export type BatchMediaResponse = z.infer<typeof BatchMediaResponseSchema>;
 
-/** Folders. */
+/** Folders (children-only listing, paths, impact — spec 351). */
 
 export const MediaFolderSchema = z.object({
   id: z.string().uuid(),
@@ -76,11 +76,40 @@ export const MediaFolderSchema = z.object({
 });
 export type MediaFolder = z.infer<typeof MediaFolderSchema>;
 
-export const FolderListResponseSchema = z.object({
+export const FolderChildrenResponseSchema = z.object({
   folders: z.array(MediaFolderSchema),
+  parentId: z.string().uuid().nullable(),
   unorganizedCount: z.number().int().nonnegative(),
 });
-export type FolderListResponse = z.infer<typeof FolderListResponseSchema>;
+export type FolderChildrenResponse = z.infer<
+  typeof FolderChildrenResponseSchema
+>;
+
+export const FolderPathEntrySchema = z.object({
+  id: z.string().uuid(),
+  parentId: z.string().uuid().nullable(),
+  name: z.string().min(1),
+});
+export type FolderPathEntry = z.infer<typeof FolderPathEntrySchema>;
+
+export const FolderPathsResponseSchema = z.object({
+  paths: z.array(
+    z.object({
+      folderId: z.string().uuid(),
+      path: z.array(FolderPathEntrySchema),
+    })
+  ),
+});
+export type FolderPathsResponse = z.infer<typeof FolderPathsResponseSchema>;
+
+export const FolderImpactResponseSchema = z.object({
+  folderId: z.string().uuid(),
+  subfolderCount: z.number().int().min(0),
+  totalMediaCount: z.number().int().min(0),
+});
+export type FolderImpactResponse = z.infer<
+  typeof FolderImpactResponseSchema
+>;
 
 export const DeleteFolderResponseSchema = z.object({
   success: z.literal(true),

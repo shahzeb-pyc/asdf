@@ -120,7 +120,8 @@ function addButton() {
 beforeEach(() => {
   vi.clearAllMocks();
   apiGet.mockImplementation(async (path: string) => {
-    if (path.includes('/media/folders')) return { folders: [] };
+    if (path.includes('/media/folders'))
+      return { folders: [], parentId: null, unorganizedCount: 0 };
     if (path.includes('/media')) return { items: [] };
     return {};
   });

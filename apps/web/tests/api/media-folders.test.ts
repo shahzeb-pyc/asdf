@@ -9,6 +9,8 @@ import {
   handleUpdateFolder,
   handleDeleteFolder,
 } from '../../src/app/api/tenant/[subdomain]/media/folders/[folderId]/route';
+import { handleFolderPaths } from '../../src/app/api/tenant/[subdomain]/media/folders/paths/route';
+import { handleFolderImpact } from '../../src/app/api/tenant/[subdomain]/media/folders/[folderId]/impact/route';
 import { MockStorageProvider } from '../helpers/mock-storage';
 import type { DatabaseClient, IStorageService } from '@fbuploadpro/contracts';
 
@@ -39,17 +41,44 @@ describe('Nested Media Folders CRUD, Reparenting & Cascading Deletion', () => {
     validSessionCookie = `fbup_session=${token}`;
   });
 
-  describe('List Folders (GET /api/tenant/[subdomain]/media/folders)', () => {
+  describe('List Folder Children (GET /api/tenant/[subdomain]/media/folders)', () => {
     it('rejects unauthenticated requests with 401 Unauthorized', async () => {
       const req = new NextRequest('http://localhost:3000/api/tenant/acme/media/folders');
       const res = await handleListFolders(req, 'acme');
       expect(res.status).toBe(401);
     });
 
-    it('returns folders with parentId, itemCount, subfolderCount, and unorganizedCount', async () => {
+    it('rejects a non-UUID parentId with 400 instead of scanning', async () => {
+      const req = new NextRequest(
+        'http://localhost:3000/api/tenant/acme/media/folders?parentId=not-a-folder',
+        { headers: { cookie: validSessionCookie } }
+      );
+      const res = await handleListFolders(req, 'acme');
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toBe('INVALID_QUERY');
+    });
+
+    it('returns only the requested level with counts and unorganizedCount', async () => {
+      const queries: Array<{ sql: string; params: unknown[] }> = [];
       const mockDb: Partial<DatabaseClient> = {
-        query: vi.fn().mockImplementation((sql: string) => {
-          if (sql.includes('FROM media_folders')) {
+        query: vi.fn().mockImplementation((sql: string, params: unknown[] = []) => {
+          queries.push({ sql, params });
+          if (sql.includes('WITH children AS')) {
+            const parentId = params[1] as string | null;
+            if (parentId === folderId) {
+              return Promise.resolve([
+                {
+                  id: childFolderId,
+                  user_id: userId,
+                  parent_id: folderId,
+                  name: 'Week 1 Reels',
+                  item_count: 4,
+                  subfolder_count: 0,
+                  created_at: new Date('2026-10-08T10:00:00Z'),
+                  updated_at: new Date('2026-10-08T10:00:00Z'),
+                },
+              ]);
+            }
             return Promise.resolve([
               {
                 id: folderId,
@@ -57,19 +86,9 @@ describe('Nested Media Folders CRUD, Reparenting & Cascading Deletion', () => {
                 parent_id: null,
                 name: 'Spring Campaigns',
                 item_count: 8,
-                subfolder_count: 2,
+                subfolder_count: 1,
                 created_at: new Date('2026-10-07T10:00:00Z'),
                 updated_at: new Date('2026-10-07T10:00:00Z'),
-              },
-              {
-                id: childFolderId,
-                user_id: userId,
-                parent_id: folderId,
-                name: 'Week 1 Reels',
-                item_count: 4,
-                subfolder_count: 0,
-                created_at: new Date('2026-10-08T10:00:00Z'),
-                updated_at: new Date('2026-10-08T10:00:00Z'),
               },
             ]);
           }
@@ -80,72 +99,95 @@ describe('Nested Media Folders CRUD, Reparenting & Cascading Deletion', () => {
         }),
       };
 
-      const req = new NextRequest('http://localhost:3000/api/tenant/acme/media/folders', {
+      const rootReq = new NextRequest('http://localhost:3000/api/tenant/acme/media/folders', {
         headers: { cookie: validSessionCookie },
       });
-      const res = await handleListFolders(req, 'acme', mockDb as DatabaseClient);
+      const rootRes = await handleListFolders(rootReq, 'acme', mockDb as DatabaseClient);
+      expect(rootRes.status).toBe(200);
+      const root = await rootRes.json();
+      expect(root.parentId).toBeNull();
+      expect(root.folders).toHaveLength(1);
+      expect(root.folders[0]).toMatchObject({
+        id: folderId,
+        name: 'Spring Campaigns',
+        parentId: null,
+        itemCount: 8,
+        subfolderCount: 1,
+      });
+      expect(root.unorganizedCount).toBe(3);
 
-      expect(res.status).toBe(200);
-      const data = await res.json();
-      expect(data.folders).toHaveLength(2);
-      expect(data.folders[0].name).toBe('Spring Campaigns');
-      expect(data.folders[0].parentId).toBeNull();
-      expect(data.folders[0].itemCount).toBe(8);
-      expect(data.folders[0].subfolderCount).toBe(2);
-      expect(data.folders[1].parentId).toBe(folderId);
-      expect(data.unorganizedCount).toBe(3);
+      const childReq = new NextRequest(
+        `http://localhost:3000/api/tenant/acme/media/folders?parentId=${folderId}`,
+        { headers: { cookie: validSessionCookie } }
+      );
+      const childRes = await handleListFolders(childReq, 'acme', mockDb as DatabaseClient);
+      expect(childRes.status).toBe(200);
+      const child = await childRes.json();
+      expect(child.parentId).toBe(folderId);
+      expect(child.folders).toHaveLength(1);
+      expect(child.folders[0]).toMatchObject({
+        id: childFolderId,
+        parentId: folderId,
+        itemCount: 4,
+        subfolderCount: 0,
+      });
+
+      // One grouped children query + one unorganized count per level;
+      // no whole-tree folder scan and no per-item tally paging.
+      expect(queries).toHaveLength(4);
+      expect(queries.filter((q) => q.sql.includes('WITH children AS'))).toHaveLength(2);
+      expect(queries.some((q) => /ORDER BY id\s+LIMIT/i.test(q.sql))).toBe(false);
     });
 
-    // Helper: a Supabase mock for the folders list handler that records
-    // every from()/select() call so tests can count DB requests.
+    // Supabase double for the children RPC + unorganized head count.
+    // It computes the same grouped counts the SQL function returns,
+    // while recording calls so tests can prove the request count is
+    // constant and no PostgREST paging/tally happens.
     function createListMock(
       folders: Array<Record<string, unknown>>,
       itemFolderIds: Array<string | null>
     ) {
+      const rpcCalls: Array<{ fn: string; args: Record<string, unknown> }> = [];
       const fromCalls: string[] = [];
       const selectCalls: Array<{ table: string; columns: unknown; options?: unknown }> = [];
       const mockSupabase = {
+        rpc: vi.fn(async (fn: string, args: Record<string, unknown>) => {
+          rpcCalls.push({ fn, args });
+          if (fn !== 'media_folder_children') {
+            return { data: null, error: { message: `unexpected rpc ${fn}` } };
+          }
+          const parentId = args.p_parent_id as string | null;
+          const children = folders
+            .filter((folder) => (folder.parent_id ?? null) === parentId)
+            .map((folder) => ({
+              ...folder,
+              item_count: itemFolderIds.filter((id) => id === folder.id).length,
+              subfolder_count: folders.filter(
+                (candidate) => candidate.parent_id === folder.id
+              ).length,
+            }));
+          return { data: children, error: null };
+        }),
         from: vi.fn((table: string) => {
           fromCalls.push(table);
-          if (table === 'media_folders') {
-            return {
-              select: vi.fn((columns: unknown, options?: unknown) => {
-                selectCalls.push({ table, columns, options });
-                // Chain mirrors the paged list query:
-                // .eq().order(name).order(id).range()
-                const page: any = {
-                  range: vi.fn().mockResolvedValue({ data: folders, error: null }),
-                };
-                page.order = vi.fn().mockReturnValue(page);
-                return {
-                  eq: vi.fn().mockReturnValue(page),
-                };
-              }),
-            };
-          }
-          if (table === 'media_items') {
-            return {
-              select: vi.fn((columns: unknown, options?: unknown) => {
-                selectCalls.push({ table, columns, options });
-                // Chain mirrors the paged tally query:
-                // .eq().order(id).range()
-                const page: any = {
-                  range: vi.fn().mockResolvedValue({
-                    data: itemFolderIds.map((folder_id) => ({ folder_id })),
-                    error: null,
-                  }),
-                };
-                page.order = vi.fn().mockReturnValue(page);
-                return {
-                  eq: vi.fn().mockReturnValue(page),
-                };
-              }),
-            };
-          }
-          return {};
+          return {
+            select: vi.fn((columns: unknown, options?: unknown) => {
+              selectCalls.push({ table, columns, options });
+              const chain: any = {
+                eq: vi.fn().mockReturnValue(null),
+                is: vi.fn().mockResolvedValue({
+                  data: null,
+                  count: itemFolderIds.filter((id) => id === null).length,
+                  error: null,
+                }),
+              };
+              chain.eq = vi.fn().mockReturnValue(chain);
+              return chain;
+            }),
+          };
         }),
       };
-      return { mockSupabase, fromCalls, selectCalls };
+      return { mockSupabase, rpcCalls, fromCalls, selectCalls };
     }
 
     function makeFolder(id: string, name: string, parent_id: string | null = null) {
@@ -159,14 +201,16 @@ describe('Nested Media Folders CRUD, Reparenting & Cascading Deletion', () => {
       };
     }
 
-    it('counts items with a single grouped media_items query (no per-folder counts)', async () => {
+    it('counts items in one grouped RPC plus one head count', async () => {
       const folders = [makeFolder(folderId, 'Campaigns')];
-      // 12 items in the folder, 5 unorganized
       const itemFolderIds: Array<string | null> = [
         ...Array<string>(12).fill(folderId),
         ...Array<null>(5).fill(null),
       ];
-      const { mockSupabase, fromCalls, selectCalls } = createListMock(folders, itemFolderIds);
+      const { mockSupabase, rpcCalls, fromCalls, selectCalls } = createListMock(
+        folders,
+        itemFolderIds
+      );
 
       const req = new NextRequest('http://localhost:3000/api/tenant/acme/media/folders', {
         headers: { cookie: validSessionCookie },
@@ -175,17 +219,24 @@ describe('Nested Media Folders CRUD, Reparenting & Cascading Deletion', () => {
 
       expect(res.status).toBe(200);
       const data = await res.json();
+      expect(data.parentId).toBeNull();
       expect(data.folders).toHaveLength(1);
       expect(data.folders[0].itemCount).toBe(12);
       expect(data.unorganizedCount).toBe(5);
-
-      // Exactly two DB requests total: folders list + one grouped items query
-      expect(fromCalls).toEqual(['media_folders', 'media_items']);
-      const itemSelects = selectCalls.filter((c) => c.table === 'media_items');
-      expect(itemSelects).toHaveLength(1);
-      expect(itemSelects[0].columns).toBe('folder_id');
-      // The old per-folder head-count pattern must not be used
-      expect(itemSelects[0].options).not.toEqual({ count: 'exact', head: true });
+      expect(rpcCalls).toEqual([
+        {
+          fn: 'media_folder_children',
+          args: { p_user_id: userId, p_parent_id: null },
+        },
+      ]);
+      expect(fromCalls).toEqual(['media_items']);
+      expect(selectCalls).toEqual([
+        {
+          table: 'media_items',
+          columns: 'id',
+          options: { count: 'exact', head: true },
+        },
+      ]);
     });
 
     it('issues a constant number of DB calls regardless of folder count', async () => {
@@ -193,10 +244,12 @@ describe('Nested Media Folders CRUD, Reparenting & Cascading Deletion', () => {
         const folders = Array.from({ length: folderCount }, (_, i) =>
           makeFolder(`11111111-1111-4111-a111-${String(i).padStart(12, '0')}`, `Folder ${i}`)
         );
-        // One item in the first folder (if any), two unorganized
         const itemFolderIds: Array<string | null> =
           folderCount > 0 ? [folders[0].id as string, null, null] : [null, null];
-        const { mockSupabase, fromCalls } = createListMock(folders, itemFolderIds);
+        const { mockSupabase, rpcCalls, fromCalls } = createListMock(
+          folders,
+          itemFolderIds
+        );
 
         const req = new NextRequest('http://localhost:3000/api/tenant/acme/media/folders', {
           headers: { cookie: validSessionCookie },
@@ -206,9 +259,8 @@ describe('Nested Media Folders CRUD, Reparenting & Cascading Deletion', () => {
         expect(res.status).toBe(200);
         const data = await res.json();
         expect(data.folders).toHaveLength(folderCount);
-        // Constant: 1 folders query + 1 grouped items query, independent of N
-        expect(fromCalls).toHaveLength(2);
-        expect(fromCalls.filter((t) => t === 'media_items')).toHaveLength(1);
+        expect(rpcCalls).toHaveLength(1);
+        expect(fromCalls).toEqual(['media_items']);
         if (folderCount > 0) {
           expect(data.folders[0].itemCount).toBe(1);
           expect(data.folders.slice(1).every((f: any) => f.itemCount === 0)).toBe(true);
@@ -217,7 +269,7 @@ describe('Nested Media Folders CRUD, Reparenting & Cascading Deletion', () => {
       }
     });
 
-    it('returns correct counts including zero-count and nested folders', async () => {
+    it('returns correct counts at root and nested levels, including empty folders', async () => {
       const emptyFolderId = '44444444-4444-4444-a444-444444444444';
       const folders = [
         makeFolder(folderId, 'Parent'),
@@ -237,26 +289,180 @@ describe('Nested Media Folders CRUD, Reparenting & Cascading Deletion', () => {
       ];
       const { mockSupabase } = createListMock(folders, itemFolderIds);
 
+      const rootReq = new NextRequest('http://localhost:3000/api/tenant/acme/media/folders', {
+        headers: { cookie: validSessionCookie },
+      });
+      const rootRes = await handleListFolders(rootReq, 'acme', mockSupabase as any);
+      expect(rootRes.status).toBe(200);
+      const root = await rootRes.json();
+      expect(root.folders.map((f: any) => f.id)).toEqual([folderId, emptyFolderId]);
+      const rootById = new Map<string, any>(
+        root.folders.map((f: any) => [f.id, f] as [string, any])
+      );
+      expect(rootById.get(folderId)).toMatchObject({
+        itemCount: 2,
+        subfolderCount: 1,
+        parentId: null,
+      });
+      expect(rootById.get(emptyFolderId)).toMatchObject({
+        itemCount: 0,
+        subfolderCount: 0,
+        parentId: null,
+      });
+      expect(root.unorganizedCount).toBe(4);
+
+      const childReq = new NextRequest(
+        `http://localhost:3000/api/tenant/acme/media/folders?parentId=${folderId}`,
+        { headers: { cookie: validSessionCookie } }
+      );
+      const childRes = await handleListFolders(childReq, 'acme', mockSupabase as any);
+      expect(childRes.status).toBe(200);
+      const child = await childRes.json();
+      expect(child.parentId).toBe(folderId);
+      expect(child.folders).toHaveLength(1);
+      expect(child.folders[0]).toMatchObject({
+        id: childFolderId,
+        itemCount: 3,
+        subfolderCount: 0,
+        parentId: folderId,
+      });
+    });
+
+    it('fails loud when the grouped-count RPC errors', async () => {
+      const mockSupabase = {
+        rpc: vi.fn().mockResolvedValue({
+          data: null,
+          error: { message: 'function unavailable' },
+        }),
+        from: vi.fn(() => ({
+          select: vi.fn(() => {
+            const chain: any = {
+              eq: vi.fn(),
+              is: vi.fn().mockResolvedValue({ data: null, count: 0, error: null }),
+            };
+            chain.eq.mockReturnValue(chain);
+            return chain;
+          }),
+        })),
+      };
       const req = new NextRequest('http://localhost:3000/api/tenant/acme/media/folders', {
         headers: { cookie: validSessionCookie },
       });
       const res = await handleListFolders(req, 'acme', mockSupabase as any);
+      expect(res.status).toBe(500);
+    });
+  });
 
-      expect(res.status).toBe(200);
-      const data = await res.json();
-      expect(data.folders).toHaveLength(3);
-      const byId = new Map<string, any>(
-        data.folders.map((f: any) => [f.id, f] as [string, any])
+  describe('Folder Paths and Impact (spec 351)', () => {
+    it('returns root-first ancestry and an empty path for an unknown folder', async () => {
+      const unknownFolderId = '99999999-9999-4999-a999-999999999999';
+      const mockDb: Partial<DatabaseClient> = {
+        query: vi.fn().mockImplementation((sql: string) => {
+          if (sql.includes('WITH RECURSIVE chain AS')) {
+            return Promise.resolve([
+              {
+                folder_id: childFolderId,
+                depth: 0,
+                id: childFolderId,
+                parent_id: folderId,
+                name: 'Week 1 Reels',
+              },
+              {
+                folder_id: childFolderId,
+                depth: 1,
+                id: folderId,
+                parent_id: null,
+                name: 'Spring Campaigns',
+              },
+            ]);
+          }
+          return Promise.resolve([]);
+        }),
+      };
+      const req = new NextRequest(
+        'http://localhost:3000/api/tenant/acme/media/folders/paths',
+        {
+          method: 'POST',
+          headers: { cookie: validSessionCookie },
+          body: JSON.stringify({ folderIds: [childFolderId, unknownFolderId] }),
+        }
       );
-      expect(byId.get(folderId)?.itemCount).toBe(2);
-      expect(byId.get(folderId)?.subfolderCount).toBe(1);
-      expect(byId.get(folderId)?.parentId).toBeNull();
-      expect(byId.get(childFolderId)?.itemCount).toBe(3);
-      expect(byId.get(childFolderId)?.subfolderCount).toBe(0);
-      expect(byId.get(childFolderId)?.parentId).toBe(folderId);
-      expect(byId.get(emptyFolderId)?.itemCount).toBe(0);
-      expect(byId.get(emptyFolderId)?.subfolderCount).toBe(0);
-      expect(data.unorganizedCount).toBe(4);
+      const res = await handleFolderPaths(req, 'acme', mockDb as DatabaseClient);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({
+        paths: [
+          {
+            folderId: childFolderId,
+            path: [
+              { id: folderId, parentId: null, name: 'Spring Campaigns' },
+              { id: childFolderId, parentId: folderId, name: 'Week 1 Reels' },
+            ],
+          },
+          { folderId: unknownFolderId, path: [] },
+        ],
+      });
+    });
+
+    it('rejects an invalid paths body', async () => {
+      const req = new NextRequest(
+        'http://localhost:3000/api/tenant/acme/media/folders/paths',
+        {
+          method: 'POST',
+          headers: { cookie: validSessionCookie },
+          body: JSON.stringify({ folderIds: [] }),
+        }
+      );
+      const res = await handleFolderPaths(req, 'acme');
+      expect(res.status).toBe(400);
+    });
+
+    it('returns exact recursive impact and 404 for a folder not owned', async () => {
+      const ownedDb: Partial<DatabaseClient> = {
+        query: vi.fn().mockResolvedValue([
+          { subfolder_count: 3, total_media_count: 14 },
+        ]),
+      };
+      const req = new NextRequest(
+        `http://localhost:3000/api/tenant/acme/media/folders/${folderId}/impact`,
+        { headers: { cookie: validSessionCookie } }
+      );
+      const res = await handleFolderImpact(
+        req,
+        'acme',
+        folderId,
+        ownedDb as DatabaseClient
+      );
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({
+        folderId,
+        subfolderCount: 3,
+        totalMediaCount: 14,
+      });
+
+      const missingDb: Partial<DatabaseClient> = {
+        query: vi.fn().mockResolvedValue([]),
+      };
+      const missingRes = await handleFolderImpact(
+        req,
+        'acme',
+        folderId,
+        missingDb as DatabaseClient
+      );
+      expect(missingRes.status).toBe(404);
+
+      // A non-UUID folderId answers the same 404 and never reaches
+      // the RPC's uuid parameter (which would surface as a 500).
+      const invalidDb: Partial<DatabaseClient> = {
+        query: vi.fn().mockResolvedValue([]),
+      };
+      const invalidRes = await handleFolderImpact(
+        req,
+        'acme',
+        'not-a-uuid',
+        invalidDb as DatabaseClient
+      );
+      expect(invalidRes.status).toBe(404);
+      expect(invalidDb.query).not.toHaveBeenCalled();
     });
   });
 
@@ -686,9 +892,17 @@ function createCappedSupabaseMock(
     let range: [number, number] | null = null;
     let limit: number | null = null;
     let isDelete = false;
+    let headCount = false;
     const chain: any = {
-      select: () => chain,
+      select: (_columns?: unknown, options?: { count?: string; head?: boolean }) => {
+        headCount = options?.count === 'exact' && options?.head === true;
+        return chain;
+      },
       eq: ((col: string, val: unknown) => {
+        eqs.push([col, val]);
+        return chain;
+      }) as (...args: never[]) => unknown,
+      is: ((col: string, val: unknown) => {
         eqs.push([col, val]);
         return chain;
       }) as (...args: never[]) => unknown,
@@ -735,6 +949,10 @@ function createCappedSupabaseMock(
           resolve({ data: null, error: null });
           return;
         }
+        if (headCount) {
+          resolve({ data: null, count: rows.length, error: null });
+          return;
+        }
         const page =
           range !== null
             ? rows.slice(range[0], range[1] + 1)
@@ -745,10 +963,37 @@ function createCappedSupabaseMock(
     return chain;
   }
 
-  return { from: (table: string) => builder(table) };
+  return {
+    from: (table: string) => builder(table),
+    rpc: async (fn: string, args: Record<string, unknown>) => {
+      if (fn !== 'media_folder_children') {
+        return { data: null, error: { message: `unexpected rpc ${fn}` } };
+      }
+      const parentId = args.p_parent_id as string | null;
+      const folders = tables.media_folders ?? [];
+      const items = tables.media_items ?? [];
+      const data = folders
+        .filter(
+          (folder) =>
+            folder.user_id === args.p_user_id &&
+            (folder.parent_id ?? null) === parentId
+        )
+        .map((folder) => ({
+          ...folder,
+          item_count: items.filter(
+            (item) => item.user_id === args.p_user_id && item.folder_id === folder.id
+          ).length,
+          subfolder_count: folders.filter(
+            (candidate) =>
+              candidate.user_id === args.p_user_id && candidate.parent_id === folder.id
+          ).length,
+        }));
+      return { data, error: null };
+    },
+  };
 }
 
-describe('Supabase-path folder paging past the 1,000-row cap', () => {
+describe('Supabase-path grouped folder counts past the 1,000-row cap', () => {
   const userId = '11111111-1111-4111-a111-111111111111';
   const folderId = '22222222-2222-4222-a222-222222222222';
   const childFolderId = '33333333-3333-4333-a333-333333333333';
@@ -804,7 +1049,7 @@ describe('Supabase-path folder paging past the 1,000-row cap', () => {
     expect(data.unorganizedCount).toBe(0);
   });
 
-  it('lists folders in full past 1,000 folders', async () => {
+  it('lists one level in full past 1,000 root folders via the RPC', async () => {
     const folders: MockRow[] = Array.from({ length: 1002 }, (_, i) =>
       folderRow(`bbbbbbbb-0000-4000-8000-${String(i).padStart(12, '0')}`, null, `Folder ${i}`),
     );

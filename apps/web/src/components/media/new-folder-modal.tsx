@@ -41,24 +41,20 @@ import {
   type FormErrorSummaryEntry,
 } from '@/components/shared/ui/form';
 import { Input } from '@/components/shared/ui/input';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/shared/ui/select';
+import { FolderDestinationSelect } from './media-folder-destination-select';
+import { useMediaFolderChildren } from './media-data';
 
 const ROOT_VALUE = 'library';
 export const DUPLICATE_FOLDER_MESSAGE = 'A folder with this name already exists';
 
 /**
- * The new-folder schema. Duplicate detection needs the folder list
- * and the chosen parent, so the schema is built per render of the
- * form (the pattern of spec 135's connect form): the duplicate is a
- * field error on the name, worded exactly as PB-7 requires.
+ * The new-folder schema. Duplicate detection needs the chosen
+ * parent's children (one level, spec 351), read through a getter
+ * so the schema built at mount judges against the freshest level
+ * the form has loaded: the duplicate is a field error on the
+ * name, worded exactly as PB-7 requires.
  */
-export function createNewFolderSchema(folders: MediaFolder[]) {
+export function createNewFolderSchema(getSiblings: () => MediaFolder[]) {
   return z
     .object({
       name: z
@@ -69,11 +65,8 @@ export function createNewFolderSchema(folders: MediaFolder[]) {
     .superRefine((values, ctx) => {
       const name = values.name.trim().toLowerCase();
       if (name.length === 0) return;
-      const parentId = values.parentId === ROOT_VALUE ? null : values.parentId;
-      const isDuplicate = folders.some(
-        (f) =>
-          (f.parentId ?? null) === parentId &&
-          f.name.trim().toLowerCase() === name
+      const isDuplicate = getSiblings().some(
+        (f) => f.name.trim().toLowerCase() === name
       );
       if (isDuplicate) {
         ctx.addIssue({
@@ -89,7 +82,7 @@ export type NewFolderValues = z.infer<ReturnType<typeof createNewFolderSchema>>;
 
 export interface NewFolderModalProps {
   isOpen: boolean;
-  folders: MediaFolder[];
+  subdomain: string;
   initialParentId: string | null;
   onClose: () => void;
   onCreateFolder: (name: string, parentId: string | null) => Promise<void>;
@@ -97,7 +90,7 @@ export interface NewFolderModalProps {
 
 export function NewFolderModal({
   isOpen,
-  folders,
+  subdomain,
   initialParentId,
   onClose,
   onCreateFolder,
@@ -118,7 +111,7 @@ export function NewFolderModal({
         </DialogHeader>
         {isOpen ? (
           <NewFolderForm
-            folders={folders}
+            subdomain={subdomain}
             initialParentId={initialParentId}
             onClose={onClose}
             onCreateFolder={onCreateFolder}
@@ -130,18 +123,21 @@ export function NewFolderModal({
 }
 
 function NewFolderForm({
-  folders,
+  subdomain,
   initialParentId,
   onClose,
   onCreateFolder,
 }: Readonly<{
-  folders: MediaFolder[];
+  subdomain: string;
   initialParentId: string | null;
   onClose: () => void;
   onCreateFolder: (name: string, parentId: string | null) => Promise<void>;
 }>) {
+  // The duplicate verdict judges against the chosen parent's
+  // children only (spec 351) — one level, loaded on demand.
+  const siblingsRef = React.useRef<MediaFolder[]>([]);
   const form = useForm<NewFolderValues>({
-    resolver: zodResolver(createNewFolderSchema(folders)),
+    resolver: zodResolver(createNewFolderSchema(() => siblingsRef.current)),
     mode: 'onTouched',
     defaultValues: {
       name: '',
@@ -152,19 +148,22 @@ function NewFolderForm({
   const nameValue = form.watch('name');
   const parentValue = form.watch('parentId');
   const isSubmitting = form.formState.isSubmitting;
+  const siblingsQuery = useMediaFolderChildren(
+    subdomain,
+    parentValue === ROOT_VALUE ? null : parentValue
+  );
+  const siblings = siblingsQuery.data ?? [];
+  siblingsRef.current = siblings;
 
   // Live gating (the legacy behaviour): the duplicate state and the
   // empty state disable Create as the user types, with the reason
   // present. The zod error presents inline after blur/submit (the
   // shared validation pattern, UI Rule 4/5).
   const trimmedName = nameValue.trim();
-  const parentId = parentValue === ROOT_VALUE ? null : parentValue;
   const isDuplicate =
     trimmedName.length > 0 &&
-    folders.some(
-      (f) =>
-        (f.parentId ?? null) === parentId &&
-        f.name.trim().toLowerCase() === trimmedName.toLowerCase()
+    siblings.some(
+      (f) => f.name.trim().toLowerCase() === trimmedName.toLowerCase()
     );
   const isEmpty = trimmedName.length === 0;
   const canSubmit = !isEmpty && !isDuplicate && !isSubmitting;
@@ -253,33 +252,22 @@ function NewFolderForm({
           render={({ field }) => (
             <FormItem id="place-inside-select">
               <FormLabel>Place inside</FormLabel>
-              <Select
-                value={field.value}
-                disabled={isSubmitting}
-                onValueChange={(value) => {
-                  field.onChange(value);
-                  // The duplicate verdict depends on the parent —
-                  // re-judge the name against the new parent.
-                  void form.trigger('name');
-                }}
-              >
-                <FormControl>
-                  <SelectTrigger
-                    data-testid="place-inside-select"
-                    className="w-full"
-                  >
-                    <SelectValue />
-                  </SelectTrigger>
-                </FormControl>
-                <SelectContent>
-                  <SelectItem value={ROOT_VALUE}>Library</SelectItem>
-                  {folders.map((f) => (
-                    <SelectItem key={f.id} value={f.id}>
-                      {f.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <FormControl>
+                <FolderDestinationSelect
+                  subdomain={subdomain}
+                  value={field.value === ROOT_VALUE ? null : field.value}
+                  disabled={isSubmitting}
+                  onChange={(folderId) => {
+                    field.onChange(folderId ?? ROOT_VALUE);
+                    // The duplicate verdict depends on the parent —
+                    // re-judge the name against the new parent.
+                    void form.trigger('name');
+                  }}
+                  testId="place-inside-select"
+                  optionTestIdPrefix="destination-option-"
+                  className="w-full"
+                />
+              </FormControl>
             </FormItem>
           )}
         />

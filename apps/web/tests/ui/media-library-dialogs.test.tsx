@@ -14,10 +14,13 @@
  */
 
 import React from 'react';
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { QueryClientProvider } from '@tanstack/react-query';
 import type { MediaFolder } from '@fbuploadpro/contracts';
+
+import { createQueryClient } from '@/lib/data/query-client';
 
 import { BatchActionBar } from '@/components/media/batch-action-bar';
 import { BatchSetCaptionModal } from '@/components/media/batch-set-caption-modal';
@@ -71,12 +74,100 @@ const FOLDERS: MediaFolder[] = [
   },
 ];
 
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    text: async () => JSON.stringify(body),
+  } as Response;
+}
+
+/**
+ * Children-only folder API double (spec 351): serves one level at a
+ * time from the fixture tree, ancestry chains, and subtree impact —
+ * the dialogs must never need the whole tree.
+ */
+function installFolderFetchStub() {
+  const stub = vi.fn(async (input: string, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    if (url.includes('/media/folders/paths') && method === 'POST') {
+      const body = JSON.parse(String(init?.body)) as { folderIds: string[] };
+      return jsonResponse({
+        paths: body.folderIds.map((folderId) => {
+          const path: Array<{ id: string; parentId: string | null; name: string }> = [];
+          let cursor = FOLDERS.find((folder) => folder.id === folderId);
+          while (cursor) {
+            path.unshift({
+              id: cursor.id,
+              parentId: cursor.parentId,
+              name: cursor.name,
+            });
+            cursor = cursor.parentId
+              ? FOLDERS.find((folder) => folder.id === cursor!.parentId)
+              : undefined;
+          }
+          return { folderId, path };
+        }),
+      });
+    }
+    const impactMatch = url.match(/\/media\/folders\/([0-9a-f-]+)\/impact/);
+    if (impactMatch && method === 'GET') {
+      const rootId = impactMatch[1]!;
+      const subtree = new Set<string>([rootId]);
+      let grew = true;
+      while (grew) {
+        grew = false;
+        for (const folder of FOLDERS) {
+          if (folder.parentId && subtree.has(folder.parentId) && !subtree.has(folder.id)) {
+            subtree.add(folder.id);
+            grew = true;
+          }
+        }
+      }
+      return jsonResponse({
+        folderId: rootId,
+        subfolderCount: subtree.size - 1,
+        totalMediaCount: FOLDERS.filter((folder) => subtree.has(folder.id)).reduce(
+          (sum, folder) => sum + folder.itemCount,
+          0
+        ),
+      });
+    }
+    if (url.includes('/media/folders') && method === 'GET') {
+      const parentId = new URL(url, 'http://localhost').searchParams.get('parentId');
+      return jsonResponse({
+        folders: FOLDERS.filter((folder) => (folder.parentId ?? null) === parentId),
+        parentId,
+        unorganizedCount: 0,
+      });
+    }
+    throw new Error(`Unexpected fetch: ${method} ${url}`);
+  });
+  vi.stubGlobal('fetch', stub);
+  return stub;
+}
+
+function renderWithClient(ui: React.ReactElement) {
+  const client = createQueryClient('acme');
+  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
+}
+
+beforeEach(() => {
+  installFolderFetchStub();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 describe('NewFolderModal (PB-7, form standard)', () => {
   it('autofocuses the name field, disables Create while empty with the reason present', async () => {
-    render(
+    renderWithClient(
       <NewFolderModal
         isOpen
-        folders={FOLDERS}
+        subdomain="acme"
         initialParentId={null}
         onClose={vi.fn()}
         onCreateFolder={vi.fn().mockResolvedValue(undefined)}
@@ -93,10 +184,10 @@ describe('NewFolderModal (PB-7, form standard)', () => {
 
   it('shows the duplicate name as an inline error and keeps Create disabled', async () => {
     const user = userEvent.setup();
-    render(
+    renderWithClient(
       <NewFolderModal
         isOpen
-        folders={FOLDERS}
+        subdomain="acme"
         initialParentId={null}
         onClose={vi.fn()}
         onCreateFolder={vi.fn().mockResolvedValue(undefined)}
@@ -104,8 +195,12 @@ describe('NewFolderModal (PB-7, form standard)', () => {
     );
     const input = screen.getByTestId('new-folder-name-input');
     await user.type(input, 'Campaign A');
-    expect(screen.getByTestId('folder-duplicate-warning')).toHaveTextContent(
-      'A folder with this name already exists'
+    // Siblings load one level at a time (spec 351); the duplicate
+    // verdict lands when the root level arrives.
+    await waitFor(() =>
+      expect(screen.getByTestId('folder-duplicate-warning')).toHaveTextContent(
+        'A folder with this name already exists'
+      )
     );
     expect(screen.getByTestId('submit-create-folder')).toBeDisabled();
   });
@@ -114,10 +209,10 @@ describe('NewFolderModal (PB-7, form standard)', () => {
     const user = userEvent.setup();
     const onCreateFolder = vi.fn().mockResolvedValue(undefined);
     const onClose = vi.fn();
-    render(
+    renderWithClient(
       <NewFolderModal
         isOpen
-        folders={FOLDERS}
+        subdomain="acme"
         initialParentId={null}
         onClose={onClose}
         onCreateFolder={onCreateFolder}
@@ -135,10 +230,10 @@ describe('NewFolderModal (PB-7, form standard)', () => {
     const user = userEvent.setup();
     const onClose = vi.fn();
     const onCreateFolder = vi.fn();
-    render(
+    renderWithClient(
       <NewFolderModal
         isOpen
-        folders={FOLDERS}
+        subdomain="acme"
         initialParentId={null}
         onClose={onClose}
         onCreateFolder={onCreateFolder}
@@ -233,10 +328,10 @@ describe('BatchSetCaptionModal (PB-5, form standard)', () => {
 describe('DeleteFolderDialog (AlertDialog destructive pattern)', () => {
   it('states the exact subtree impact, focus starts on Cancel, Esc does not dismiss', async () => {
     const user = userEvent.setup();
-    render(
+    renderWithClient(
       <DeleteFolderDialog
+        subdomain="acme"
         target={FOLDERS[0]!}
-        folders={FOLDERS}
         isDeleting={false}
         onClose={vi.fn()}
         onConfirm={vi.fn()}
@@ -244,10 +339,15 @@ describe('DeleteFolderDialog (AlertDialog destructive pattern)', () => {
     );
     const dialog = screen.getByRole('alertdialog');
     expect(dialog).toBeInTheDocument();
+    // Confirm stays disabled until the exact impact lands.
+    expect(screen.getByRole('button', { name: 'Delete folder' })).toBeDisabled();
     // Campaign A: 3 descendant subfolders, 2 + 5 + 3 + 4 = 14 media files.
-    expect(screen.getByTestId('delete-folder-impact-summary')).toHaveTextContent(
-      '3 subfolders and 14 media files inside will be moved to Library.'
+    await waitFor(() =>
+      expect(screen.getByTestId('delete-folder-impact-summary')).toHaveTextContent(
+        '3 subfolders and 14 media files inside will be moved to Library.'
+      )
     );
+    expect(screen.getByRole('button', { name: 'Delete folder' })).toBeEnabled();
     const cancel = screen.getByRole('button', { name: 'Cancel' });
     await waitFor(() => expect(cancel).toHaveFocus());
     await user.keyboard('{Escape}');
@@ -260,14 +360,17 @@ describe('DeleteFolderDialog (AlertDialog destructive pattern)', () => {
   it('confirm calls onConfirm and stays open while deleting', async () => {
     const user = userEvent.setup();
     const onConfirm = vi.fn();
-    render(
+    renderWithClient(
       <DeleteFolderDialog
+        subdomain="acme"
         target={FOLDERS[0]!}
-        folders={FOLDERS}
         isDeleting={false}
         onClose={vi.fn()}
         onConfirm={onConfirm}
       />
+    );
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Delete folder' })).toBeEnabled()
     );
     await user.click(screen.getByRole('button', { name: 'Delete folder' }));
     expect(onConfirm).toHaveBeenCalledTimes(1);
@@ -302,15 +405,15 @@ describe('BatchDeleteConfirmDialog (AlertDialog destructive pattern)', () => {
 });
 
 describe('MoveTargetDialog', () => {
-  it('offers Library + folders, excludes the folder being moved, confirms the choice', async () => {
+  it('excludes the folder being moved (and therefore its subtree) at the root level', async () => {
     const user = userEvent.setup();
     const onDestinationChange = vi.fn();
     const onConfirm = vi.fn();
-    render(
+    renderWithClient(
       <MoveTargetDialog
+        subdomain="acme"
         moveTarget={{ type: 'folder', folder: FOLDERS[0]! }}
         destinationFolderId={null}
-        folders={FOLDERS}
         isMoving={false}
         onDestinationChange={onDestinationChange}
         onClose={vi.fn()}
@@ -318,32 +421,71 @@ describe('MoveTargetDialog', () => {
       />
     );
     expect(screen.getByRole('dialog')).toBeInTheDocument();
-    const trigger = screen.getByTestId('move-destination-select');
-    await user.click(trigger);
-    expect(
-      screen.getByRole('option', { name: 'Library' })
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole('option', { name: 'Reels' })
-    ).toBeInTheDocument();
-    // The folder being moved is not its own destination.
-    expect(
-      screen.queryByRole('option', { name: 'Campaign A' })
-    ).not.toBeInTheDocument();
-    await user.click(screen.getByRole('option', { name: 'Reels' }));
-    expect(onDestinationChange).toHaveBeenCalledWith(FOLDERS[1]!.id);
+    await user.click(screen.getByTestId('move-destination-select'));
+    // Root level only: Library is offered; Campaign A is excluded,
+    // so its children are unreachable destinations too (no cycles).
+    await waitFor(() =>
+      expect(screen.getAllByRole('button', { name: 'Library' })).toHaveLength(1)
+    );
+    expect(screen.queryByRole('button', { name: 'Campaign A' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Reels' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Photos' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Library' }));
+    expect(onDestinationChange).toHaveBeenCalledWith(null);
     await user.click(screen.getByRole('button', { name: 'Move' }));
     expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('browses a deep tree level by level and confirms the chosen folder', async () => {
+    const user = userEvent.setup();
+    const onDestinationChange = vi.fn();
+    renderWithClient(
+      <MoveTargetDialog
+        subdomain="acme"
+        moveTarget={{ type: 'batch_media' }}
+        destinationFolderId={null}
+        isMoving={false}
+        onDestinationChange={onDestinationChange}
+        onClose={vi.fn()}
+        onConfirm={vi.fn()}
+      />
+    );
+    await user.click(screen.getByTestId('move-destination-select'));
+    // Root: only Campaign A — deeper folders are not listed yet.
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Campaign A' })).toBeInTheDocument()
+    );
+    expect(screen.queryByRole('button', { name: 'Reels' })).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId(`destination-open-${FOLDERS[0]!.id}`));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Reels' })).toBeInTheDocument()
+    );
+    expect(screen.getByRole('button', { name: 'Photos' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Week 1' })).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId(`destination-open-${FOLDERS[1]!.id}`));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Week 1' })).toBeInTheDocument()
+    );
+
+    // Back returns one level; choosing Reels there confirms it.
+    await user.click(screen.getByTestId('destination-back'));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Photos' })).toBeInTheDocument()
+    );
+    await user.click(screen.getByRole('button', { name: 'Reels' }));
+    expect(onDestinationChange).toHaveBeenCalledWith(FOLDERS[1]!.id);
   });
 
   it('Esc closes a plain Dialog', async () => {
     const user = userEvent.setup();
     const onClose = vi.fn();
-    render(
+    renderWithClient(
       <MoveTargetDialog
+        subdomain="acme"
         moveTarget={{ type: 'batch_media' }}
         destinationFolderId={null}
-        folders={FOLDERS}
         isMoving={false}
         onDestinationChange={vi.fn()}
         onClose={onClose}

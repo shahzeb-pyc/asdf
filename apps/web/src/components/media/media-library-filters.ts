@@ -1,6 +1,6 @@
 'use client';
 
-import type { MediaItemResponse, MediaFolder } from '@fbuploadpro/contracts';
+import type { MediaItemResponse } from '@fbuploadpro/contracts';
 import type {
   MediaTypeFilterKey,
   AspectRatioFilterKey,
@@ -8,59 +8,7 @@ import type {
   SortOptionKey,
   MediaSmartViewKey,
 } from './media-types';
-import {
-  checkMediaDuplicates,
-  type DuplicateCheckEntry,
-} from './media-data';
 
-export interface FolderSubtreeImpact {
-  descendantFolderIds: string[];
-  subfolderCount: number;
-  totalMediaCount: number;
-}
-
-export function computeFolderSubtreeImpact(
-  folderId: string,
-  folders: MediaFolder[]
-): FolderSubtreeImpact {
-  const childrenByParent = new Map<string, MediaFolder[]>();
-  const folderById = new Map<string, MediaFolder>();
-
-  for (const f of folders) {
-    folderById.set(f.id, f);
-    if (f.parentId) {
-      const list = childrenByParent.get(f.parentId) ?? [];
-      list.push(f);
-      childrenByParent.set(f.parentId, list);
-    }
-  }
-
-  const rootFolder = folderById.get(folderId);
-  const descendantFolderIds: string[] = [];
-  let totalMediaCount = rootFolder ? rootFolder.itemCount || 0 : 0;
-
-  const queue: string[] = [folderId];
-  const visited = new Set<string>([folderId]);
-
-  while (queue.length > 0) {
-    const currentId = queue.shift()!;
-    const children = childrenByParent.get(currentId) ?? [];
-    for (const child of children) {
-      if (!visited.has(child.id)) {
-        visited.add(child.id);
-        descendantFolderIds.push(child.id);
-        totalMediaCount += child.itemCount || 0;
-        queue.push(child.id);
-      }
-    }
-  }
-
-  return {
-    descendantFolderIds,
-    subfolderCount: descendantFolderIds.length,
-    totalMediaCount,
-  };
-}
 export function matchesSearch(item: MediaItemResponse, query: string): boolean {
   if (!query) return true;
   const matchName = item.name.toLowerCase().includes(query);
@@ -174,7 +122,7 @@ export function getScopeTagLabel(
   debouncedSearch: string,
   activeSmartView: MediaSmartViewKey | null,
   currentFolderId: string | null,
-  folders: MediaFolder[]
+  currentFolderName: string | null
 ): string {
   if (debouncedSearch.length > 0) {
     return 'In: Library';
@@ -188,8 +136,7 @@ export function getScopeTagLabel(
   if (!currentFolderId) {
     return 'In: Library';
   }
-  const folder = folders.find((f) => f.id === currentFolderId);
-  return folder ? `In: ${folder.name}` : 'In: Library';
+  return currentFolderName ? `In: ${currentFolderName}` : 'In: Library';
 }
 
 export function getEmptyStateInfo(
@@ -212,115 +159,6 @@ export function getEmptyStateInfo(
     title: 'No media in this folder',
     subtext: 'Upload files or drag them anywhere into this folder to get started.',
   };
-}
-
-/** One staged import entry, as the duplicate check consumes it. */
-export interface DuplicateCheckEntryLike {
-  file: { name: string; size: number };
-  relativePath?: string | undefined;
-  relativeSubfolderPath?: string[] | undefined;
-}
-
-export interface ServerDuplicateCheckResult<TEntry> {
-  duplicates: TEntry[];
-  uniqueEntries: TEntry[];
-}
-
-export function resolveTargetFolderIdForEntry(
-  entry: DuplicateCheckEntryLike,
-  existingFolders: MediaFolder[],
-  baseFolderId: string | null
-): string | null | undefined {
-  const segments: string[] = entry.relativeSubfolderPath ?? (entry.relativePath
-    ? entry.relativePath
-        .replaceAll('\\', '/')
-        .trim()
-        .split('/')
-        .map((p: string) => p.trim())
-        .filter((p: string) => p.length > 0 && p !== '.')
-        .slice(0, -1)
-    : []);
-
-  if (segments.length === 0) {
-    return baseFolderId ?? null;
-  }
-
-  let currentParentId: string | null = baseFolderId ?? null;
-  for (const rawSegment of segments) {
-    const segmentLower = rawSegment.trim().toLowerCase();
-    const matched = existingFolders.find(
-      (f) =>
-        (f.parentId ?? null) === currentParentId &&
-        f.name.trim().toLowerCase() === segmentLower
-    );
-    if (!matched) {
-      return undefined;
-    }
-    currentParentId = matched.id;
-  }
-  return currentParentId;
-}
-
-/**
- * Server duplicate check for staged import entries (spec 133 §6.1:
- * the single typed-client call path lives in `media-data.ts`; this
- * wrapper keeps the entry-resolution + split the import flow needs).
- *
- * Failure behaviour changed in PR-133-1 (spec §7.2): a failed check
- * now THROWS the typed client's `ApiError` instead of silently
- * returning null — the caller decides how to present it. (The legacy
- * null return was a frozen silent-failure baseline entry.)
- */
-export async function checkServerDuplicateEntries<TEntry extends DuplicateCheckEntryLike>(
-  subdomain: string,
-  folderId: string | null | undefined,
-  entries: TEntry[],
-  existingFolders: MediaFolder[] = []
-): Promise<ServerDuplicateCheckResult<TEntry>> {
-  const checkableEntries: DuplicateCheckEntry[] = [];
-
-  entries.forEach((e, idx) => {
-    const targetFolderId = resolveTargetFolderIdForEntry(
-      e,
-      existingFolders,
-      folderId ?? null
-    );
-    if (targetFolderId !== undefined) {
-      checkableEntries.push({
-        clientKey: String(idx),
-        name: e.file.name,
-        fileSize: e.file.size,
-        folderId: targetFolderId,
-      });
-    }
-  });
-
-  if (checkableEntries.length === 0) {
-    return { duplicates: [], uniqueEntries: entries };
-  }
-
-  const checkData = await checkMediaDuplicates(
-    subdomain,
-    folderId ?? null,
-    checkableEntries
-  );
-  if (checkData.duplicates.length === 0) {
-    return { duplicates: [], uniqueEntries: entries };
-  }
-
-  const dupKeySet = new Set(checkData.duplicates.map((d) => d.clientKey));
-  const duplicates: TEntry[] = [];
-  const uniqueEntries: TEntry[] = [];
-
-  entries.forEach((e, idx) => {
-    if (dupKeySet.has(String(idx))) {
-      duplicates.push(e);
-    } else {
-      uniqueEntries.push(e);
-    }
-  });
-
-  return { duplicates, uniqueEntries };
 }
 
 export const MEDIA_TYPE_LABELS: Record<MediaTypeFilterKey, string> = {

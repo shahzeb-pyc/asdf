@@ -1,13 +1,17 @@
 /**
  * Server-side Media Library data functions (spec 286 slice 4).
  *
- * The folders-list read moved here from
- * `app/api/tenant/[subdomain]/media/folders/route.ts` so server
- * components can load it directly instead of looping back through
- * the worker's own public host (Cloudflare 522 — the loopback
- * self-fetch `serverApiFetch` performed). The API route delegates to
- * the data function below, so the route and the pages can never
- * drift apart.
+ * The folder reads live here so server components can load them
+ * directly instead of looping back through the worker's own public
+ * host (Cloudflare 522 — the loopback self-fetch `serverApiFetch`
+ * performed). The API routes delegate to the data functions below,
+ * so the routes and the pages can never drift apart.
+ *
+ * Spec 351: folders are children-only. The whole-tree list (every
+ * folder row plus a per-item tally, both paged 1,000 at a time)
+ * is deleted; one level, ancestry chains, and subtree impact each
+ * answer in a single grouped/recursive query (RPCs in migration
+ * 20261219140000; the legacy-SQL branch runs the same SQL inline).
  */
 import {
   canAccessTenant,
@@ -22,14 +26,18 @@ import { getRouteSupabase, isLegacyClient } from '@/lib/route-auth';
 import { httpError, requireSession } from '@/lib/server/tenant-session';
 import { isApiError, sessionExpiredError } from '@/lib/api/errors';
 import {
-  FolderListResponseSchema,
+  FolderChildrenResponseSchema,
+  FolderImpactResponseSchema,
+  FolderPathsResponseSchema,
   MediaListResponseSchema,
-  type FolderListResponse,
+  type FolderChildrenResponse,
+  type FolderImpactResponse,
+  type FolderPathsResponse,
   type MediaListResponse,
 } from '@/lib/api/schemas/media';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
-export interface ListMediaFoldersInput {
+export interface MediaFolderReadInput {
   /** Verified session (null when there is no/invalid cookie). */
   session: SessionPayload | null;
   subdomain: string;
@@ -37,11 +45,10 @@ export interface ListMediaFoldersInput {
   dbClient?: DatabaseClient | SupabaseClient | undefined;
 }
 
-export async function listMediaFolders(
-  input: ListMediaFoldersInput
-): Promise<FolderListResponse> {
+async function requireMediaFolderAccess(
+  input: MediaFolderReadInput
+): Promise<SessionPayload> {
   const session = requireSession(input.session);
-  const { subdomain } = input;
 
   // Audit S1: live session validation — suspension and password
   // changes take effect immediately.
@@ -50,40 +57,81 @@ export async function listMediaFolders(
     throw sessionExpiredError();
   }
 
-  const access = canAccessTenant(session, subdomain);
+  const access = canAccessTenant(session, input.subdomain);
   if (!access.allowed) {
     throw httpError(403, 'Forbidden');
   }
+  return session;
+}
 
-  // Verbatim move of the route's list read (handleListFolders), with
-  // the NextResponse answers replaced by the payload / ApiError
-  // throws the thin route wrapper maps back through
-  // `tenantErrorResponse`. One deliberate divergence, fail-loud by
-  // design: a Supabase query failure used to answer
-  // `{ error: 'INTERNAL_ERROR', message: 'Failed to list folders' }`,
-  // which the ApiError ladder cannot reproduce — it now answers
-  // `{ error: 'Failed to list folders' }` (same status 500, same
-  // message; no caller branches on the INTERNAL_ERROR code).
+interface FolderChildRow {
+  id: string;
+  user_id: string;
+  parent_id: string | null;
+  name: string;
+  item_count: number;
+  subfolder_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+function toFolderChild(row: FolderChildRow) {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    parentId: row.parent_id,
+    name: row.name,
+    itemCount: Number(row.item_count),
+    subfolderCount: Number(row.subfolder_count),
+    createdAt: new Date(row.created_at).toISOString(),
+    updatedAt: new Date(row.updated_at).toISOString(),
+  };
+}
+
+/**
+ * One level of the folder tree (spec 351): the children of
+ * `parentId` (null = library root) with direct item/subfolder
+ * counts grouped in SQL. Fail loud on any query error — there is
+ * no fallback scan.
+ */
+export async function listMediaFolderChildren(
+  input: MediaFolderReadInput & { parentId: string | null }
+): Promise<FolderChildrenResponse> {
+  const session = await requireMediaFolderAccess(input);
+  const { parentId } = input;
+
   try {
     if (isLegacyClient(input.dbClient)) {
       const folderRows = (await input.dbClient.query(
-        `SELECT 
-           f.id,
-           f.user_id,
-           f.parent_id,
-           f.name,
-           COALESCE(COUNT(DISTINCT m.id), 0)::int AS item_count,
-           COALESCE(COUNT(DISTINCT sf.id), 0)::int AS subfolder_count,
-           f.created_at,
-           f.updated_at
-         FROM media_folders f
-         LEFT JOIN media_items m ON m.folder_id = f.id AND m.user_id = f.user_id
-         LEFT JOIN media_folders sf ON sf.parent_id = f.id AND sf.user_id = f.user_id
-         WHERE f.user_id = $1
-         GROUP BY f.id, f.user_id, f.parent_id, f.name, f.created_at, f.updated_at
-         ORDER BY f.name ASC`,
-        [session.userId]
-      )) as Record<string, unknown>[];
+        `WITH children AS (
+           SELECT f.id, f.user_id, f.parent_id, f.name, f.created_at, f.updated_at
+             FROM media_folders f
+            WHERE f.user_id = $1
+              AND f.parent_id IS NOT DISTINCT FROM $2
+         )
+         SELECT
+           c.id, c.user_id, c.parent_id, c.name,
+           COALESCE(ic.cnt, 0)::int AS item_count,
+           COALESCE(sc.cnt, 0)::int AS subfolder_count,
+           c.created_at, c.updated_at
+         FROM children c
+         LEFT JOIN (
+           SELECT m.folder_id, COUNT(*) AS cnt
+             FROM media_items m
+            WHERE m.user_id = $1
+              AND m.folder_id IN (SELECT id FROM children)
+            GROUP BY m.folder_id
+         ) ic ON ic.folder_id = c.id
+         LEFT JOIN (
+           SELECT sf.parent_id, COUNT(*) AS cnt
+             FROM media_folders sf
+            WHERE sf.user_id = $1
+              AND sf.parent_id IN (SELECT id FROM children)
+            GROUP BY sf.parent_id
+         ) sc ON sc.parent_id = c.id
+         ORDER BY c.name ASC, c.id ASC`,
+        [session.userId, parentId]
+      )) as FolderChildRow[];
 
       const unorganizedRows = (await input.dbClient.query(
         `SELECT COUNT(*)::int AS unorganized_count
@@ -92,26 +140,10 @@ export async function listMediaFolders(
         [session.userId]
       )) as Record<string, unknown>[];
 
-      const unorganizedCount = Number(unorganizedRows[0]?.unorganized_count ?? 0);
-
-      const folders = folderRows.map((row) => ({
-        id: row.id,
-        userId: row.user_id,
-        parentId: row.parent_id ?? null,
-        name: row.name,
-        itemCount: Number(row.item_count ?? 0),
-        subfolderCount: Number(row.subfolder_count ?? 0),
-        createdAt: new Date(row.created_at as string).toISOString(),
-        updatedAt: new Date(row.updated_at as string).toISOString(),
-      }));
-
-      // The route returned this payload unparsed; the data function
-      // parses it so the server-component caller is guaranteed the
-      // shape the page validates against (fetchServerFirst does not
-      // validate serverFn output).
-      return FolderListResponseSchema.parse({
-        folders,
-        unorganizedCount,
+      return FolderChildrenResponseSchema.parse({
+        folders: folderRows.map(toFolderChild),
+        parentId,
+        unorganizedCount: Number(unorganizedRows[0]?.unorganized_count ?? 0),
       });
     }
 
@@ -120,108 +152,179 @@ export async function listMediaFolders(
       throw httpError(500, 'Database service unavailable');
     }
 
-    // Paged, never truncated: PostgREST silently caps an unpaged
-    // select at 1,000 rows, so both the folder list and the item
-    // tally below are fetched in 1,000-row pages (facets pattern).
-    // The legacy-SQL branch above is already a single grouped query
-    // with no such cap.
-    const folderRows: Array<{
-      id: string;
-      user_id: string;
-      parent_id: string | null;
-      name: string;
-      created_at: string;
-      updated_at: string;
-    }> = [];
-    {
-      const pageSize = 1000;
-      let from = 0;
-      for (;;) {
-        const pageRes = await supabase
-          .from('media_folders')
-          .select('id, user_id, parent_id, name, created_at, updated_at')
-          .eq('user_id', session.userId)
-          .order('name', { ascending: true })
-          .order('id', { ascending: true })
-          .range(from, from + pageSize - 1);
-        if (pageRes.error) {
-          throw httpError(500, 'Failed to list folders');
-        }
-        const page = (pageRes.data || []) as typeof folderRows;
-        folderRows.push(...page);
-        if (page.length < pageSize) break;
-        from += pageSize;
-      }
+    const [childrenRes, unorganizedRes] = await Promise.all([
+      supabase.rpc('media_folder_children', {
+        p_user_id: session.userId,
+        p_parent_id: parentId,
+      }),
+      supabase
+        .from('media_items')
+        .select('id', { count: 'exact', head: true })
+        .eq('user_id', session.userId)
+        .is('folder_id', null),
+    ]);
+    if (childrenRes.error || unorganizedRes.error) {
+      throw httpError(500, 'Failed to list folders');
     }
 
-    // Grouped counts in O(1) requests (spec 139): one folder_id per
-    // media item owned by the user, tallied in JS — fetched in pages
-    // so libraries past 1,000 items are counted in full instead of
-    // silently undercounting at the PostgREST cap. This mirrors the
-    // fallback pattern used for queue status counts (single select of
-    // the grouping column + in-memory tally in pages/[pageId]).
-    // Follow-up: for libraries with very large item counts, a grouped
-    // RPC would avoid transferring one folder_id row per item; that
-    // requires a migration and is out of scope for this PR.
-    let unorganizedCount = 0;
-    const itemCounts = new Map<string, number>();
-    {
-      const pageSize = 1000;
-      let from = 0;
-      for (;;) {
-        const pageRes = await supabase
-          .from('media_items')
-          .select('folder_id')
-          .eq('user_id', session.userId)
-          .order('id', { ascending: true })
-          .range(from, from + pageSize - 1);
-        if (pageRes.error) {
-          throw httpError(500, 'Failed to list folders');
-        }
-        const page = (pageRes.data || []) as Array<{ folder_id: string | null }>;
-        for (const row of page) {
-          if (row.folder_id == null) {
-            unorganizedCount++;
-          } else {
-            itemCounts.set(row.folder_id, (itemCounts.get(row.folder_id) || 0) + 1);
-          }
-        }
-        if (page.length < pageSize) break;
-        from += pageSize;
-      }
-    }
-
-    const subfolderCounts = new Map<string, number>();
-    for (const folder of folderRows) {
-      if (folder.parent_id) {
-        subfolderCounts.set(folder.parent_id, (subfolderCounts.get(folder.parent_id) || 0) + 1);
-      }
-    }
-
-    const folders = folderRows.map((row) => ({
-      id: row.id,
-      userId: row.user_id,
-      parentId: row.parent_id ?? null,
-      name: row.name,
-      itemCount: itemCounts.get(row.id) || 0,
-      subfolderCount: subfolderCounts.get(row.id) || 0,
-      createdAt: new Date(row.created_at as string).toISOString(),
-      updatedAt: new Date(row.updated_at as string).toISOString(),
-    }));
-
-    return FolderListResponseSchema.parse({
-      folders,
-      unorganizedCount,
+    return FolderChildrenResponseSchema.parse({
+      folders: ((childrenRes.data ?? []) as FolderChildRow[]).map(
+        toFolderChild
+      ),
+      parentId,
+      unorganizedCount: unorganizedRes.count ?? 0,
     });
   } catch (err) {
-    // ApiErrors carry the route's own status (e.g. 500 query failure);
-    // anything else is the route's 500 'Failed to list folders',
-    // exactly as before. (The route's legacy branch used to let a
-    // query throw reject the handler; the data function answers the
-    // structured 500 instead — fail loud, never a bare crash.)
     if (isApiError(err)) throw err;
-    console.error('[Media Folders API] Unhandled list exception:', err);
+    console.error('[Media Folders API] Unhandled children exception:', err);
     throw httpError(500, 'Failed to list folders');
+  }
+}
+
+interface FolderPathRow {
+  folder_id: string;
+  depth: number;
+  id: string;
+  parent_id: string | null;
+  name: string;
+}
+
+/**
+ * Ancestor chains for the asked folders (spec 351), root first,
+ * the folder itself last. A folder the caller does not own answers
+ * an empty path — never another user's names.
+ */
+export async function getMediaFolderPaths(
+  input: MediaFolderReadInput & { folderIds: string[] }
+): Promise<FolderPathsResponse> {
+  const session = await requireMediaFolderAccess(input);
+  const folderIds = [...new Set(input.folderIds)];
+
+  try {
+    let rows: FolderPathRow[];
+    if (isLegacyClient(input.dbClient)) {
+      rows = (await input.dbClient.query(
+        `WITH RECURSIVE chain AS (
+           SELECT f.id AS folder_id, 0 AS depth, f.id, f.parent_id, f.name
+             FROM media_folders f
+            WHERE f.user_id = $1 AND f.id = ANY($2::uuid[])
+           UNION ALL
+           SELECT c.folder_id, c.depth + 1, p.id, p.parent_id, p.name
+             FROM chain c
+             JOIN media_folders p
+               ON p.id = c.parent_id AND p.user_id = $1
+            WHERE c.depth < 100
+         )
+         SELECT folder_id, depth, id, parent_id, name
+           FROM chain
+          ORDER BY folder_id, depth DESC`,
+        [session.userId, folderIds]
+      )) as FolderPathRow[];
+    } else {
+      const supabase = getRouteSupabase(input.dbClient);
+      if (!supabase) {
+        throw httpError(500, 'Database service unavailable');
+      }
+      const res = await supabase.rpc('media_folder_paths', {
+        p_user_id: session.userId,
+        p_folder_ids: folderIds,
+      });
+      if (res.error) {
+        throw httpError(500, 'Failed to load folder paths');
+      }
+      rows = (res.data ?? []) as FolderPathRow[];
+    }
+
+    const byFolder = new Map<string, FolderPathRow[]>();
+    for (const row of rows) {
+      const list = byFolder.get(row.folder_id) ?? [];
+      list.push(row);
+      byFolder.set(row.folder_id, list);
+    }
+    return FolderPathsResponseSchema.parse({
+      paths: folderIds.map((folderId) => ({
+        folderId,
+        path: (byFolder.get(folderId) ?? [])
+          .sort((a, b) => b.depth - a.depth)
+          .map((row) => ({
+            id: row.id,
+            parentId: row.parent_id,
+            name: row.name,
+          })),
+      })),
+    });
+  } catch (err) {
+    if (isApiError(err)) throw err;
+    console.error('[Media Folders API] Unhandled paths exception:', err);
+    throw httpError(500, 'Failed to load folder paths');
+  }
+}
+
+/**
+ * Exact recursive counts for the delete-folder confirmation
+ * (spec 351). 404 when the folder is not the caller's.
+ */
+export async function getMediaFolderImpact(
+  input: MediaFolderReadInput & { folderId: string }
+): Promise<FolderImpactResponse> {
+  const session = await requireMediaFolderAccess(input);
+  const { folderId } = input;
+
+  try {
+    let rows: Array<{ subfolder_count: number; total_media_count: number }>;
+    if (isLegacyClient(input.dbClient)) {
+      rows = (await input.dbClient.query(
+        `WITH RECURSIVE subtree AS (
+           SELECT f.id, 0 AS depth
+             FROM media_folders f
+            WHERE f.id = $2 AND f.user_id = $1
+           UNION ALL
+           SELECT sf.id, s.depth + 1
+             FROM subtree s
+             JOIN media_folders sf
+               ON sf.parent_id = s.id AND sf.user_id = $1
+            WHERE s.depth < 100
+         )
+         SELECT
+           (COUNT(*) - 1)::int AS subfolder_count,
+           COALESCE((
+             SELECT COUNT(*)
+               FROM media_items m
+              WHERE m.user_id = $1
+                AND m.folder_id IN (SELECT id FROM subtree)
+           ), 0)::int AS total_media_count
+         FROM subtree
+         HAVING COUNT(*) > 0`,
+        [session.userId, folderId]
+      )) as typeof rows;
+    } else {
+      const supabase = getRouteSupabase(input.dbClient);
+      if (!supabase) {
+        throw httpError(500, 'Database service unavailable');
+      }
+      const res = await supabase.rpc('media_folder_subtree_impact', {
+        p_user_id: session.userId,
+        p_folder_id: folderId,
+      });
+      if (res.error) {
+        throw httpError(500, 'Failed to load folder contents');
+      }
+      rows = (res.data ?? []) as typeof rows;
+    }
+
+    const row = rows[0];
+    if (!row) {
+      throw httpError(404, 'Folder not found');
+    }
+    return FolderImpactResponseSchema.parse({
+      folderId,
+      subfolderCount: Number(row.subfolder_count),
+      totalMediaCount: Number(row.total_media_count),
+    });
+  } catch (err) {
+    if (isApiError(err)) throw err;
+    console.error('[Media Folders API] Unhandled impact exception:', err);
+    throw httpError(500, 'Failed to load folder contents');
   }
 }
 

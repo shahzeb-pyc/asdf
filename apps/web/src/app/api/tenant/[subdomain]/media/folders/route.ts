@@ -1,10 +1,11 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import {
   CreateFolderRequestSchema,
+  FolderChildrenQuerySchema,
   FolderResponseSchema,
   type DatabaseClient,
 } from '@fbuploadpro/contracts';
-import { listMediaFolders } from '@/lib/server/media';
+import { listMediaFolderChildren } from '@/lib/server/media';
 import { tenantErrorResponse } from '@/lib/server/tenant-session';
 import { isLegacyClient, getRouteSupabase } from '@/lib/route-auth';
 import { resolveTenantSession } from '@/lib/agent-auth';
@@ -19,13 +20,10 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 /**
  * Thin transport wrapper (spec 286 slice 4 Part 2): resolves the
  * tenant session (cookie or agent key, as before) and delegates the
- * read to `listMediaFolders`. Kept as the exported seam the API
- * tests call directly — the response is identical to before the
- * move, except a Supabase query failure now answers
- * `{ error: 'Failed to list folders' }` instead of
- * `{ error: 'INTERNAL_ERROR', message: 'Failed to list folders' }`
- * (same status 500; no caller branches on the code — see
- * `lib/server/media.ts`).
+ * read to `listMediaFolderChildren`. Spec 351: children-only —
+ * `?parentId=<uuid>` lists that folder's children, no parentId
+ * lists the root level. The whole-tree response is deleted.
+ * Kept as the exported seam the API tests call directly.
  */
 export async function handleListFolders(
   request: NextRequest,
@@ -38,8 +36,23 @@ export async function handleListFolders(
   if ('errorResponse' in resolved) return resolved.errorResponse;
   const session = resolved.session;
 
+  const parsedQuery = FolderChildrenQuerySchema.safeParse({
+    parentId: request.nextUrl.searchParams.get('parentId') ?? undefined,
+  });
+  if (!parsedQuery.success) {
+    return NextResponse.json(
+      { error: 'INVALID_QUERY', details: parsedQuery.error.flatten() },
+      { status: 400 }
+    );
+  }
+
   try {
-    const data = await listMediaFolders({ session, subdomain, dbClient });
+    const data = await listMediaFolderChildren({
+      session,
+      subdomain,
+      parentId: parsedQuery.data.parentId ?? null,
+      dbClient,
+    });
     return NextResponse.json(data);
   } catch (error) {
     return tenantErrorResponse(error);

@@ -75,12 +75,49 @@ function stubApi(
   folders: MediaFolder[],
   list: (query: MediaQuery) => { items: MediaItemResponse[]; total: number }
 ) {
+  vi.spyOn(api, 'post').mockImplementation(async (...args: unknown[]) => {
+    const path = args[0] as string;
+    if (path.includes('/media/folders/paths')) {
+      const body = args[1] as { folderIds: string[] };
+      return {
+        paths: body.folderIds.map((folderId) => {
+          const pathEntries: Array<{
+            id: string;
+            parentId: string | null;
+            name: string;
+          }> = [];
+          let cursor = folders.find((folder) => folder.id === folderId);
+          while (cursor) {
+            pathEntries.unshift({
+              id: cursor.id,
+              parentId: cursor.parentId,
+              name: cursor.name,
+            });
+            cursor = cursor.parentId
+              ? folders.find((folder) => folder.id === cursor!.parentId)
+              : undefined;
+          }
+          return { folderId, path: pathEntries };
+        }),
+      } as never;
+    }
+    throw new Error(`Unexpected POST ${path}`);
+  });
   return vi
     .spyOn(api, 'get')
     .mockImplementation(async (...args: unknown[]) => {
       const path = args[0] as string;
       const options = args[1] as { query?: MediaQuery } | undefined;
-      if (path.includes('/media/folders')) return { folders } as never;
+      if (path.includes('/media/folders')) {
+        const parentId = (options?.query?.parentId as string | undefined) ?? null;
+        return {
+          folders: folders.filter(
+            (folder) => (folder.parentId ?? null) === parentId
+          ),
+          parentId,
+          unorganizedCount: 0,
+        } as never;
+      }
       if (path.includes('/billing/storage')) {
         throw new Error('no storage meter in tests');
       }

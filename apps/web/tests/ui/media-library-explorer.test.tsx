@@ -15,18 +15,12 @@ import { formatBytes, deriveDefaultCaption } from '@/lib/upload-queue-helpers';
 import { MediaAssetCard, formatDuration } from '@/components/media/media-asset-card';
 import { MediaTableRow } from '@/components/media/media-table-row';
 import { BatchActionBar } from '@/components/media/batch-action-bar';
-import { MediaImportModal } from '@/components/media/media-import-modal';
 import {
   MediaLibraryExplorer,
   MEDIA_VIEW_MODE_STORAGE_KEY,
-  buildFolderBreadcrumbs,
-  formatFolderAncestryPath,
-  computeFolderSubtreeImpact,
   filterAndSortMediaItems,
-  resolveTargetFolderIdForEntry,
-  checkServerDuplicateEntries,
 } from '@/components/media/media-library-explorer';
-import type { DuplicateCheckEntryLike } from '@/components/media/media-library-filters';
+import { formatFolderPathLabel } from '@/components/media/media-data';
 import { render } from '../components/setup';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createQueryClient } from '@/lib/data/query-client';
@@ -273,28 +267,21 @@ describe('Spec 029: BatchActionBar & Shift+Click Range Selection (US4, US6)', ()
 });
 
 describe('Spec 029: MediaLibraryExplorer, Global Search, Infinite Scroll, URL Sync & Duplicate Guard (US1, US4, US5, US6, US7)', () => {
-  it('computes ancestor breadcrumbs, formatted ancestry path labels, and recursive folder deletion impact accurately', () => {
-    const trail = buildFolderBreadcrumbs(
-      '33333333-3333-4333-8333-333333333333',
-      SAMPLE_FOLDERS
-    );
-    expect(trail.map((f) => f.name)).toEqual(['Campaign A', 'Reels', 'Week 1']);
-
-    expect(formatFolderAncestryPath(null, SAMPLE_FOLDERS)).toBe('Library');
+  it('formats ancestry path labels from a fetched chain (spec 351)', () => {
+    // Breadcrumbs/impact now resolve server-side (paths + impact
+    // endpoints, covered in the API and dialogs suites); the client
+    // only formats the chain it was given.
+    expect(formatFolderPathLabel([])).toBe('Library');
     expect(
-      formatFolderAncestryPath(
-        '22222222-2222-4222-8222-222222222222',
-        SAMPLE_FOLDERS
-      )
+      formatFolderPathLabel([
+        { id: SAMPLE_FOLDERS[0]!.id, parentId: null, name: 'Campaign A' },
+        {
+          id: SAMPLE_FOLDERS[1]!.id,
+          parentId: SAMPLE_FOLDERS[0]!.id,
+          name: 'Reels',
+        },
+      ])
     ).toBe('Campaign A / Reels');
-
-    // Campaign A has 2 direct items + Reels (5 items) + Week 1 (3 items) + Photos (4 items) = 14 total items and 3 descendant subfolders
-    const impact = computeFolderSubtreeImpact(
-      '11111111-1111-4111-8111-111111111111',
-      SAMPLE_FOLDERS
-    );
-    expect(impact.subfolderCount).toBe(3);
-    expect(impact.totalMediaCount).toBe(14);
   });
 
   it('filters by active folder when searchQuery is empty and searches globally across all nested folders when searchQuery is non-empty', () => {
@@ -593,76 +580,6 @@ describe('Spec 030: Grid vs. Compact Table View, Resumable Upload Controls, Aspe
   // captureVideoFrameAsWebp's fallback) moved to the behavioural
   // suite tests/ui/media-preview-modal.test.tsx, against the
   // decomposed viewer + video-frame-capture.ts.
-
-  it('Spec 046 US3: resolveTargetFolderIdForEntry resolves nested subfolder IDs and checkServerDuplicateEntries passes folderId per entry', async () => {
-    // PR-133-1: entries typed via the filters module's entry shape (was `any`).
-    const entryInNested: DuplicateCheckEntryLike = {
-      file: new File(['video content'], 'clip1.mp4', { type: 'video/mp4' }),
-      relativePath: 'Campaign A/Reels/clip1.mp4',
-    };
-    const entryInRoot: DuplicateCheckEntryLike = {
-      file: new File(['image content'], 'banner.png', { type: 'image/png' }),
-      relativePath: 'banner.png',
-    };
-    const entryInUncreatedSubfolder: DuplicateCheckEntryLike = {
-      file: new File(['image content'], 'new.png', { type: 'image/png' }),
-      relativePath: 'BrandNewFolder/Sub/new.png',
-    };
-
-    // 'Campaign A' -> id '11111111-1111-4111-8111-111111111111', then 'Reels' under Campaign A -> id '22222222-2222-4222-8222-222222222222'
-    const resolvedNested = resolveTargetFolderIdForEntry(entryInNested, SAMPLE_FOLDERS, null);
-    expect(resolvedNested).toBe('22222222-2222-4222-8222-222222222222');
-
-    const resolvedRoot = resolveTargetFolderIdForEntry(entryInRoot, SAMPLE_FOLDERS, null);
-    expect(resolvedRoot).toBeNull();
-
-    const resolvedUncreated = resolveTargetFolderIdForEntry(entryInUncreatedSubfolder, SAMPLE_FOLDERS, null);
-    expect(resolvedUncreated).toBeUndefined();
-
-    // Verify checkServerDuplicateEntries makes request with individual folderId per entry.
-    // PR-133-1 data-path setup: the call now goes through the typed API
-    // client (media-data.ts), which reads the response via text() and
-    // validates it against the check-duplicates schema — the fetch mock
-    // serves that shape. Request assertions are unchanged.
-    const fetchSpy = vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      text: async () => JSON.stringify({ duplicates: [] }),
-    });
-    const originalFetch = global.fetch;
-    global.fetch = fetchSpy as unknown as typeof fetch;
-
-    try {
-      const result = await checkServerDuplicateEntries(
-        'acme',
-        null,
-        [entryInNested, entryInRoot, entryInUncreatedSubfolder],
-        SAMPLE_FOLDERS
-      );
-
-      expect(result.duplicates).toEqual([]);
-      expect(result.uniqueEntries.length).toBe(3);
-
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
-      const callBody = JSON.parse(fetchSpy.mock.calls[0]![1]!.body as string);
-      expect(callBody.entries).toEqual([
-        {
-          clientKey: '0',
-          name: 'clip1.mp4',
-          fileSize: entryInNested.file.size,
-          folderId: '22222222-2222-4222-8222-222222222222',
-        },
-        {
-          clientKey: '1',
-          name: 'banner.png',
-          fileSize: entryInRoot.file.size,
-          folderId: null,
-        },
-      ]);
-    } finally {
-      global.fetch = originalFetch;
-    }
-  });
 
   it('Spec 046 US3: filterAndSortMediaItems and explorer UI support 4:5 portrait ratio filter', () => {
     const portraitItem: MediaItemResponse = {

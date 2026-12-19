@@ -29,13 +29,16 @@ import {
   flattenMediaPages,
   invalidateMediaAll,
   mediaScopeTotal,
+  seedMediaFolderCaches,
   useBatchCaptionMedia,
   useBatchDeleteMedia,
   useBatchMoveMedia,
   useCreateFolder,
   useDeleteFolder,
   useDeleteMediaItem,
-  useMediaFolders,
+  useMediaFolderChildren,
+  useMediaFolderPath,
+  useMediaFolderPathLabels,
   useMediaItems,
   useRenameFolder,
   useReparentMedia,
@@ -47,7 +50,6 @@ import { Button } from '@/components/shared/ui/button';
 import { setPreference, preferences } from '@/lib/storage/preferences';
 export { MEDIA_VIEW_MODE_STORAGE_KEY } from './media-library-helpers';
 export type { MoveTargetState, MediaLibraryExplorerProps } from './media-library-helpers';
-import { buildFolderBreadcrumbs } from './media-library-breadcrumbs';
 import {
   filterAndSortMediaItems,
   getScopeTagLabel,
@@ -59,16 +61,11 @@ export {
   filterAndSortMediaItems,
   getScopeTagLabel,
   getEmptyStateInfo,
-  resolveTargetFolderIdForEntry,
-  computeFolderSubtreeImpact,
-  checkServerDuplicateEntries,
   MEDIA_TYPE_LABELS,
   ASPECT_RATIO_SHORT_VALUES,
   CAPTION_STATUS_SHORT_VALUES,
   SORT_OPTION_SHORT_VALUES,
 } from './media-library-filters';
-
-export { buildFolderBreadcrumbs, formatFolderAncestryPath } from './media-library-breadcrumbs';
 export type { MediaImportModalProps } from './media-import-progress';
 export type { ActiveDropdownKey } from './media-library-filters';
 import { MediaToolbar } from './media-library-toolbar';
@@ -79,7 +76,6 @@ import { MediaLibraryMain } from './media-library-main';
 import { MediaLibraryOverlays } from './media-library-overlays';
 export type { MediaViewMode, MediaTypeFilterKey, AspectRatioFilterKey, CaptionStatusFilterKey, SortOptionKey, MediaSmartViewKey } from './media-types';
 
-export type { FolderSubtreeImpact } from './media-library-filters';
 export function MediaLibraryExplorer({
   subdomain,
   initialFolders,
@@ -100,7 +96,14 @@ export function MediaLibraryExplorer({
   // store. The route hydrates it server-first; the `initial*` props
   // remain as the test/seed API and feed the queries' initial data.
   const queryClient = useQueryClient();
-  const foldersQuery = useMediaFolders(subdomain, { initialFolders });
+  // Seed prop (tests): seed the children/path caches once so seeded
+  // renders fetch nothing. The route hydrates the cache instead.
+  useState(() => {
+    if (initialFolders) {
+      seedMediaFolderCaches(queryClient, subdomain, initialFolders);
+    }
+    return null;
+  });
   // Storage meter: same quota/usage source as upload enforcement, so
   // display and enforcement cannot disagree. On fetch failure the
   // meter hides and the server gates remain the backstop; the
@@ -108,7 +111,6 @@ export function MediaLibraryExplorer({
   const storageQuery = useMediaStorage(subdomain);
   const storageDisplay = storageQuery.data ?? null;
   const storageReadOnly = storageDisplay?.state === 'over';
-  const folders = useMemo<MediaFolder[]>(() => foldersQuery.data ?? [], [foldersQuery.data]);
 
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(
     initialCurrentFolderId
@@ -244,6 +246,20 @@ export function MediaLibraryExplorer({
     [itemsQuery.data]
   );
   const scopeTotal = mediaScopeTotal(itemsQuery.data);
+  // Children-only folders (spec 351): one level per query, the
+  // breadcrumb chain from the paths endpoint.
+  const foldersQuery = useMediaFolderChildren(subdomain, currentFolderId);
+  const currentSubfolders = useMemo<MediaFolder[]>(
+    () => foldersQuery.data ?? [],
+    [foldersQuery.data]
+  );
+  const folderPathQuery = useMediaFolderPath(subdomain, currentFolderId);
+  const breadcrumbs = useMemo(
+    () => folderPathQuery.data ?? [],
+    [folderPathQuery.data]
+  );
+  const currentFolderName = breadcrumbs.at(-1)?.name ?? null;
+  const hasFolders = currentSubfolders.length > 0 || currentFolderId !== null;
   const isLoading = itemsQuery.isPending || foldersQuery.isPending;
 
   // Modals
@@ -578,21 +594,17 @@ export function MediaLibraryExplorer({
     [queryClient, subdomain, refreshLibraryData, scope]
   );
 
-  // Breadcrumbs
-  const breadcrumbs = useMemo(
-    () => buildFolderBreadcrumbs(currentFolderId, folders),
-    [currentFolderId, folders]
-  );
-
-  // Subfolders under current folder (enforces real nesting)
-  const currentSubfolders = useMemo(() => {
-    return folders.filter((f) => (f.parentId ?? null) === (currentFolderId ?? null));
-  }, [folders, currentFolderId]);
-
   // The loaded pages ARE the current view: scoping, filtering, and
   // sorting happened server-side (spec 335), so display is the
   // flattened pages as they arrive.
   const displayedMediaItems = mediaItems;
+  // Search-result ancestry labels (spec 351): one batched paths
+  // request for the folders on screen.
+  const folderPathLabelsQuery = useMediaFolderPathLabels(
+    subdomain,
+    displayedMediaItems.map((item) => item.folderId),
+    { enabled: debouncedSearch.length > 0 }
+  );
 
   // Load more iff the scope has more than is loaded, and never
   // while the first page is loading or the query is in error —
@@ -695,7 +707,7 @@ export function MediaLibraryExplorer({
             setCaptionStatusFilter("all");
           }
         }}
-        scopeTagLabel={getScopeTagLabel(debouncedSearch, activeSmartView, currentFolderId, folders)}
+        scopeTagLabel={getScopeTagLabel(debouncedSearch, activeSmartView, currentFolderId, currentFolderName)}
         mediaTypeFilter={mediaTypeFilter}
         onMediaTypeChange={setMediaTypeFilter}
         aspectRatioFilter={aspectRatioFilter}
@@ -718,7 +730,9 @@ export function MediaLibraryExplorer({
         displayedMediaItems={displayedMediaItems}
         selectedIds={selectedIds}
         currentSubfolders={currentSubfolders}
-        folders={folders}
+        folderPathLabels={folderPathLabelsQuery.data}
+        hasFolders={hasFolders}
+        currentFolderName={currentFolderName}
         scopeTotal={scopeTotal}
         debouncedSearch={debouncedSearch}
         viewMode={viewMode}
@@ -765,7 +779,6 @@ export function MediaLibraryExplorer({
       <MediaLibraryOverlays
         subdomain={subdomain}
         selectedIds={selectedIds}
-        folders={folders}
         currentFolderId={currentFolderId}
         isBatchDeleting={isBatchDeleting}
         isBatchCaptioning={isBatchCaptioning}

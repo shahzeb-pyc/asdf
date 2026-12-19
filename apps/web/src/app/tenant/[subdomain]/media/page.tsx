@@ -1,20 +1,26 @@
 import {
-  FolderListResponseSchema,
+  FolderChildrenResponseSchema,
+  FolderPathsResponseSchema,
   MediaListResponseSchema,
 } from '@/lib/api/schemas/media';
-import { queryKeys } from '@/lib/data/query-keys';
 import {
   createServerQueryClient,
   fetchServerFirst,
   prefetchServerQueries,
 } from '@/lib/data/server';
-import { listMediaFolders, listMediaItems } from '@/lib/server/media';
+import {
+  getMediaFolderPaths,
+  listMediaFolderChildren,
+  listMediaItems,
+} from '@/lib/server/media';
 import { verifySessionCookie } from '@/lib/server/tenant-session';
 import { DataHydration } from '@/lib/data/provider';
 import { MediaLibraryExplorer } from '@/components/media/media-library-explorer';
 import {
   buildMediaListScope,
   MEDIA_LIST_LIMIT,
+  mediaFolderChildrenQuery,
+  mediaFolderPathQuery,
   mediaListQuery,
   toMediaFolder,
   toMediaItemResponse,
@@ -24,13 +30,21 @@ import {
 /**
  * Media Library route (spec 133 §6.1 / PR-133-1): a server component.
  *
- * Initial folders + the first media list load server-side IN PARALLEL
- * through the `lib/server` media functions (spec 286 slice 4 — no
- * loopback self-fetch) and dehydrate into the client cache under
- * `queryKeys.media`; the explorer island reads the cache — no
- * fetch-on-mount for initial data. Scoped paging (spec 335): the
- * prefetched list is the initial view's first page (the deep-linked
- * folder, or root), seeded in the scoped infinite query's shape.
+ * Initial folder children + the first media list load server-side
+ * IN PARALLEL through the `lib/server` media functions (spec 286
+ * slice 4 — no loopback self-fetch) and dehydrate into the client
+ * cache under `queryKeys.media`; the explorer island reads the
+ * cache — no fetch-on-mount for initial data. Scoped paging
+ * (spec 335): the prefetched list is the initial view's first page
+ * (the deep-linked folder, or root), seeded in the scoped infinite
+ * query's shape.
+ *
+ * Children-only folders (spec 351): the prefetch is one folder
+ * level plus the deep-linked folder's ancestry chain — the root
+ * of the largest library is 4 folders, not the whole 8,785-folder
+ * tree that used to block this document for a minute. Folder
+ * queries stay fresh for five minutes, so hydrated data is not
+ * refetched on mount.
  */
 export default async function TenantMediaLibraryPage({
   params,
@@ -40,7 +54,6 @@ export default async function TenantMediaLibraryPage({
   searchParams?: Promise<{ folder?: string | string[] }>;
 }) {
   const { subdomain } = await params;
-  const tenant = queryKeys.tenant(subdomain);
   const queryClient = createServerQueryClient(subdomain);
 
   // The server functions below take the verified session explicitly;
@@ -49,8 +62,9 @@ export default async function TenantMediaLibraryPage({
   const session = await verifySessionCookie();
 
   // The tray's "View in library" deep-links here (?folder=<id>). The id
-  // is validated against the fetched folders server-side: an unknown
-  // id falls back to root instead of rendering an empty folder view.
+  // is validated against the fetched ancestry chain server-side: an
+  // unknown id falls back to root instead of rendering an empty
+  // folder view.
   const search = await searchParams;
   const requestedFolder =
     search?.folder &&
@@ -62,8 +76,8 @@ export default async function TenantMediaLibraryPage({
       : null;
 
   // Initial scope: the deep-linked folder when given, else root.
-  // The id is validated against the fetched folders below; an
-  // unknown id falls back to root in the explorer, which then
+  // The id is validated against the fetched ancestry chain below;
+  // an unknown id falls back to root in the explorer, which then
   // fetches the root scope itself (this seed is simply unused).
   const initialScope = buildMediaListScope({
     currentFolderId: requestedFolder,
@@ -74,15 +88,40 @@ export default async function TenantMediaLibraryPage({
 
   const dehydratedState = await prefetchServerQueries(queryClient, [
     {
-      queryKey: tenant.media.folders,
+      queryKey: mediaFolderChildrenQuery(subdomain, requestedFolder).queryKey,
       queryFn: async () => {
         const data = await fetchServerFirst({
-          serverFn: () => listMediaFolders({ session, subdomain }),
-          schema: FolderListResponseSchema,
+          serverFn: () =>
+            listMediaFolderChildren({
+              session,
+              subdomain,
+              parentId: requestedFolder,
+            }),
+          schema: FolderChildrenResponseSchema,
         });
         return data.folders.map(toMediaFolder);
       },
     },
+    ...(requestedFolder
+      ? [
+          {
+            queryKey: mediaFolderPathQuery(subdomain, requestedFolder)
+              .queryKey,
+            queryFn: async () => {
+              const data = await fetchServerFirst({
+                serverFn: () =>
+                  getMediaFolderPaths({
+                    session,
+                    subdomain,
+                    folderIds: [requestedFolder],
+                  }),
+                schema: FolderPathsResponseSchema,
+              });
+              return data.paths[0]?.path ?? [];
+            },
+          },
+        ]
+      : []),
     {
       queryKey: mediaListQuery(subdomain, initialScope).queryKey,
       queryFn: async (): Promise<MediaListInfiniteData> => {
@@ -109,11 +148,13 @@ export default async function TenantMediaLibraryPage({
     },
   ]);
 
-  const folders = queryClient.getQueryData(tenant.media.folders) as
-    | Array<{ id: string }>
-    | undefined;
+  const requestedPath = requestedFolder
+    ? queryClient.getQueryData<Array<{ id: string }>>(
+        mediaFolderPathQuery(subdomain, requestedFolder).queryKey
+      )
+    : undefined;
   const initialCurrentFolderId =
-    requestedFolder && folders?.some((folder) => folder.id === requestedFolder)
+    requestedFolder && requestedPath && requestedPath.length > 0
       ? requestedFolder
       : null;
 

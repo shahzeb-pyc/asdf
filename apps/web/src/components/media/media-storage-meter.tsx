@@ -6,7 +6,10 @@ import type { MediaStorageResponse } from '@fbuploadpro/contracts';
 
 import { api, buildTenantApiPath } from '@/lib/api';
 import { MediaStorageResponseSchema } from '@/lib/api/schemas/billing';
-import { queryKeys } from '@/lib/data';
+import {
+  MEDIA_FOLDER_STALE_TIME,
+  mediaStorageQueryKey,
+} from './media-data';
 import {
   formatStorageGbOneDecimal,
   type MediaStorageDisplay,
@@ -26,12 +29,17 @@ import {
 
 export function mediaStorageQuery(subdomain: string) {
   return {
-    queryKey: [...queryKeys.tenant(subdomain).media.all, 'storage'] as const,
+    queryKey: mediaStorageQueryKey(subdomain),
     queryFn: async ({ signal }: { signal: AbortSignal }): Promise<MediaStorageResponse> =>
       api.get(buildTenantApiPath(subdomain, '/billing/storage'), {
         schema: MediaStorageResponseSchema,
         signal,
       }),
+    // Spec 351: usage changes through this surface's own uploads
+    // and deletes, which invalidate the media subtree / storage
+    // key — no focus-refetch storm for a 0.5s aggregate.
+    staleTime: MEDIA_FOLDER_STALE_TIME,
+    refetchOnWindowFocus: false,
   };
 }
 
@@ -40,6 +48,8 @@ export function useMediaStorage(subdomain: string) {
   return useQuery({
     queryKey: definition.queryKey,
     queryFn: definition.queryFn,
+    staleTime: definition.staleTime,
+    refetchOnWindowFocus: definition.refetchOnWindowFocus,
   });
 }
 

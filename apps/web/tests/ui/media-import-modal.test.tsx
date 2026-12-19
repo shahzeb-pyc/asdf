@@ -29,7 +29,10 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { QueryClientProvider } from '@tanstack/react-query';
 import type { MediaFolder } from '@fbuploadpro/contracts';
+
+import { createQueryClient } from '@/lib/data/query-client';
 
 import { MediaImportModal } from '@/components/media/media-import-modal';
 import { ImportProgressRow } from '@/components/media/media-import-progress-row';
@@ -178,6 +181,44 @@ function installFetchStub(behaviour: FetchBehaviour = {}) {
           : [];
         return jsonResponse({ duplicates });
       }
+      if (url.includes('/media/folders/paths')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          folderIds?: string[];
+        };
+        return jsonResponse({
+          paths: (body.folderIds ?? []).map((folderId) => {
+            const path: Array<{
+              id: string;
+              parentId: string | null;
+              name: string;
+            }> = [];
+            let cursor = FOLDERS.find((folder) => folder.id === folderId);
+            while (cursor) {
+              path.unshift({
+                id: cursor.id,
+                parentId: cursor.parentId,
+                name: cursor.name,
+              });
+              cursor = cursor.parentId
+                ? FOLDERS.find((folder) => folder.id === cursor!.parentId)
+                : undefined;
+            }
+            return { folderId, path };
+          }),
+        });
+      }
+      if (url.includes('/media/folders')) {
+        const parentId = new URL(url, 'http://localhost').searchParams.get(
+          'parentId'
+        );
+        return jsonResponse({
+          folders: FOLDERS.filter(
+            (folder) => (folder.parentId ?? null) === parentId
+          ),
+          parentId,
+          unorganizedCount: 0,
+        });
+      }
       if (url.includes('/media/upload-url')) return jsonResponse(PRESIGN);
       if (url.includes('/media/confirm')) return jsonResponse(CONFIRM_ITEM);
       // Presigned storage URLs (thumbnail PUT) and anything else.
@@ -194,12 +235,16 @@ function renderModal(overrides: Partial<React.ComponentProps<typeof MediaImportM
     isOpen: true,
     initialFiles: [],
     currentFolderId: null,
-    folders: FOLDERS,
     onClose: vi.fn(),
     onUploadSuccess: vi.fn(),
     ...overrides,
   };
-  const utils = render(<MediaImportModal {...props} />);
+  const client = createQueryClient('acme');
+  const utils = render(
+    <QueryClientProvider client={client}>
+      <MediaImportModal {...props} />
+    </QueryClientProvider>
+  );
   return { ...utils, props };
 }
 
@@ -237,7 +282,7 @@ describe('MediaImportModal — staging (Spec 072 behaviours, PB-2/PB-12)', () =>
     await waitFor(() => expect(screen.getByTestId('start-import-btn')).toBeEnabled());
   });
 
-  it('destination defaults to the folder being viewed (PB-12)', () => {
+  it('destination defaults to the folder being viewed (PB-12)', async () => {
     installFetchStub();
     const file = new File(['sample'], 'clip.mp4', { type: 'video/mp4' });
     renderModal({
@@ -245,7 +290,13 @@ describe('MediaImportModal — staging (Spec 072 behaviours, PB-2/PB-12)', () =>
       currentFolderId: '11111111-1111-4111-8111-111111111111',
     });
 
-    expect(screen.getByTestId('destination-folder-pill')).toHaveTextContent('Campaign A');
+    // The destination name resolves from its ancestry chain
+    // (spec 351), so it lands asynchronously.
+    await waitFor(() =>
+      expect(screen.getByTestId('destination-folder-pill')).toHaveTextContent(
+        'Campaign A'
+      )
+    );
     expect(screen.getByTestId('import-staging-subtext')).toHaveTextContent(
       '1 file selected · will be added to Campaign A'
     );

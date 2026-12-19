@@ -30,7 +30,12 @@ export interface MediaLibraryMainProps {
   displayedMediaItems: MediaItemResponse[];
   selectedIds: string[];
   currentSubfolders: MediaFolder[];
-  folders: MediaFolder[];
+  /** Ancestry labels by folder id for search results (spec 351). */
+  folderPathLabels?: Map<string, string> | undefined;
+  /** Whether the library has folders (first-use empty state). */
+  hasFolders?: boolean | undefined;
+  /** Name of the folder being viewed, from its ancestry chain. */
+  currentFolderName?: string | null | undefined;
   /** Total items in the current scope (spec 335), for the
    *  loaded/total line. Undefined until the first page lands. */
   scopeTotal?: number | undefined;
@@ -66,7 +71,9 @@ export function MediaLibraryMain({
   displayedMediaItems,
   selectedIds,
   currentSubfolders,
-  folders,
+  folderPathLabels,
+  hasFolders,
+  currentFolderName = null,
   scopeTotal,
   debouncedSearch,
   viewMode,
@@ -92,11 +99,6 @@ export function MediaLibraryMain({
   onMoveMediaRequest,
   onFilesDrop,
 }: Readonly<MediaLibraryMainProps>) {
-  const currentFolderName =
-    currentFolderId != null
-      ? (folders.find((f) => f.id === currentFolderId)?.name ?? null)
-      : null;
-
   return (
     <main data-testid="media-explorer-body" className="flex w-full min-w-0 flex-col">
       {/* Slim Context Row: Breadcrumb in Plain Text on Left, "Select all" on Right */}
@@ -184,7 +186,6 @@ export function MediaLibraryMain({
       {currentSubfolders.length > 0 && !debouncedSearch && !activeSmartView && (
         <SubfoldersSection
           currentSubfolders={currentSubfolders}
-          folders={folders}
           viewMode={viewMode}
           isLocked={isLocked}
           onSelectFolder={(id) => onNavigateFolder(id)}
@@ -202,7 +203,8 @@ export function MediaLibraryMain({
         isLoading={isLoading}
         selectedIds={selectedIds}
         debouncedSearch={debouncedSearch}
-        folders={folders}
+        folderPathLabels={folderPathLabels}
+        hasFolders={hasFolders}
         activeSmartView={activeSmartView}
         totalMediaCount={scopeTotal}
         activeFilterCount={activeFilterCount}

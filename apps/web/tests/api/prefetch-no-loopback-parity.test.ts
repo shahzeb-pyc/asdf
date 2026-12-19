@@ -25,6 +25,7 @@ import { GET as getByoc } from '../../src/app/api/tenant/[subdomain]/settings/by
 import { GET as getPlatformCredentialsRoute } from '../../src/app/api/tenant/[subdomain]/settings/platform-credentials/[platform]/route';
 import { GET as getWorkspaces } from '../../src/app/api/workspaces/route';
 import { handleListFolders } from '../../src/app/api/tenant/[subdomain]/media/folders/route';
+import { handleFolderPaths } from '../../src/app/api/tenant/[subdomain]/media/folders/paths/route';
 import { handleListMedia } from '../../src/app/api/tenant/[subdomain]/media/route';
 import {
   getFacebookPageDetail,
@@ -38,7 +39,7 @@ import {
   listThreadsAccounts,
 } from '../../src/lib/server/accounts';
 import { getByocSettings, getPlatformCredentials, listWorkspaces } from '../../src/lib/server/settings';
-import { listMediaFolders } from '../../src/lib/server/media';
+import { getMediaFolderPaths, listMediaFolderChildren } from '../../src/lib/server/media';
 import { listMediaItems } from '../../src/lib/server/media';
 import { createMockSupabasePages } from '../helpers/mock-supabase-pages';
 import * as authClients from '@/lib/auth/clients';
@@ -1407,6 +1408,7 @@ describe('spec 286 — route/data-function parity', () => {
     const self = () => chain;
     chain.select = self;
     chain.eq = self;
+    chain.is = self;
     chain.order = self;
     chain.range = () => Promise.resolve(result);
     chain.then = (onFulfilled: (value: unknown) => void) =>
@@ -1420,40 +1422,107 @@ describe('spec 286 — route/data-function parity', () => {
     error?: { message: string } | null
   ) {
     return {
-      from: (table: string) => {
-        if (table === 'media_folders') {
-          return supabaseChain({ data: folders, error: error ?? null });
+      rpc: async (fn: string, args: Record<string, unknown>) => {
+        if (error) return { data: null, error };
+        if (fn === 'media_folder_children') {
+          const parentId = args.p_parent_id as string | null;
+          return {
+            data: folders
+              .filter((folder) => (folder.parent_id ?? null) === parentId)
+              .map((folder) => ({
+                ...folder,
+                item_count: itemFolderIds.filter((id) => id === folder.id).length,
+                subfolder_count: folders.filter(
+                  (candidate) => candidate.parent_id === folder.id
+                ).length,
+              })),
+            error: null,
+          };
         }
-        return supabaseChain({
-          data: itemFolderIds.map((folder_id) => ({ folder_id })),
-          error: error ?? null,
-        });
+        if (fn === 'media_folder_paths') {
+          const rows: Array<Record<string, unknown>> = [];
+          for (const folderId of args.p_folder_ids as string[]) {
+            let cursor = folders.find((folder) => folder.id === folderId);
+            let depth = 0;
+            while (cursor) {
+              rows.push({
+                folder_id: folderId,
+                depth,
+                id: cursor.id,
+                parent_id: cursor.parent_id ?? null,
+                name: cursor.name,
+              });
+              depth += 1;
+              cursor = cursor.parent_id
+                ? folders.find((folder) => folder.id === cursor!.parent_id)
+                : undefined;
+            }
+          }
+          return { data: rows, error: null };
+        }
+        return { data: null, error: { message: `unexpected rpc ${fn}` } };
+      },
+      from: (table: string) => {
+        if (table === 'media_items') {
+          return supabaseChain({
+            data: null,
+            count: itemFolderIds.filter((id) => id === null).length,
+            error: error ?? null,
+          });
+        }
+        return supabaseChain({ data: [], error: error ?? null });
       },
     } as unknown as SupabaseClient;
   }
 
   function foldersListDb() {
-    return mockSqlDb([
-      [
-        'FROM media_folders',
-        [
-          folderRow({}),
-          folderRow({
-            id: childFolderId,
-            parent_id: folderId,
-            name: 'Week 1 Reels',
-            item_count: 4,
-            subfolder_count: 0,
-            created_at: '2026-10-08T10:00:00.000Z',
-            updated_at: '2026-10-08T10:00:00.000Z',
-          }),
-        ],
-      ],
-      ['folder_id IS NULL', [{ unorganized_count: 3 }]],
-    ]);
+    const rows = [
+      folderRow({}),
+      folderRow({
+        id: childFolderId,
+        parent_id: folderId,
+        name: 'Week 1 Reels',
+        item_count: 4,
+        subfolder_count: 0,
+        created_at: '2026-10-08T10:00:00.000Z',
+        updated_at: '2026-10-08T10:00:00.000Z',
+      }),
+    ];
+    return {
+      query: vi.fn((sql: string, params: unknown[] = []) => {
+        if (sql.includes('WITH children AS')) {
+          const parentId = params[1] as string | null;
+          return Promise.resolve(
+            rows.filter((row) => row.parent_id === parentId)
+          );
+        }
+        if (sql.includes('WITH RECURSIVE chain AS')) {
+          return Promise.resolve([
+            {
+              folder_id: childFolderId,
+              depth: 0,
+              id: childFolderId,
+              parent_id: folderId,
+              name: 'Week 1 Reels',
+            },
+            {
+              folder_id: childFolderId,
+              depth: 1,
+              id: folderId,
+              parent_id: null,
+              name: 'Spring Campaigns',
+            },
+          ]);
+        }
+        if (sql.includes('folder_id IS NULL')) {
+          return Promise.resolve([{ unorganized_count: 3 }]);
+        }
+        return Promise.resolve([]);
+      }),
+    } as unknown as DatabaseClient;
   }
 
-  it('media folders list (SQL path): route and data function return identical JSON', async () => {
+  it('media folder children (SQL path): route and data function return identical JSON per level', async () => {
     const db = foldersListDb();
     const req = new NextRequest('http://localhost:3000/api/tenant/acme/media/folders', {
       headers: { cookie },
@@ -1462,7 +1531,7 @@ describe('spec 286 — route/data-function parity', () => {
     expect(routeRes.status).toBe(200);
     const routeJson = await routeRes.json();
 
-    const data = await listMediaFolders({ session, subdomain: 'acme', dbClient: db });
+    const data = await listMediaFolderChildren({ session, subdomain: 'acme', parentId: null, dbClient: db });
     expect(data).toEqual(routeJson);
     expect(data).toEqual({
       folders: [
@@ -1476,22 +1545,55 @@ describe('spec 286 — route/data-function parity', () => {
           createdAt: '2026-10-07T10:00:00.000Z',
           updatedAt: '2026-10-07T10:00:00.000Z',
         },
-        {
-          id: childFolderId,
-          userId,
-          parentId: folderId,
-          name: 'Week 1 Reels',
-          itemCount: 4,
-          subfolderCount: 0,
-          createdAt: '2026-10-08T10:00:00.000Z',
-          updatedAt: '2026-10-08T10:00:00.000Z',
-        },
       ],
+      parentId: null,
       unorganizedCount: 3,
     });
+
+    const nestedReq = new NextRequest(
+      `http://localhost:3000/api/tenant/acme/media/folders?parentId=${folderId}`,
+      { headers: { cookie } }
+    );
+    const nestedRouteRes = await handleListFolders(nestedReq, 'acme', db);
+    expect(nestedRouteRes.status).toBe(200);
+    const nested = await listMediaFolderChildren({
+      session,
+      subdomain: 'acme',
+      parentId: folderId,
+      dbClient: db,
+    });
+    expect(nested).toEqual(await nestedRouteRes.json());
+    expect(nested.parentId).toBe(folderId);
+    expect(nested.folders.map((folder) => folder.id)).toEqual([childFolderId]);
+    expect(nested.folders[0]?.itemCount).toBe(4);
   });
 
-  it('media folders list (Supabase path): route and data function return identical JSON', async () => {
+  it('media folder paths: route and data function return identical JSON', async () => {
+    const db = foldersListDb();
+    const req = new NextRequest(
+      'http://localhost:3000/api/tenant/acme/media/folders/paths',
+      {
+        method: 'POST',
+        headers: { cookie },
+        body: JSON.stringify({ folderIds: [childFolderId] }),
+      }
+    );
+    const routeRes = await handleFolderPaths(req, 'acme', db);
+    expect(routeRes.status).toBe(200);
+    const data = await getMediaFolderPaths({
+      session,
+      subdomain: 'acme',
+      folderIds: [childFolderId],
+      dbClient: db,
+    });
+    expect(data).toEqual(await routeRes.json());
+    expect(data.paths[0]?.path.map((entry) => entry.name)).toEqual([
+      'Spring Campaigns',
+      'Week 1 Reels',
+    ]);
+  });
+
+  it('media folder children (Supabase path): route and data function return identical JSON per level', async () => {
     const mock = foldersSupabase(
       [
         folderTableRow({}),
@@ -1513,7 +1615,7 @@ describe('spec 286 — route/data-function parity', () => {
     expect(routeRes.status).toBe(200);
     const routeJson = await routeRes.json();
 
-    const data = await listMediaFolders({ session, subdomain: 'acme', dbClient: mock });
+    const data = await listMediaFolderChildren({ session, subdomain: 'acme', parentId: null, dbClient: mock });
     expect(data).toEqual(routeJson);
     expect(data).toEqual({
       folders: [
@@ -1527,33 +1629,44 @@ describe('spec 286 — route/data-function parity', () => {
           createdAt: '2026-10-07T10:00:00.000Z',
           updatedAt: '2026-10-07T10:00:00.000Z',
         },
-        {
-          id: childFolderId,
-          userId,
-          parentId: folderId,
-          name: 'Week 1 Reels',
-          itemCount: 1,
-          subfolderCount: 0,
-          createdAt: '2026-10-08T10:00:00.000Z',
-          updatedAt: '2026-10-08T10:00:00.000Z',
-        },
       ],
+      parentId: null,
       unorganizedCount: 1,
+    });
+
+    const nestedReq = new NextRequest(
+      `http://localhost:3000/api/tenant/acme/media/folders?parentId=${folderId}`,
+      { headers: { cookie } }
+    );
+    const nestedRouteRes = await handleListFolders(nestedReq, 'acme', mock);
+    expect(nestedRouteRes.status).toBe(200);
+    const nested = await listMediaFolderChildren({
+      session,
+      subdomain: 'acme',
+      parentId: folderId,
+      dbClient: mock,
+    });
+    expect(nested).toEqual(await nestedRouteRes.json());
+    expect(nested.folders).toHaveLength(1);
+    expect(nested.folders[0]).toMatchObject({
+      id: childFolderId,
+      itemCount: 1,
+      subfolderCount: 0,
     });
   });
 
-  it('media folders list answers 401 without a session', async () => {
+  it('media folder children answers 401 without a session', async () => {
     const req = new NextRequest('http://localhost:3000/api/tenant/acme/media/folders');
     const routeRes = await handleListFolders(req, 'acme');
     expect(routeRes.status).toBe(401);
     expect(await routeRes.json()).toEqual({ error: 'Unauthorized' });
 
     await expect(
-      listMediaFolders({ session: null, subdomain: 'acme' })
+      listMediaFolderChildren({ session: null, subdomain: 'acme', parentId: null })
     ).rejects.toMatchObject({ status: 401 });
   });
 
-  it('media folders list answers 401 for a suspended session', async () => {
+  it('media folder children answers 401 for a suspended session', async () => {
     const suspendedToken = await signSessionToken(
       { ...sessionPayload, status: 'suspended' },
       TEST_SECRET
@@ -1570,11 +1683,15 @@ describe('spec 286 — route/data-function parity', () => {
     expect(await routeRes.json()).toEqual({ error: 'Unauthorized' });
 
     await expect(
-      listMediaFolders({ session: suspendedSession, subdomain: 'acme' })
+      listMediaFolderChildren({
+        session: suspendedSession,
+        subdomain: 'acme',
+        parentId: null,
+      })
     ).rejects.toMatchObject({ status: 401 });
   });
 
-  it('media folders list answers 500 when the database client is unavailable', async () => {
+  it('media folder children answers 500 when the database client is unavailable', async () => {
     vi.spyOn(authClients, 'getSupabaseAdminClient').mockReturnValue(null as never);
     const routeRes = await handleListFolders(
       new NextRequest('http://localhost:3000/api/tenant/acme/media/folders', {
@@ -1585,13 +1702,15 @@ describe('spec 286 — route/data-function parity', () => {
     expect(routeRes.status).toBe(500);
     expect(await routeRes.json()).toEqual({ error: 'Database service unavailable' });
 
-    await expect(listMediaFolders({ session, subdomain: 'acme' })).rejects.toMatchObject({
+    await expect(
+      listMediaFolderChildren({ session, subdomain: 'acme', parentId: null })
+    ).rejects.toMatchObject({
       status: 500,
       message: 'Database service unavailable',
     });
   });
 
-  it('media folders list answers 500 when the query fails', async () => {
+  it('media folder children answers 500 when the query fails', async () => {
     const mock = foldersSupabase([], [], { message: 'boom' });
     const req = new NextRequest('http://localhost:3000/api/tenant/acme/media/folders', {
       headers: { cookie },
@@ -1608,7 +1727,7 @@ describe('spec 286 — route/data-function parity', () => {
     });
 
     await expect(
-      listMediaFolders({ session, subdomain: 'acme', dbClient: mock })
+      listMediaFolderChildren({ session, subdomain: 'acme', parentId: null, dbClient: mock })
     ).rejects.toMatchObject({
       status: 500,
       message: 'Failed to list folders',
@@ -2744,7 +2863,7 @@ function queueItemsDb() {
       status: 401,
     });
     await expect(
-      listMediaFolders({ session: null, subdomain: 'acme' })
+      listMediaFolderChildren({ session: null, subdomain: 'acme', parentId: null })
     ).rejects.toMatchObject({ status: 401 });
     await expect(
       listMediaItems({

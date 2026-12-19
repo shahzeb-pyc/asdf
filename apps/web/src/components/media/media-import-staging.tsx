@@ -18,40 +18,30 @@
  */
 
 import React, { useState } from 'react';
-import type { MediaFolder } from '@fbuploadpro/contracts';
 import { FileTextIcon, FilmIcon, FolderIcon, ImageIcon, XIcon } from 'lucide-react';
 
 import { Button } from '@/components/shared/ui/button';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/shared/ui/select';
 import { formatBytes, type ImportQueueItem } from './media-types';
-
-/** Select value standing for the library root (Radix needs a string). */
-const ROOT_VALUE = 'library';
+import { FolderDestinationSelect } from './media-folder-destination-select';
 
 // -----------------------------------------------------------------------------
 // Destination picker + header
 // -----------------------------------------------------------------------------
 export interface ImportStagingHeaderProps {
+  subdomain: string;
   totalCount: number;
   destinationFolderName: string;
   selectedFolderId: string | null;
-  folders: MediaFolder[];
   onSelectFolder: (folderId: string | null) => void;
   /** When true, the destination is fixed: static text, no picker. */
   lockDestination?: boolean | undefined;
 }
 
 export function ImportStagingHeader({
+  subdomain,
   totalCount,
   destinationFolderName,
   selectedFolderId,
-  folders,
   onSelectFolder,
   lockDestination = false,
 }: Readonly<ImportStagingHeaderProps>) {
@@ -80,36 +70,18 @@ export function ImportStagingHeader({
             To:&nbsp;{destinationFolderName}
           </span>
         ) : (
-        <Select
-          value={selectedFolderId ?? ROOT_VALUE}
-          onValueChange={(value) =>
-            onSelectFolder(value === ROOT_VALUE ? null : value)
-          }
-        >
-          <SelectTrigger
-            size="sm"
-            data-testid="destination-folder-pill"
-            aria-label={`Import destination: ${destinationFolderName}`}
-            className="min-h-11 sm:min-h-8"
-          >
-            <span>To:&nbsp;</span>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent data-testid="destination-dropdown">
-            <SelectItem value={ROOT_VALUE} data-testid="destination-option-root">
-              Library
-            </SelectItem>
-            {folders.map((f) => (
-              <SelectItem
-                key={f.id}
-                value={f.id}
-                data-testid={`destination-option-${f.id}`}
-              >
-                {f.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <FolderDestinationSelect
+          subdomain={subdomain}
+          value={selectedFolderId}
+          onChange={onSelectFolder}
+          size="sm"
+          testId="destination-folder-pill"
+          contentTestId="destination-dropdown"
+          optionTestIdPrefix="destination-option-"
+          ariaLabel={`Import destination: ${destinationFolderName}`}
+          prefixLabel={<span>To:&nbsp;</span>}
+          className="min-h-11 sm:min-h-8"
+        />
         )}
       </div>
     </div>

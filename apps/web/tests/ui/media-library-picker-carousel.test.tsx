@@ -188,7 +188,8 @@ beforeEach(() => {
     libraryItem(4, 'video'),
   ];
   apiGet.mockImplementation(async (path: string) => {
-    if (path.includes('/media/folders')) return { folders: [] };
+    if (path.includes('/media/folders'))
+      return { folders: [], parentId: null, unorganizedCount: 0 };
     if (path.includes('/media')) {
       return { items: libraryItems, total: libraryItems.length };
     }

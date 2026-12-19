@@ -16,12 +16,15 @@
  * directly any more (the import engine's app-API calls are PR-133-4).
  *
  * Invalidations are named per mutation (spec 137 §3.2 / spec 133 §6.1):
- *   - folder create / rename / delete / reparent -> folders + list
+ *   - folder create / rename / reparent           -> folders + list
+ *   - folder delete                               -> folders + list + storage
  *   - item move (reparent)                        -> folders + list
- *   - batch move / batch delete / batch caption    -> list
- *   - item caption update / item delete            -> list
- * Folder counts (itemCount / subfolderCount) live on the folders
- * query, so any mutation that can change a count invalidates both.
+ *   - batch move                                  -> folders + list
+ *   - batch delete / item delete                  -> folders + list + storage
+ *   - batch caption / item caption update         -> list
+ * Folder counts (itemCount / subfolderCount) live on the children
+ * queries under the folders prefix, so any mutation that can
+ * change a count invalidates that prefix (spec 351).
  */
 
 import {
@@ -39,7 +42,9 @@ import {
   CheckDuplicatesResponseSchema,
   DeleteFolderResponseSchema,
   DeleteMediaItemResponseSchema,
-  FolderListResponseSchema,
+  FolderChildrenResponseSchema,
+  FolderImpactResponseSchema,
+  FolderPathsResponseSchema,
   MediaFolderSchema,
   MediaItemSchema,
   MediaListResponseSchema,
@@ -47,6 +52,7 @@ import {
   type CheckDuplicatesResponse,
   type DeleteFolderResponse,
   type DeleteMediaItemResponse,
+  type FolderPathEntry,
   type MediaFolder as ApiMediaFolder,
   type MediaItem as ApiMediaItem,
 } from '@/lib/api/schemas/media';
@@ -283,18 +289,73 @@ export function mediaListQuery(subdomain: string, scope: MediaListScope) {
   };
 }
 
-export function mediaFoldersQuery(subdomain: string) {
+/**
+ * Folder reads (spec 351): children-only, one level per query —
+ * the whole-tree folders query is deleted. Folder structure
+ * changes only through this surface's own mutations (which
+ * invalidate the folders prefix), so these queries stay fresh for
+ * five minutes and never refetch on window focus: the old 60s
+ * freshness + focus refetch re-ran the most expensive read in the
+ * library on every tab focus, and SSR-prefetched data arrived
+ * already stale, doubling the first load.
+ */
+export const MEDIA_FOLDER_STALE_TIME = 5 * 60_000;
+
+const folderQueryFreshness = {
+  staleTime: MEDIA_FOLDER_STALE_TIME,
+  refetchOnWindowFocus: false,
+} as const;
+
+export function mediaFolderChildrenQuery(
+  subdomain: string,
+  parentId: string | null
+) {
   const tenant = queryKeys.tenant(subdomain);
   return {
-    queryKey: tenant.media.folders,
-    queryFn: async ({ signal }: { signal: AbortSignal }): Promise<MediaFolder[]> => {
+    queryKey: [...tenant.media.folders, 'children', parentId] as const,
+    queryFn: async ({
+      signal,
+    }: {
+      signal: AbortSignal;
+    }): Promise<MediaFolder[]> => {
       const data = await api.get(buildTenantApiPath(subdomain, '/media/folders'), {
-        schema: FolderListResponseSchema,
+        schema: FolderChildrenResponseSchema,
+        query: { parentId: parentId ?? undefined },
         signal,
       });
       return data.folders.map(toMediaFolder);
     },
+    ...folderQueryFreshness,
   };
+}
+
+export function mediaFolderPathQuery(
+  subdomain: string,
+  folderId: string | null
+) {
+  const tenant = queryKeys.tenant(subdomain);
+  return {
+    queryKey: [...tenant.media.folders, 'path', folderId] as const,
+    queryFn: async ({
+      signal,
+    }: {
+      signal: AbortSignal;
+    }): Promise<FolderPathEntry[]> => {
+      if (!folderId) return [];
+      const data = await api.post(
+        buildTenantApiPath(subdomain, '/media/folders/paths'),
+        { folderIds: [folderId] },
+        { schema: FolderPathsResponseSchema, signal }
+      );
+      return data.paths[0]?.path ?? [];
+    },
+    ...folderQueryFreshness,
+  };
+}
+
+/** Ancestry label for one folder: "Campaign A / Reels", root is "Library". */
+export function formatFolderPathLabel(path: FolderPathEntry[]): string {
+  return path.length === 0 ? 'Library' : path.map((f) => f.name).join(' / ');
 }
 
 /* ------------------------------------------------------------------ */
@@ -327,6 +388,26 @@ export function invalidateMediaAll(client: QueryClient, subdomain: string): Prom
   });
 }
 
+/** The storage meter's query key (owned here so delete mutations
+ *  can invalidate it alongside the list). */
+export function mediaStorageQueryKey(subdomain: string) {
+  return [...queryKeys.tenant(subdomain).media.all, 'storage'] as const;
+}
+
+/** Invalidate folders + list + storage (folder delete and item/batch
+ *  delete: counts drop and storage is freed). */
+export async function invalidateMediaFoldersListAndStorage(
+  client: QueryClient,
+  subdomain: string
+): Promise<void> {
+  const tenant = queryKeys.tenant(subdomain);
+  await Promise.all([
+    client.invalidateQueries({ queryKey: tenant.media.folders }),
+    client.invalidateQueries({ queryKey: tenant.media.list }),
+    client.invalidateQueries({ queryKey: mediaStorageQueryKey(subdomain) }),
+  ]);
+}
+
 /* ------------------------------------------------------------------ */
 /* Queries.                                                            */
 /* ------------------------------------------------------------------ */
@@ -338,6 +419,8 @@ export interface MediaDataOptions {
    *  caller; `initialTotal` is that scope's total. */
   initialItems?: MediaItemResponse[] | undefined;
   initialTotal?: number | undefined;
+  /** Seed folder set (tests): seeds children/path caches via
+   *  `seedMediaFolderCaches`; the route hydrates instead. */
   initialFolders?: MediaFolder[] | undefined;
   /** Fetch only while true (the picker fetches only while open). */
   enabled?: boolean | undefined;
@@ -377,15 +460,160 @@ export function useMediaItems(
   });
 }
 
-export function useMediaFolders(subdomain: string, options: MediaDataOptions = {}) {
-  const definition = mediaFoldersQuery(subdomain);
+export function useMediaFolderChildren(
+  subdomain: string,
+  parentId: string | null,
+  options: MediaDataOptions = {}
+) {
+  const definition = mediaFolderChildrenQuery(subdomain, parentId);
   return useQuery({
     queryKey: definition.queryKey,
     queryFn: definition.queryFn,
-    ...(options.initialFolders !== undefined
-      ? { initialData: options.initialFolders }
-      : {}),
+    staleTime: definition.staleTime,
+    refetchOnWindowFocus: definition.refetchOnWindowFocus,
+    ...(options.enabled !== undefined ? { enabled: options.enabled } : {}),
   });
+}
+
+/** Breadcrumb chain for the folder being viewed (root-first). */
+export function useMediaFolderPath(
+  subdomain: string,
+  folderId: string | null,
+  options: { enabled?: boolean | undefined } = {}
+) {
+  const definition = mediaFolderPathQuery(subdomain, folderId);
+  return useQuery({
+    queryKey: definition.queryKey,
+    queryFn: definition.queryFn,
+    staleTime: definition.staleTime,
+    refetchOnWindowFocus: definition.refetchOnWindowFocus,
+    enabled: options.enabled ?? folderId !== null,
+  });
+}
+
+/**
+ * Ancestry labels for many folders at once (search results): one
+ * batched paths request for the folders whose chain is not already
+ * cached, merged with the cached chains. Returns folderId -> label.
+ */
+export function useMediaFolderPathLabels(
+  subdomain: string,
+  folderIds: Array<string | null>,
+  options: { enabled?: boolean | undefined } = {}
+) {
+  const client = useQueryClient();
+  const tenant = queryKeys.tenant(subdomain);
+  const uniqueIds = [...new Set(folderIds.filter((id) => id !== null))].sort();
+  // Chains already cached (seeded, prefetched, or fetched for
+  // breadcrumbs) label synchronously — no "in Library" flash while
+  // the batched request for the rest is in flight.
+  const cachedLabels = new Map<string, string>();
+  for (const folderId of uniqueIds) {
+    const cached = client.getQueryData<FolderPathEntry[]>(
+      mediaFolderPathQuery(subdomain, folderId).queryKey
+    );
+    if (cached) cachedLabels.set(folderId, formatFolderPathLabel(cached));
+  }
+  return useQuery({
+    queryKey: [...tenant.media.folders, 'paths', uniqueIds.join(',')] as const,
+    ...(cachedLabels.size > 0 ? { placeholderData: cachedLabels } : {}),
+    queryFn: async ({ signal }): Promise<Map<string, string>> => {
+      const labels = new Map<string, string>();
+      const missing: string[] = [];
+      for (const folderId of uniqueIds) {
+        const cached = client.getQueryData<FolderPathEntry[]>(
+          mediaFolderPathQuery(subdomain, folderId).queryKey
+        );
+        if (cached) {
+          labels.set(folderId, formatFolderPathLabel(cached));
+        } else {
+          missing.push(folderId);
+        }
+      }
+      if (missing.length > 0) {
+        const data = await api.post(
+          buildTenantApiPath(subdomain, '/media/folders/paths'),
+          { folderIds: missing },
+          { schema: FolderPathsResponseSchema, signal }
+        );
+        for (const entry of data.paths) {
+          client.setQueryData(
+            mediaFolderPathQuery(subdomain, entry.folderId).queryKey,
+            entry.path
+          );
+          labels.set(entry.folderId, formatFolderPathLabel(entry.path));
+        }
+      }
+      return labels;
+    },
+    ...folderQueryFreshness,
+    enabled: (options.enabled ?? true) && uniqueIds.length > 0,
+  });
+}
+
+/** Exact subtree counts for the delete-folder confirmation. */
+export function useMediaFolderImpact(
+  subdomain: string,
+  folderId: string | null,
+  options: { enabled?: boolean | undefined } = {}
+) {
+  const tenant = queryKeys.tenant(subdomain);
+  return useQuery({
+    queryKey: [...tenant.media.folders, 'impact', folderId] as const,
+    queryFn: async ({ signal }) =>
+      api.get(
+        buildTenantApiPath(subdomain, `/media/folders/${folderId}/impact`),
+        { schema: FolderImpactResponseSchema, signal }
+      ),
+    ...folderQueryFreshness,
+    enabled: (options.enabled ?? true) && folderId !== null,
+  });
+}
+
+/**
+ * Seed the children/path caches from a known folder set (the
+ * explorer's `initialFolders` test/seed prop): every level present
+ * in the set and every folder's chain become cache entries, so
+ * seeded renders fetch nothing. Production seeding is the route's
+ * server prefetch, not this helper.
+ */
+export function seedMediaFolderCaches(
+  client: QueryClient,
+  subdomain: string,
+  folders: MediaFolder[]
+): void {
+  const byParent = new Map<string | null, MediaFolder[]>();
+  const byId = new Map<string, MediaFolder>();
+  for (const folder of folders) {
+    byId.set(folder.id, folder);
+    const siblings = byParent.get(folder.parentId ?? null) ?? [];
+    siblings.push(folder);
+    byParent.set(folder.parentId ?? null, siblings);
+  }
+  for (const [parentId, children] of byParent) {
+    client.setQueryData(
+      mediaFolderChildrenQuery(subdomain, parentId).queryKey,
+      children
+    );
+  }
+  for (const folder of folders) {
+    const path: FolderPathEntry[] = [];
+    const visited = new Set<string>();
+    let cursor: MediaFolder | undefined = folder;
+    while (cursor && !visited.has(cursor.id)) {
+      visited.add(cursor.id);
+      path.unshift({
+        id: cursor.id,
+        parentId: cursor.parentId ?? null,
+        name: cursor.name,
+      });
+      cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
+    }
+    client.setQueryData(
+      mediaFolderPathQuery(subdomain, folder.id).queryKey,
+      path
+    );
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -455,7 +683,7 @@ export function useRenameFolder(subdomain: string) {
   });
 }
 
-/** Folder delete — invalidates: folders + list. */
+/** Folder delete — invalidates: folders + list + storage. */
 export function useDeleteFolder(subdomain: string) {
   const client = useQueryClient();
   return useMutation({
@@ -463,7 +691,7 @@ export function useDeleteFolder(subdomain: string) {
       api.delete(buildTenantApiPath(subdomain, `/media/folders/${folderId}`), {
         schema: DeleteFolderResponseSchema,
       }),
-    onSuccess: () => invalidateMediaFoldersAndList(client, subdomain),
+    onSuccess: () => invalidateMediaFoldersListAndStorage(client, subdomain),
   });
 }
 
@@ -552,7 +780,8 @@ export function useUpdateItemCaption(subdomain: string) {
   });
 }
 
-/** Item delete — invalidates: list. */
+/** Item delete — invalidates: folders + list + storage (the
+ *  parent folder's itemCount / root unorganizedCount drops). */
 export function useDeleteMediaItem(subdomain: string) {
   const client = useQueryClient();
   return useMutation({
@@ -560,11 +789,11 @@ export function useDeleteMediaItem(subdomain: string) {
       api.delete(buildTenantApiPath(subdomain, `/media/${mediaId}`), {
         schema: DeleteMediaItemResponseSchema,
       }),
-    onSuccess: () => invalidateMediaList(client, subdomain),
+    onSuccess: () => invalidateMediaFoldersListAndStorage(client, subdomain),
   });
 }
 
-/** Batch delete — invalidates: list. */
+/** Batch delete — invalidates: folders + list + storage. */
 export function useBatchDeleteMedia(subdomain: string) {
   const client = useQueryClient();
   return useMutation({
@@ -573,7 +802,7 @@ export function useBatchDeleteMedia(subdomain: string) {
         action: 'delete',
         mediaIds,
       }, { schema: BatchMediaResponseSchema }),
-    onSuccess: () => invalidateMediaList(client, subdomain),
+    onSuccess: () => invalidateMediaFoldersListAndStorage(client, subdomain),
   });
 }
 
