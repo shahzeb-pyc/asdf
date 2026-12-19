@@ -38,6 +38,7 @@ import * as React from 'react';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import {
+  ArrowLeftRightIcon,
   ChevronLeftIcon,
   ExternalLinkIcon,
   MoreVerticalIcon,
@@ -90,6 +91,8 @@ export interface DedicatedPageHeaderProps {
    *  Optional so header-only renders keep calling onStatusToggle. */
   onMarkVerified?: (() => Promise<void>) | undefined;
   onDisconnectRequest: () => void | Promise<void>;
+  /** Opens the transfer dialog (spec 350); optional for test renders. */
+  onTransferRequest?: (() => void) | undefined;
   /** Opens the Create Posts dialogue; optional only for test renders. */
   onCreatePosts?: (() => void) | undefined;
 }
@@ -155,6 +158,7 @@ export function DedicatedPageHeader({
   onStatusToggle,
   onMarkVerified,
   onDisconnectRequest,
+  onTransferRequest,
   onCreatePosts,
 }: Readonly<DedicatedPageHeaderProps>) {
   const router = useRouter();
@@ -545,6 +549,19 @@ export function DedicatedPageHeader({
                   <MenuSeparator />
                 </>
               )}
+              {onTransferRequest && (
+                <>
+                  <MenuItem
+                    data-testid="header-menu-transfer-btn"
+                    disabled={isUpdatingStatus || isDisconnecting}
+                    onSelect={() => onTransferRequest()}
+                  >
+                    <ArrowLeftRightIcon aria-hidden />
+                    <span>Transfer to another account</span>
+                  </MenuItem>
+                  <MenuSeparator />
+                </>
+              )}
               <MenuItem
                 variant="destructive"
                 data-testid="header-menu-disconnect-btn"
@@ -568,7 +585,7 @@ export function DedicatedPageHeader({
           <AlertDialogHeader>
             <AlertDialogTitle>Disconnect {page.pageName}?</AlertDialogTitle>
             <AlertDialogDescription>
-              This disconnects only this Facebook Page, not the Facebook account — other pages from the same account stay connected, and the access token for this page is cleared. Queued posts are cancelled, but posts already publishing are untouched and will finish.
+              This disconnects only this Facebook Page, not the Facebook account — other pages from the same account stay connected, and the access token for this page is cleared. Queued posts are cancelled, but posts already publishing are untouched and will finish. To keep the queue, transfer the page to another account first instead of disconnecting.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -76,6 +76,13 @@ const ConnectAccountModal = dynamic(
     ),
   { ssr: false }
 );
+const TransferPagesDialog = dynamic(
+  () =>
+    import('@/components/accounts/transfer-pages-dialog').then(
+      (m) => m.TransferPagesDialog
+    ),
+  { ssr: false }
+);
 const DisconnectAccountDialog = dynamic(
   () =>
     import('@/components/accounts/disconnect-account-dialog').then(
@@ -266,6 +273,8 @@ export function AccountsShell({ subdomain }: Readonly<AccountsShellProps>) {
   const [reconnectingAccount, setReconnectingAccount] =
     React.useState<FacebookAccountItem | null>(null);
   const [disconnectingAccount, setDisconnectingAccount] =
+    React.useState<FacebookAccountItem | null>(null);
+  const [transferringAccount, setTransferringAccount] =
     React.useState<FacebookAccountItem | null>(null);
   // Audit BG17: the failure message shown INSIDE the dialog
   // (the dialog stays open on failure); the page banner below
@@ -548,6 +557,7 @@ export function AccountsShell({ subdomain }: Readonly<AccountsShellProps>) {
                 setIsDisconnectMounted(true);
                 setDisconnectingAccount(acc);
               }}
+              onTransferAll={(acc) => setTransferringAccount(acc)}
             />
           ))}
         </div>
@@ -653,6 +663,26 @@ export function AccountsShell({ subdomain }: Readonly<AccountsShellProps>) {
           existingAccountIds={existingAccountIds}
           reconnectingAccount={reconnectingAccount}
           initialAccounts={accounts}
+        />
+      )}
+
+      {/* Bulk transfer dialog (spec 350, lazy like the others) */}
+      {transferringAccount && (
+        <TransferPagesDialog
+          subdomain={subdomain}
+          open={Boolean(transferringAccount)}
+          onOpenChange={(open) => {
+            if (!open) setTransferringAccount(null);
+          }}
+          target={{ mode: 'bulk', sourceAccount: transferringAccount }}
+          onTransferred={() => {
+            void queryClient.invalidateQueries({
+              queryKey: tenant.accounts.list,
+            });
+            void queryClient.invalidateQueries({
+              queryKey: tenant.pages.list,
+            });
+          }}
         />
       )}
 

@@ -93,6 +93,11 @@ export function DisconnectAccountDialog({
             <p className="m-0">
               <strong>{pagesCount} linked {pagesLabel}</strong> will be removed, and their queued posts and post history will be deleted from this app.
             </p>
+            <p className="m-0 mt-2">
+              To keep the pages and their queues, use{' '}
+              <strong>Transfer all pages</strong> on the account card first
+              to move them to another connected account.
+            </p>
             {linkedPages.length > 0 && (
               <ul
                 data-testid="disconnect-linked-pages-list"

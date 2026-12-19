@@ -93,6 +93,8 @@ export interface MirrorDetailHeaderProps {
   pausePending: boolean;
   /** Opens the shell's delete confirmation dialog (never instant). */
   onDeleteRequest: () => void;
+  /** Opens the transfer dialog (spec 350); Facebook targets only. */
+  onTransferRequest?: (() => void) | undefined;
   /**
    * Spec 155: link to Facebook Accounts for the banner's reconnect
    * action. Supplied by the Facebook detail shell.
@@ -106,6 +108,7 @@ export function MirrorDetailHeader({
   onPauseResume,
   pausePending,
   onDeleteRequest,
+  onTransferRequest,
   accountsHref,
 }: Readonly<MirrorDetailHeaderProps>) {
   const [menuOpen, setMenuOpen] = React.useState(false);
@@ -470,6 +473,20 @@ export function MirrorDetailHeader({
               >
                 {pausePending ? 'Updating...' : isPaused ? 'Resume' : 'Pause'}
               </button>
+              {onTransferRequest ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="mirror-detail-menu-transfer"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onTransferRequest();
+                  }}
+                  className="block w-full rounded-sm px-3 py-2.5 text-left text-body text-ink hover:bg-subtle"
+                >
+                  Transfer to another account
+                </button>
+              ) : null}
               <button
                 type="button"
                 role="menuitem"

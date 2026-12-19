@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
-import { ArrowDownIcon, ArrowLeftIcon, ArrowUpIcon, ExternalLinkIcon, PlayIcon, Trash2Icon, UsersIcon, XIcon } from 'lucide-react';
+import { ArrowDownIcon, ArrowLeftIcon, ArrowLeftRightIcon, ArrowUpIcon, ExternalLinkIcon, MoreVerticalIcon, PlayIcon, Trash2Icon, UsersIcon, XIcon } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { destinationFbStatusToAduStatus } from '@fbuploadpro/contracts';
 import {
@@ -28,6 +28,13 @@ import {
 } from '@/components/shared/ui/dialog';
 import { EmptyState } from '@/components/shared/ui/empty-state';
 import { Input } from '@/components/shared/ui/input';
+import {
+  Menu,
+  MenuContent,
+  MenuItem,
+  MenuTrigger,
+} from '@/components/shared/ui/menu';
+import { TransferPagesDialog } from '@/components/accounts/transfer-pages-dialog';
 import {
   Select,
   SelectContent,
@@ -54,6 +61,7 @@ interface ConfigView {
   destinationExternalId: string;
   destinationAvatarUrl: string | null;
   accountName: string | null;
+  accountId?: string | null;
   accountAvatarUrl: string | null;
   sourcePlatform: string;
   sourceUsername: string;
@@ -404,6 +412,7 @@ function AduDetailPageInner({ subdomain, configId }: { subdomain: string; config
   const [durations, setDurations] = React.useState<Record<string, number>>({});
   const [captionDraft, setCaptionDraft] = React.useState('');
   const [deleteOpen, setDeleteOpen] = React.useState(false);
+  const [transferOpen, setTransferOpen] = React.useState(false);
   const [deleteReelId, setDeleteReelId] = React.useState<string | null>(null);
   const [sourceOpen, setSourceOpen] = React.useState(false);
   const [newPlatform, setNewPlatform] = React.useState('instagram');
@@ -931,6 +940,31 @@ function AduDetailPageInner({ subdomain, configId }: { subdomain: string; config
             <Trash2Icon aria-hidden />
             Remove page
           </Button>
+          {/* Spec 350: ADU gains the three-dots menu the other page
+              details already have, holding Transfer. Toggle and
+              Remove stay exactly as they were. */}
+          <Menu>
+            <MenuTrigger asChild>
+              <Button
+                type="button"
+                variant="secondary"
+                size="icon"
+                data-testid="adu-detail-menu-btn"
+                aria-label="Page actions menu"
+              >
+                <MoreVerticalIcon aria-hidden />
+              </Button>
+            </MenuTrigger>
+            <MenuContent align="end">
+              <MenuItem
+                data-testid="adu-detail-menu-transfer-btn"
+                onSelect={() => setTransferOpen(true)}
+              >
+                <ArrowLeftRightIcon aria-hidden />
+                <span>Transfer to another account</span>
+              </MenuItem>
+            </MenuContent>
+          </Menu>
         </div>
       </div>
 
@@ -1299,6 +1333,21 @@ function AduDetailPageInner({ subdomain, configId }: { subdomain: string; config
           </TabsContent>
         )}
       </Tabs>
+
+      <TransferPagesDialog
+        subdomain={subdomain}
+        open={transferOpen}
+        onOpenChange={setTransferOpen}
+        target={{
+          mode: 'single',
+          destinationId: config.destinationId,
+          pageName: config.destinationName,
+          pageAvatarUrl: config.destinationAvatarUrl,
+          sourceAccountId: config.accountId ?? null,
+          sourceAccountName: config.accountName,
+        }}
+        onTransferred={() => void loadConfig(true)}
+      />
 
       <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <DialogContent>
