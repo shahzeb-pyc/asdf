@@ -243,6 +243,14 @@ BEGIN
   -- fb_status='paused'); rate_limited is page-level and kept; a plain
   -- disconnected copy reactivates. starting_followers is never in the
   -- merge payload, so the baseline cannot move.
+  -- The move runs in a subtransaction: page import does not take the
+  -- transfer advisory lock, so a copy imported under the target (or
+  -- any account) between the conflict check above and the updates
+  -- below surfaces as a unique_violation on the destinations index.
+  -- Roll the partial move and its audit rows back and report the
+  -- same conflict reason the pre-check returns, so bulk callers keep
+  -- their per-page results instead of dying on a generic error.
+  BEGIN
   FOR v_copy IN
     SELECT id, account_id, section, status,
            metadata ->> 'fb_status' AS fb_status
@@ -340,6 +348,19 @@ BEGIN
      AND target_platform = 'facebook'
      AND target_external_id = p_external_page_id
      AND status = 'error';
+  EXCEPTION WHEN unique_violation THEN
+    SELECT array_agg(DISTINCT section ORDER BY section) INTO v_sections
+      FROM public.destinations
+     WHERE workspace_id = p_workspace_id
+       AND platform = 'facebook'
+       AND external_destination_id = p_external_page_id
+       AND section IN ('schedule', 'adu', 'mirror');
+    reason := 'conflict_existing_copy';
+    destination_ids := '{}';
+    sections := coalesce(v_sections, '{}');
+    RETURN NEXT;
+    RETURN;
+  END;
 
   reason := 'transferred';
   destination_ids := v_moved_ids;

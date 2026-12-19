@@ -6,7 +6,9 @@
 # tables shaped like production and proves transfer_destination_page:
 # all section copies move in place (queue/slot ids untouched, error
 # marks cleared, baseline preserved), idempotent replay, already-on-
-# target, conflict block, publishing-in-flight refusal (queue + ADU),
+# target, conflict block, import-race unique_violation reported as
+# conflict with partial move rolled back, publishing-in-flight
+# refusal (queue + ADU),
 # paused preserved, rate_limited kept, disconnected reactivates,
 # target-not-active / not-found, service-role-only execute, not
 # security definer, idempotent re-apply.
@@ -254,6 +256,40 @@ case "$DENIED_OUT" in
   *"permission denied for function"*) echo "  ok: authenticated call denied" ;;
   *) fail "authenticated call did not fail with a permission error: $DENIED_OUT" ;;
 esac
+
+# Page 1010: import race. A copy imported under the target between
+# the conflict check and the move updates must surface as
+# conflict_existing_copy, with the partial move (adu section, which
+# updates first) and its audit row rolled back — not a raw
+# unique_violation. Simulated deterministically with a trigger that
+# inserts the target schedule copy just before the schedule update.
+psql_nb spec350 <<SQL
+INSERT INTO public.destinations (workspace_id, account_id, platform, external_destination_id, section, name, status, metadata) VALUES
+  ('$WS', '$SRC', 'facebook', '1010', 'adu', 'Race', 'active', '{}'),
+  ('$WS', '$SRC', 'facebook', '1010', 'schedule', 'Race', 'active', '{}');
+CREATE OR REPLACE FUNCTION public.spec350_race_import() RETURNS trigger
+LANGUAGE plpgsql AS \$\$
+BEGIN
+  IF NEW.external_destination_id = '1010' AND NEW.section = 'schedule' THEN
+    INSERT INTO public.destinations (workspace_id, account_id, platform, external_destination_id, section, name, status, metadata)
+    VALUES ('$WS', '$TGT', 'facebook', '1010', 'schedule', 'Race Import', 'active', '{}');
+  END IF;
+  RETURN NEW;
+END;
+\$\$;
+CREATE TRIGGER spec350_race_import
+  BEFORE UPDATE ON public.destinations
+  FOR EACH ROW EXECUTE FUNCTION public.spec350_race_import();
+SQL
+assert_eq "import race reports conflict, not unique_violation" "$(transfer 1010 "$TGT" key-1010-a)" "conflict_existing_copy:0:adu,schedule"
+psql_nb spec350 -c "DROP TRIGGER spec350_race_import ON public.destinations; DROP FUNCTION public.spec350_race_import();" >/dev/null
+assert_eq "race rolled back partial adu move" \
+  "$(q spec350 "SELECT count(*) FROM destinations WHERE external_destination_id='1010' AND account_id='$SRC'")" "2"
+assert_eq "race left no copies on target" \
+  "$(q spec350 "SELECT count(*) FROM destinations WHERE external_destination_id='1010' AND account_id='$TGT'")" "0"
+assert_eq "race wrote no audit rows" \
+  "$(q spec350 "SELECT count(*) FROM destination_transfers WHERE external_destination_id='1010'")" "0"
+assert_eq "retry after race transfers cleanly" "$(transfer 1010 "$TGT" key-1010-b)" "transferred:2:adu,schedule"
 
 note "re-apply migration (idempotent)"
 psql_nb spec350 -f "$BASE/migration.sql" >/dev/null
