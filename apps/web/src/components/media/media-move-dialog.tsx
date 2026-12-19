@@ -73,6 +73,7 @@ export function MoveTargetDialog({
               moveTarget.type === 'folder' ? moveTarget.folder?.id : null
             }
             testId="move-destination-select"
+            optionTestIdPrefix="destination-option-"
             id="move-destination-folder-select"
             className="w-full"
           />

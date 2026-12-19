@@ -32,7 +32,7 @@ export interface MediaLibraryMainProps {
   currentSubfolders: MediaFolder[];
   /** Ancestry labels by folder id for search results (spec 351). */
   folderPathLabels?: Map<string, string> | undefined;
-  /** Whether the library has any folder (first-use empty state). */
+  /** Whether the library has folders (first-use empty state). */
   hasFolders?: boolean | undefined;
   /** Name of the folder being viewed, from its ancestry chain. */
   currentFolderName?: string | null | undefined;

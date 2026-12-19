@@ -28,7 +28,7 @@ export interface MediaCanvasProps {
   debouncedSearch: string;
   /** Ancestry labels by folder id for search results (spec 351). */
   folderPathLabels?: Map<string, string> | undefined;
-  /** Whether the library has any folder (first-use empty state). */
+  /** Whether the library has folders (first-use empty state). */
   hasFolders?: boolean | undefined;
   activeSmartView: MediaSmartViewKey | null;
   /** Total assets in the current scope (spec 335), for the loaded/total line. */

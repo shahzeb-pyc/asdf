@@ -100,6 +100,26 @@ function mockSupabaseAll() {
     },
   ]);
   return {
+    rpc: async (fn: string) => {
+      if (fn === 'media_folder_children') {
+        return {
+          data: [
+            {
+              id: mediaFolderId,
+              user_id: userId,
+              parent_id: null,
+              name: 'Reels',
+              item_count: 1,
+              subfolder_count: 0,
+              created_at: '2026-10-07T10:00:00.000Z',
+              updated_at: '2026-10-07T10:00:00.000Z',
+            },
+          ],
+          error: null,
+        };
+      }
+      return { data: [], error: null };
+    },
     from: (table: string) => {
       if (table === 'workspaces') {
         return {
@@ -504,7 +524,11 @@ describe('spec 286 — converted prefetches never self-fetch', () => {
     // Slice 4: both entries hydrate from the lib/server functions.
     // If either goes back to `serverApiFetch`, it fails to hydrate
     // here (and TanStack drops the failed entry entirely).
-    const foldersEntry = findQuery(state, tenant.media.folders);
+    const foldersEntry = findQuery(state, [
+      ...tenant.media.folders,
+      'children',
+      null,
+    ]);
     expect(foldersEntry?.state.status).toBe('success');
     expect(foldersEntry?.state.data).toEqual([
       {

@@ -264,6 +264,7 @@ function NewFolderForm({
                     void form.trigger('name');
                   }}
                   testId="place-inside-select"
+                  optionTestIdPrefix="destination-option-"
                   className="w-full"
                 />
               </FormControl>
