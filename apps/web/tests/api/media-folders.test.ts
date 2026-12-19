@@ -449,6 +449,20 @@ describe('Nested Media Folders CRUD, Reparenting & Cascading Deletion', () => {
         missingDb as DatabaseClient
       );
       expect(missingRes.status).toBe(404);
+
+      // A non-UUID folderId answers the same 404 and never reaches
+      // the RPC's uuid parameter (which would surface as a 500).
+      const invalidDb: Partial<DatabaseClient> = {
+        query: vi.fn().mockResolvedValue([]),
+      };
+      const invalidRes = await handleFolderImpact(
+        req,
+        'acme',
+        'not-a-uuid',
+        invalidDb as DatabaseClient
+      );
+      expect(invalidRes.status).toBe(404);
+      expect(invalidDb.query).not.toHaveBeenCalled();
     });
   });
 

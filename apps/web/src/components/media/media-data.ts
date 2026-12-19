@@ -20,7 +20,7 @@
  *   - folder delete                               -> folders + list + storage
  *   - item move (reparent)                        -> folders + list
  *   - batch move                                  -> folders + list
- *   - batch delete / item delete                  -> list + storage
+ *   - batch delete / item delete                  -> folders + list + storage
  *   - batch caption / item caption update         -> list
  * Folder counts (itemCount / subfolderCount) live on the children
  * queries under the folders prefix, so any mutation that can
@@ -394,20 +394,8 @@ export function mediaStorageQueryKey(subdomain: string) {
   return [...queryKeys.tenant(subdomain).media.all, 'storage'] as const;
 }
 
-/** Invalidate list + storage (item deletes free storage). */
-export async function invalidateMediaListAndStorage(
-  client: QueryClient,
-  subdomain: string
-): Promise<void> {
-  await Promise.all([
-    client.invalidateQueries({
-      queryKey: queryKeys.tenant(subdomain).media.list,
-    }),
-    client.invalidateQueries({ queryKey: mediaStorageQueryKey(subdomain) }),
-  ]);
-}
-
-/** Invalidate folders + list + storage (folder delete frees storage). */
+/** Invalidate folders + list + storage (folder delete and item/batch
+ *  delete: counts drop and storage is freed). */
 export async function invalidateMediaFoldersListAndStorage(
   client: QueryClient,
   subdomain: string
@@ -792,7 +780,8 @@ export function useUpdateItemCaption(subdomain: string) {
   });
 }
 
-/** Item delete — invalidates: list + storage. */
+/** Item delete — invalidates: folders + list + storage (the
+ *  parent folder's itemCount / root unorganizedCount drops). */
 export function useDeleteMediaItem(subdomain: string) {
   const client = useQueryClient();
   return useMutation({
@@ -800,11 +789,11 @@ export function useDeleteMediaItem(subdomain: string) {
       api.delete(buildTenantApiPath(subdomain, `/media/${mediaId}`), {
         schema: DeleteMediaItemResponseSchema,
       }),
-    onSuccess: () => invalidateMediaListAndStorage(client, subdomain),
+    onSuccess: () => invalidateMediaFoldersListAndStorage(client, subdomain),
   });
 }
 
-/** Batch delete — invalidates: list + storage. */
+/** Batch delete — invalidates: folders + list + storage. */
 export function useBatchDeleteMedia(subdomain: string) {
   const client = useQueryClient();
   return useMutation({
@@ -813,7 +802,7 @@ export function useBatchDeleteMedia(subdomain: string) {
         action: 'delete',
         mediaIds,
       }, { schema: BatchMediaResponseSchema }),
-    onSuccess: () => invalidateMediaListAndStorage(client, subdomain),
+    onSuccess: () => invalidateMediaFoldersListAndStorage(client, subdomain),
   });
 }
 

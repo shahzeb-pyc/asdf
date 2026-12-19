@@ -1,4 +1,5 @@
 import { type NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import type { DatabaseClient } from '@fbuploadpro/contracts';
 import { getMediaFolderImpact } from '@/lib/server/media';
 import { tenantErrorResponse } from '@/lib/server/tenant-session';
@@ -22,6 +23,13 @@ export async function handleFolderImpact(
   });
   if ('errorResponse' in resolved) return resolved.errorResponse;
   const session = resolved.session;
+
+  // A non-UUID folderId can never exist; answer the same 404 as a
+  // folder the caller does not own instead of letting it reach the
+  // RPC's uuid parameter and surface as a 500.
+  if (!z.string().uuid().safeParse(folderId).success) {
+    return NextResponse.json({ error: 'Folder not found' }, { status: 404 });
+  }
 
   try {
     const data = await getMediaFolderImpact({

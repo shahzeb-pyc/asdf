@@ -21,6 +21,8 @@ import {
   mediaFolderChildrenQuery,
   mediaStorageQueryKey,
   useCreateFolder,
+  useBatchDeleteMedia,
+  useDeleteMediaItem,
   useMediaFolderChildren,
   useMediaItems,
   useUpdateItemCaption,
@@ -139,6 +141,18 @@ function installFetchStub(options: { failItemPatch?: boolean } = {}): FetchCalls
         return jsonResponse({ error: 'boom' }, 500);
       }
       return jsonResponse({ ...ITEM, captionText: 'updated caption' });
+    }
+    if (/\/media\/[0-9a-f-]+$/.test(url) && method === 'DELETE') {
+      return jsonResponse({ success: true, mediaId: ITEM.id });
+    }
+    if (url.endsWith('/media/batch') && method === 'POST') {
+      const body = JSON.parse(String(init?.body)) as { action: string };
+      calls.posts.push({ url, body });
+      return jsonResponse({
+        success: true,
+        action: body.action,
+        affectedCount: 1,
+      });
     }
     if (url.includes('/media/check-duplicates') && method === 'POST') {
       calls.posts.push({ url, body: JSON.parse(String(init?.body)) as unknown });
@@ -332,6 +346,55 @@ describe('media-data mutations', () => {
       expect(calls.folders).toBe(2);
     });
     expect(calls.posts[0]?.body).toEqual({ name: 'New Folder', parentId: null });
+  });
+
+  it('item delete and batch delete invalidate folders + list + storage (counts refetch)', async () => {
+    // Deleting an item drops its parent folder's itemCount (and the
+    // root unorganizedCount); with the 5-minute folders staleTime
+    // and no focus refetch, only invalidation refreshes the card.
+    const calls = installFetchStub();
+    const client = createQueryClient('acme');
+    let deleteItem: ReturnType<typeof useDeleteMediaItem> | null = null;
+    let batchDelete: ReturnType<typeof useBatchDeleteMedia> | null = null;
+    function MutationsProbe() {
+      deleteItem = useDeleteMediaItem('acme');
+      batchDelete = useBatchDeleteMedia('acme');
+      return null;
+    }
+    renderWithClient(
+      client,
+      <>
+        <ItemsProbe />
+        <FoldersProbe />
+        <StorageProbe />
+        <MutationsProbe />
+      </>
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('folders').textContent).toBe('Campaign A');
+      expect(screen.getByTestId('storage').textContent).toBe('1024');
+    });
+    expect(calls.list).toBe(1);
+    expect(calls.folders).toBe(1);
+    expect(calls.storage).toBe(1);
+
+    await act(async () => {
+      await deleteItem?.mutateAsync(ITEM.id);
+    });
+    await waitFor(() => {
+      expect(calls.folders).toBe(2);
+      expect(calls.list).toBe(2);
+      expect(calls.storage).toBe(2);
+    });
+
+    await act(async () => {
+      await batchDelete?.mutateAsync([ITEM.id]);
+    });
+    await waitFor(() => {
+      expect(calls.folders).toBe(3);
+      expect(calls.list).toBe(3);
+      expect(calls.storage).toBe(3);
+    });
   });
 
   it('caption update applies optimistically and rolls back on failure', async () => {
