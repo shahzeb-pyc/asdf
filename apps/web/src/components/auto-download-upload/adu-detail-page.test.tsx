@@ -425,6 +425,27 @@ describe('AduDetailPage (adu-opt-c)', { timeout: 20000 }, () => {
     expect(followers.querySelectorAll('svg')).toHaveLength(1);
   });
 
+  it('Spec 347: unknown current shows no followers meta and an em-dash gained tile', async () => {
+    setupFetch({ config: { followersCount: null, followersGained: null } });
+    renderPage();
+    await screen.findByText('Ellie Blossom');
+    expect(screen.queryByTestId('adu-detail-followers')).toBeNull();
+    const tile = screen.getByText('Followers Gained').parentElement;
+    expect(tile?.textContent).toContain('—');
+    expect(tile?.textContent).not.toContain('0');
+  });
+
+  it('Spec 347: known current with unknown baseline shows the count, no gained, em-dash tile', async () => {
+    setupFetch({ config: { followersCount: null, followersGained: 5000 } });
+    renderPage();
+    await screen.findByText('Ellie Blossom');
+    const followers = screen.getByTestId('adu-detail-followers');
+    expect(followers).toHaveTextContent('5,000 followers');
+    expect(followers).not.toHaveTextContent('gained');
+    const tile = screen.getByText('Followers Gained').parentElement;
+    expect(tile?.textContent).toContain('—');
+  });
+
   it('Spec 295: Remove page opens the corrected dialog; Cancel closes it', async () => {
     setupFetch();
     renderPage();

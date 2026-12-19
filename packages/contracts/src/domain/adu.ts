@@ -840,8 +840,11 @@ export const AduConfigRowSchema = z
     // total and followers_gained the CURRENT total. Renamed to say so;
     // followers_updated_at is the last successful follower check
     // (daily worker or ADU creation), never a failed one.
-    starting_followers: z.number().int(),
-    current_followers: z.number().int(),
+    // Spec 347: null = unknown (Facebook gave no count), never 0 —
+    // a real 0 stays 0, and the first real reading becomes the
+    // baseline so gained is honest.
+    starting_followers: z.number().int().nonnegative().nullable(),
+    current_followers: z.number().int().nonnegative().nullable(),
     followers_updated_at: z.string().nullable(),
     display_name: z.string().nullable(),
     created_at: z.string(),
@@ -894,8 +897,9 @@ export const AduHubListRowSchema = z
     posting_times: z.array(z.string()),
     status: AduConfigStatusSchema,
     sync_status: AduSyncStatusSchema,
-    starting_followers: z.number().int(),
-    current_followers: z.number().int(),
+    // Spec 347: null = unknown, never 0 (see AduConfigRowSchema).
+    starting_followers: z.number().int().nonnegative().nullable(),
+    current_followers: z.number().int().nonnegative().nullable(),
     followers_updated_at: z.string().nullable(),
     display_name: z.string().nullable(),
     created_at: z.string(),

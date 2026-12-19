@@ -335,7 +335,8 @@ export interface AduDiscoveredGraphPage {
   pageName: string;
   category: string | null;
   tasks: string[];
-  followers: number;
+  /** Spec 347: null = Facebook gave no count (unknown), never 0. */
+  followers: number | null;
   profilePictureUrl: string | null;
   accessToken: string | null;
 }
@@ -413,10 +414,15 @@ export async function fetchAduAccountDiscoveredPages(
       pageName: String(item.name ?? ''),
       category: item.category ?? null,
       tasks: Array.isArray(item.tasks) ? item.tasks : [],
+      // Spec 347: absent / non-numeric / negative / non-finite
+      // followers_count is unknown (null), never 0 — a real 0
+      // stays 0.
       followers:
-        typeof item.followers_count === 'number'
-          ? Math.max(0, item.followers_count)
-          : 0,
+        typeof item.followers_count === 'number' &&
+        Number.isFinite(item.followers_count) &&
+        item.followers_count >= 0
+          ? item.followers_count
+          : null,
       profilePictureUrl: item.picture?.data?.url ?? null,
       accessToken: item.access_token ?? null,
     })),
@@ -482,22 +488,44 @@ export async function ensureAduDestination(
   // after a remove + re-add. The old condition reset the baseline
   // whenever the existing row was disconnected — i.e. exactly on
   // re-add — which zeroed the gained count.
-  const preserveBaseline =
-    existing != null && typeof existingMetadata.starting_followers === 'number';
-  const startingFollowers = preserveBaseline
-    ? (existingMetadata.starting_followers as number)
-    : page.followers;
+  const storedBaseline =
+    existing != null &&
+    typeof existingMetadata.starting_followers === 'number' &&
+    Number.isFinite(existingMetadata.starting_followers) &&
+    existingMetadata.starting_followers >= 0
+      ? existingMetadata.starting_followers
+      : null;
+  const storedCurrent =
+    existing != null &&
+    typeof existingMetadata.current_followers === 'number' &&
+    Number.isFinite(existingMetadata.current_followers) &&
+    existingMetadata.current_followers >= 0
+      ? existingMetadata.current_followers
+      : null;
+  // Spec 347: unknown stays unknown. An existing numeric baseline
+  // is kept (spec 307). With no baseline, a known count becomes
+  // the baseline; an unknown count falls back to the stored
+  // current (the last real reading) and only then to null — the
+  // first real reading becomes the baseline, so gained is honest.
+  const startingFollowers = storedBaseline ?? page.followers ?? storedCurrent;
+  // A known count refreshes current and stamps the check time
+  // (spec 162). An unknown count preserves the stored current and
+  // its timestamp: never overwrite a known current with null, and
+  // never stamp a fresh check time for a check that returned no
+  // count.
+  const currentFollowers = page.followers ?? storedCurrent;
   const nextMetadata: Record<string, unknown> = {
     ...existingMetadata,
     category: page.category,
     tasks: page.tasks,
     starting_followers: startingFollowers,
-    current_followers: page.followers,
-    // Spec 162: the import writes the current total, so it stamps
-    // the last-updated time too — the Pages "last updated" display
-    // reads this key.
-    followers_updated_at: new Date().toISOString(),
+    current_followers: currentFollowers,
   };
+  if (page.followers !== null) {
+    nextMetadata.followers_updated_at = new Date().toISOString();
+  } else if (typeof existingMetadata.followers_updated_at !== 'string') {
+    delete nextMetadata.followers_updated_at;
+  }
   if (!paused) {
     delete nextMetadata.fb_status;
   }
@@ -893,8 +921,10 @@ export interface AduConfigView {
   syncStatus: AduConfigRow['sync_status'];
   displayStatus: string;
   alert: string | null;
-  followersCount: number;
-  followersGained: number;
+  /** Spec 347: starting baseline; null = unknown, never 0. */
+  followersCount: number | null;
+  /** Spec 347: current total; null = unknown, never 0. */
+  followersGained: number | null;
   /** Last successful follower check (daily worker or ADU creation); null when never checked. Spec 162. */
   followersUpdatedAt: string | null;
   displayName: string | null;

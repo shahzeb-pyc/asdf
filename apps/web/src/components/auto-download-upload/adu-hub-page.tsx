@@ -239,8 +239,10 @@ interface AduConfigView {
   accountName: string | null;
   status: string;
   displayStatus: string;
-  followersCount: number;
-  followersGained: number;
+  /** Spec 347: starting baseline; null = unknown, never 0. */
+  followersCount: number | null;
+  /** Spec 347: current total; null = unknown, never 0. */
+  followersGained: number | null;
   /** Spec 162: last successful follower check (daily worker or ADU
    *  creation); null when no check has ever stamped it. */
   followersUpdatedAt: string | null;
@@ -411,7 +413,11 @@ function AduPageCard({ config, subdomain, hubSearch }: { config: AduConfigView; 
   // starting baseline. Net gained is current minus starting,
   // floored at 0, so it can never be negative.
   const currentFollowers = config.followersGained;
-  const netGained = Math.max(currentFollowers - config.followersCount, 0);
+  // Spec 347: gained only when both numbers are known.
+  const netGained =
+    currentFollowers !== null && config.followersCount !== null
+      ? Math.max(currentFollowers - config.followersCount, 0)
+      : 0;
 
   // The source link inside the card must never trigger the card's own
   // navigation: clicks stopPropagation on the link itself, and keyboard
@@ -523,18 +529,22 @@ function AduPageCard({ config, subdomain, hubSearch }: { config: AduConfigView; 
               Added {addedDate}
             </span>
           )}
-          <span
-            data-testid="adu-page-followers-line"
-            className="mt-0.5 block truncate text-metadata text-ink-sub"
-          >
+          {/* Spec 347: no followers line when the current count is
+              unknown — never a fabricated 0. */}
+          {currentFollowers !== null ? (
             <span
-              data-testid="adu-page-current-followers"
-              className="text-body font-bold text-ink tabular-nums"
+              data-testid="adu-page-followers-line"
+              className="mt-0.5 block truncate text-metadata text-ink-sub"
             >
-              {currentFollowers.toLocaleString('en-US')}
-            </span>{' '}
-            followers · {config.sourcePlatform}
-          </span>
+              <span
+                data-testid="adu-page-current-followers"
+                className="text-body font-bold text-ink tabular-nums"
+              >
+                {currentFollowers.toLocaleString('en-US')}
+              </span>{' '}
+              followers · {config.sourcePlatform}
+            </span>
+          ) : null}
           {(() => {
             // Spec 162: when the stored total was last updated
             // (daily worker or ADU creation), in the posting
@@ -1126,7 +1136,8 @@ interface DiscoveredAduRow {
   pageName: string;
   profilePictureUrl: string | null;
   category: string | null;
-  followers: number;
+  /** Spec 347: null = Facebook gave no count (unknown), never 0. */
+  followers: number | null;
   destinationId: string | null;
   alreadyAdded: boolean;
 }
@@ -1435,7 +1446,7 @@ export function AddPageDialog({ subdomain, open, onOpenChange, onCreated }: {
         pageName: page.pageName,
         profilePictureUrl: page.profilePictureUrl ?? null,
         category: page.category ?? null,
-        followers: page.currentFollowers ?? page.followersCount ?? 0,
+        followers: page.currentFollowers ?? page.followersCount ?? null,
         destinationId,
         alreadyAdded: destinationId !== null && configuredDestinationIds.has(destinationId),
       };
@@ -1445,11 +1456,19 @@ export function AddPageDialog({ subdomain, open, onOpenChange, onCreated }: {
   // reorders the listed pages by followers across all selected
   // accounts together and never drops a row.
   const filteredRows = discoveredRows.filter((row) => row.pageName.toLowerCase().includes(pageSearch.toLowerCase()));
+  // Spec 347: unknown followers sort last in BOTH directions —
+  // unknown is not 0, so it is neither highest nor lowest.
+  const compareFollowers = (direction: 1 | -1) => (a: DiscoveredAduRow, b: DiscoveredAduRow) => {
+    if (a.followers === null && b.followers === null) return 0;
+    if (a.followers === null) return 1;
+    if (b.followers === null) return -1;
+    return direction * (a.followers - b.followers);
+  };
   const visibleRows =
     pageSort === 'Highest first'
-      ? [...filteredRows].sort((a, b) => b.followers - a.followers)
+      ? [...filteredRows].sort(compareFollowers(-1))
       : pageSort === 'Lowest first'
-        ? [...filteredRows].sort((a, b) => a.followers - b.followers)
+        ? [...filteredRows].sort(compareFollowers(1))
         : filteredRows;
   const selectableRowKeys = discoveredRows.filter((row) => !row.alreadyAdded).map((row) => row.key);
   const allAccountsChecked = activeAccounts.length > 0 && activeAccounts.every((a) => selectedAccountIds.includes(a.id));
@@ -1944,7 +1963,12 @@ export function AddPageDialog({ subdomain, open, onOpenChange, onCreated }: {
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-body font-semibold text-ink">{row.pageName}</span>
                           <span className="mt-0.5 block truncate text-metadata text-ink-sub">
-                            {row.category ?? 'Facebook Page'} • {row.followers.toLocaleString('en-US')} followers
+                            {row.category ?? 'Facebook Page'}
+                            {/* Spec 347: omit the followers segment
+                                when unknown; a real 0 still shows. */}
+                            {row.followers !== null
+                              ? ` • ${row.followers.toLocaleString('en-US')} followers`
+                              : null}
                           </span>
                           <span className="mt-0.5 block truncate text-metadata text-ink-sub">
                             via {row.accountName}

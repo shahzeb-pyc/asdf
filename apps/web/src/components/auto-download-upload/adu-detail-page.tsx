@@ -73,8 +73,10 @@ interface ConfigView {
    *  204), or null when the destination carries none. */
   destinationFbStatus: string | null;
   alert: string | null;
-  followersCount: number;
-  followersGained: number;
+  /** Spec 347: starting baseline; null = unknown, never 0. */
+  followersCount: number | null;
+  /** Spec 347: current total; null = unknown, never 0. */
+  followersGained: number | null;
   /** Spec 162: last successful follower check (daily worker or ADU
    *  creation); null when no check has ever stamped it. */
   followersUpdatedAt: string | null;
@@ -726,7 +728,12 @@ function AduDetailPageInner({ subdomain, configId }: { subdomain: string; config
   // `followersGained` is the CURRENT count and `followersCount` the
   // starting baseline; net gained is current minus starting.
   const currentFollowers = config.followersGained;
-  const netGained = currentFollowers - config.followersCount;
+  // Spec 347: gained only when both numbers are known; otherwise
+  // unknown (null), never 0.
+  const netGained =
+    currentFollowers !== null && config.followersCount !== null
+      ? currentFollowers - config.followersCount
+      : null;
   // Spec 204: the alert reads the destination's reason, like the
   // Schedule detail does — the marker maps to the config-style key
   // the local alert switch already handles. A destination in error
@@ -752,13 +759,14 @@ function AduDetailPageInner({ subdomain, configId }: { subdomain: string; config
   if (addedDate) {
     metaItems.push(<span key="added">Added {addedDate}</span>);
   }
-  metaItems.push(
+  // Spec 347: no followers meta when the current count is unknown.
+  if (currentFollowers !== null) metaItems.push(
     <span key="followers" data-testid="adu-detail-followers" className="inline-flex items-center gap-1.5">
       <UsersIcon aria-hidden className="size-4 shrink-0" />
       <span>
         <strong className="font-bold text-ink">{currentFollowers.toLocaleString('en-US')}</strong>
         {' followers'}
-        {netGained !== 0 ? (
+        {netGained !== null && netGained !== 0 ? (
           <span
             className={cn(
               'inline-flex items-center font-semibold',
@@ -791,6 +799,7 @@ function AduDetailPageInner({ subdomain, configId }: { subdomain: string; config
     { label: 'Total Pending', sub: 'Reels ready for posting', value: config.pendingCount, valueClass: 'text-ink' },
     { label: 'Total Posted', sub: 'Successful automations', value: config.postedCount, valueClass: 'text-signal-operational' },
     { label: 'Failed Posts', sub: 'Require attention', value: config.failedCount, valueClass: 'text-destructive' },
+    // Spec 347: em dash when gained is unknown — never 0.
     { label: 'Followers Gained', sub: 'Net growth since page onboarding', value: netGained, valueClass: 'text-ink' },
   ];
   const todayTiles = [
@@ -958,7 +967,7 @@ function AduDetailPageInner({ subdomain, configId }: { subdomain: string; config
               {totalTiles.map((tile) => (
                 <div key={tile.label} className={statCardClass}>
                   <p className="text-body text-ink-sub">{tile.label}</p>
-                  <p className={cn('mt-1 text-xxxl font-bold', tile.valueClass)}>{tile.value.toLocaleString('en-US')}</p>
+                  <p className={cn('mt-1 text-xxxl font-bold', tile.valueClass)}>{tile.value === null ? '—' : tile.value.toLocaleString('en-US')}</p>
                   <p className="text-metadata text-ink-dim">{tile.sub}</p>
                 </div>
               ))}

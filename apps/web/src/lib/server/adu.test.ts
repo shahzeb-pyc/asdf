@@ -768,7 +768,7 @@ describe('ADU re-add starts fresh (spec 307)', () => {
     expect((tables['destinations'][0] as Row)['status']).toBe('active');
   });
 
-  function discoveredPage(followers: number): AduDiscoveredGraphPage {
+  function discoveredPage(followers: number | null): AduDiscoveredGraphPage {
     return {
       fbPageId: 'fb-page-109',
       pageName: 'Disconnected ADU Page',
@@ -848,6 +848,76 @@ describe('ADU re-add starts fresh (spec 307)', () => {
       starting_followers: 100,
       current_followers: 180,
     });
+  });
+
+  it('a first add with unknown followers seeds null/null and no check stamp (spec 347)', async () => {
+    const { client, tables } = makeClient();
+
+    const result = await ensureAduDestination(client, 'ws-1', 'acc-1', discoveredPage(null));
+    expect(result.ok).toBe(true);
+    const metadata = (tables['destinations'][0] as Row)['metadata'] as Row;
+    expect(metadata['starting_followers']).toBeNull();
+    expect(metadata['current_followers']).toBeNull();
+    expect('followers_updated_at' in metadata).toBe(false);
+  });
+
+  it('a first add with a real 0 seeds 0/0 with a check stamp (spec 347)', async () => {
+    const { client, tables } = makeClient();
+
+    const result = await ensureAduDestination(client, 'ws-1', 'acc-1', discoveredPage(0));
+    expect(result.ok).toBe(true);
+    const metadata = (tables['destinations'][0] as Row)['metadata'] as Row;
+    expect(metadata['starting_followers']).toBe(0);
+    expect(metadata['current_followers']).toBe(0);
+    expect(typeof metadata['followers_updated_at']).toBe('string');
+  });
+
+  it('re-adding with unknown followers preserves stored baseline, current and stamp (spec 347)', async () => {
+    const { client, tables } = makeClient();
+    seedDestination(tables, {
+      status: 'disconnected',
+      metadata: {
+        starting_followers: 100,
+        current_followers: 150,
+        followers_updated_at: '2026-12-01T00:00:00.000Z',
+      },
+    });
+
+    const result = await ensureAduDestination(client, 'ws-1', 'acc-1', discoveredPage(null));
+    expect(result).toEqual({ ok: true, destinationId: 'dest-1' });
+    const metadata = (tables['destinations'][0] as Row)['metadata'] as Row;
+    expect(metadata['starting_followers']).toBe(100);
+    expect(metadata['current_followers']).toBe(150);
+    expect(metadata['followers_updated_at']).toBe('2026-12-01T00:00:00.000Z');
+  });
+
+  it('no baseline + unknown + stored current seeds the baseline from stored current (spec 347)', async () => {
+    const { client, tables } = makeClient();
+    seedDestination(tables, {
+      status: 'disconnected',
+      metadata: { starting_followers: null, current_followers: 150 },
+    });
+
+    const result = await ensureAduDestination(client, 'ws-1', 'acc-1', discoveredPage(null));
+    expect(result.ok).toBe(true);
+    const metadata = (tables['destinations'][0] as Row)['metadata'] as Row;
+    expect(metadata['starting_followers']).toBe(150);
+    expect(metadata['current_followers']).toBe(150);
+  });
+
+  it('re-adding with a known count sets the baseline only when it was unknown (spec 347)', async () => {
+    const { client, tables } = makeClient();
+    seedDestination(tables, {
+      status: 'disconnected',
+      metadata: { starting_followers: null, current_followers: null },
+    });
+
+    const result = await ensureAduDestination(client, 'ws-1', 'acc-1', discoveredPage(180));
+    expect(result.ok).toBe(true);
+    const metadata = (tables['destinations'][0] as Row)['metadata'] as Row;
+    expect(metadata['starting_followers']).toBe(180);
+    expect(metadata['current_followers']).toBe(180);
+    expect(typeof metadata['followers_updated_at']).toBe('string');
   });
 
   it('a first add seeds the baseline from the discovered count', async () => {
@@ -965,6 +1035,45 @@ describe('restoreDisconnectedAduDestination (spec 308)', () => {
       starting_followers: 100,
       current_followers: 180,
     });
+  });
+
+  it('a Graph page without followers_count restores as unknown, never 0 (spec 347)', async () => {
+    const { client, tables } = makeClient();
+    await seedAccount(tables);
+    seedDisconnectedDestination(tables);
+    const page = graphPage();
+    delete (page as Record<string, unknown>)['followers_count'];
+    stubGraph([page]);
+
+    const result = await restoreDisconnectedAduDestination(client, 'ws-1', {
+      id: 'dest-1',
+      account_id: 'acc-1',
+      external_destination_id: 'fb-page-109',
+    });
+    expect(result).toEqual({ ok: true, destinationId: 'dest-1' });
+    const metadata = (tables['destinations'][0] as Row)['metadata'] as Row;
+    // Stored numbers preserved; the unknown reading overwrote
+    // nothing and stamped no fresh check time.
+    expect(metadata['starting_followers']).toBe(100);
+    expect(metadata['current_followers']).toBe(150);
+    expect('followers_updated_at' in metadata).toBe(false);
+  });
+
+  it('a garbled followers_count restores as unknown, never 0 (spec 347)', async () => {
+    const { client, tables } = makeClient();
+    await seedAccount(tables);
+    seedDisconnectedDestination(tables);
+    stubGraph([graphPage({ followers_count: 'many' })]);
+
+    const result = await restoreDisconnectedAduDestination(client, 'ws-1', {
+      id: 'dest-1',
+      account_id: 'acc-1',
+      external_destination_id: 'fb-page-109',
+    });
+    expect(result).toEqual({ ok: true, destinationId: 'dest-1' });
+    const metadata = (tables['destinations'][0] as Row)['metadata'] as Row;
+    expect(metadata['starting_followers']).toBe(100);
+    expect(metadata['current_followers']).toBe(150);
   });
 
   it('refuses a page the account no longer returns', async () => {
