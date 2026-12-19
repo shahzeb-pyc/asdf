@@ -184,7 +184,15 @@ BEGIN
     RETURN;
   END IF;
 
-  SELECT bool_and(account_id = p_target_account_id) INTO v_all_on_target
+  -- Already-on-target only when nothing would change: a disconnected
+  -- (non-paused) copy already on the target still reactivates, and an
+  -- error copy already on the target still clears its marks below.
+  SELECT bool_and(
+           account_id = p_target_account_id
+           AND status <> 'error'
+           AND NOT (status = 'disconnected'
+                    AND coalesce(metadata ->> 'fb_status', '') <> 'paused')
+         ) INTO v_all_on_target
     FROM public.destinations
    WHERE workspace_id = p_workspace_id
      AND platform = 'facebook'
@@ -240,7 +248,6 @@ BEGIN
        AND platform = 'facebook'
        AND external_destination_id = p_external_page_id
        AND section IN ('schedule', 'adu', 'mirror')
-       AND account_id <> p_target_account_id
      ORDER BY section
   LOOP
     UPDATE public.destinations
@@ -285,16 +292,22 @@ BEGIN
            updated_at = now()
      WHERE id = v_copy.id;
 
-    INSERT INTO public.destination_transfers (
-      workspace_id, destination_id, external_destination_id, section,
-      from_account_id, to_account_id, actor_user_id, result, idempotency_key
-    ) VALUES (
-      p_workspace_id, v_copy.id, p_external_page_id, v_copy.section,
-      v_copy.account_id, p_target_account_id, p_actor_user_id,
-      'transferred', p_idempotency_key
-    );
-
-    v_moved_ids := v_moved_ids || v_copy.id;
+    -- Audit only copies that changed account or reactivated in place;
+    -- an on-target copy that merely refreshed token/marks is not a
+    -- transfer.
+    IF v_copy.account_id <> p_target_account_id
+       OR (v_copy.status = 'disconnected'
+           AND coalesce(v_copy.fb_status, '') <> 'paused') THEN
+      INSERT INTO public.destination_transfers (
+        workspace_id, destination_id, external_destination_id, section,
+        from_account_id, to_account_id, actor_user_id, result, idempotency_key
+      ) VALUES (
+        p_workspace_id, v_copy.id, p_external_page_id, v_copy.section,
+        v_copy.account_id, p_target_account_id, p_actor_user_id,
+        'transferred', p_idempotency_key
+      );
+      v_moved_ids := v_moved_ids || v_copy.id;
+    END IF;
   END LOOP;
 
   -- ADU account-error states clear so automation resumes on the new

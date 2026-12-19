@@ -512,12 +512,84 @@ function reactivatingCopies(
   work: PageWork,
   targetAccountId: string
 ): DestinationCopy[] {
+  void targetAccountId;
   return work.copies.filter(
-    (copy) =>
-      copy.accountId !== targetAccountId &&
-      copy.status === 'disconnected' &&
-      copy.fbStatus !== 'paused'
+    (copy) => copy.status === 'disconnected' && copy.fbStatus !== 'paused'
   );
+}
+
+/** Copy ids with a publish in flight (queue or ADU job). */
+async function loadPublishingCopyIds(
+  ctx: TransferContext,
+  copyIds: string[]
+): Promise<Set<string>> {
+  const publishing = new Set<string>();
+  if (copyIds.length === 0) return publishing;
+  const legacy = resolveLegacy(ctx.client);
+  if (legacy) {
+    const queueRows = await legacy.query<{ destination_id: string }>(
+      "SELECT DISTINCT destination_id FROM queue_items WHERE destination_id = ANY($1::uuid[]) AND status = 'publishing'",
+      [copyIds]
+    );
+    for (const row of Array.isArray(queueRows) ? queueRows : []) {
+      publishing.add(row.destination_id);
+    }
+    const aduRows = await legacy.query<{ destination_id: string }>(
+      `SELECT DISTINCT c.destination_id FROM adu_posting_jobs j
+         JOIN adu_configs c ON c.id = j.config_id
+        WHERE c.destination_id = ANY($1::uuid[]) AND j.status = 'publishing'`,
+      [copyIds]
+    );
+    for (const row of Array.isArray(aduRows) ? aduRows : []) {
+      publishing.add(row.destination_id);
+    }
+    return publishing;
+  }
+  const supabase = resolveSupabase(ctx.client);
+  const { data: queueRows, error: queueError } = await supabase
+    .from('queue_items')
+    .select('destination_id')
+    .in('destination_id', copyIds)
+    .eq('status', 'publishing');
+  if (queueError) {
+    throw new Error(`Failed to check publishing queue: ${queueError.message}`);
+  }
+  for (const row of (queueRows ?? []) as Array<{ destination_id: string }>) {
+    publishing.add(row.destination_id);
+  }
+  const { data: configs, error: configError } = await supabase
+    .from('adu_configs')
+    .select('id, destination_id')
+    .in('destination_id', copyIds);
+  if (configError) {
+    throw new Error(`Failed to check ADU configs: ${configError.message}`);
+  }
+  const configRows = (configs ?? []) as Array<{
+    id: string;
+    destination_id: string;
+  }>;
+  if (configRows.length > 0) {
+    const { data: jobs, error: jobError } = await supabase
+      .from('adu_posting_jobs')
+      .select('config_id')
+      .in(
+        'config_id',
+        configRows.map((config) => config.id)
+      )
+      .eq('status', 'publishing');
+    if (jobError) {
+      throw new Error(`Failed to check ADU jobs: ${jobError.message}`);
+    }
+    const busyConfigIds = new Set(
+      ((jobs ?? []) as Array<{ config_id: string }>).map(
+        (job) => job.config_id
+      )
+    );
+    for (const config of configRows) {
+      if (busyConfigIds.has(config.id)) publishing.add(config.destination_id);
+    }
+  }
+  return publishing;
 }
 
 async function transferPages(
@@ -594,6 +666,32 @@ async function transferPages(
     const tasks = Array.isArray(graphPage.tasks) ? graphPage.tasks : [];
     if (!tasks.includes('CREATE_CONTENT') && !tasks.includes('MANAGE')) {
       results.push(pageResult(work, 'insufficient_tasks'));
+      continue;
+    }
+
+    // Known blocks are decided before any usage registration, so a
+    // refused page never leaves a usage row behind. The RPC
+    // re-checks both under row locks for races.
+    const sectionsOnTarget = new Set(
+      work.copies
+        .filter((copy) => copy.accountId === targetAccountId)
+        .map((copy) => copy.section)
+    );
+    const hasConflict = work.copies.some(
+      (copy) =>
+        copy.accountId !== targetAccountId &&
+        sectionsOnTarget.has(copy.section)
+    );
+    if (hasConflict) {
+      results.push(pageResult(work, 'conflict_existing_copy'));
+      continue;
+    }
+    const publishingIds = await loadPublishingCopyIds(
+      ctx,
+      work.copies.map((copy) => copy.id)
+    );
+    if (publishingIds.size > 0) {
+      results.push(pageResult(work, 'publishing_in_flight'));
       continue;
     }
 

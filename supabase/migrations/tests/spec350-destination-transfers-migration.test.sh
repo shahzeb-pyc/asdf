@@ -211,6 +211,16 @@ assert_eq "disconnected page transfers" "$(transfer 1007 "$TGT" key-1007-a)" "tr
 assert_eq "disconnected reactivates" \
   "$(q spec350 "SELECT status FROM destinations WHERE external_destination_id='1007'")" "active"
 
+# Page 1008: disconnected copy already on target reactivates in place.
+psql_nb spec350 <<SQL
+INSERT INTO public.destinations (workspace_id, account_id, platform, external_destination_id, section, name, status, metadata) VALUES
+  ('$WS', '$TGT', 'facebook', '1008', 'schedule', 'Back', 'disconnected', '{"starting_followers":7}');
+SQL
+assert_eq "on-target disconnected reactivates" "$(transfer 1008 "$TGT" key-1008-a)" "transferred:1:schedule"
+assert_eq "reactivated status active" \
+  "$(q spec350 "SELECT status FROM destinations WHERE external_destination_id='1008'")" "active"
+assert_eq "now already on target" "$(transfer 1008 "$TGT" key-1008-b)" "already_on_target:0:schedule"
+
 assert_eq "expired target refused" "$(transfer 1003 "$EXP" key-1003-b)" "target_not_active:0:"
 assert_eq "unknown page not found" "$(transfer 9999 "$TGT" key-9999-a)" "not_found:0:"
 

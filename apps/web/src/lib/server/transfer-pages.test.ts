@@ -69,6 +69,9 @@ function fakeClient(state: FakeState): DatabaseClient {
           },
         ];
       }
+      if (sql.includes('queue_items') || sql.includes('adu_posting_jobs')) {
+        return [];
+      }
       if (sql.includes('DISTINCT external_destination_id')) {
         const [workspaceId, accountId] = params as [string, string];
         const ids = [
