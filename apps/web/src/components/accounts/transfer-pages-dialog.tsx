@@ -499,7 +499,7 @@ export function TransferPagesDialog({
                         isSelected
                           ? 'border-link bg-subtle'
                           : 'border-line hover:bg-hover',
-                        !connected && 'cursor-not-allowed opacity-60'
+                        connected ? '' : 'cursor-not-allowed opacity-60'
                       )}
                     >
                       <span
