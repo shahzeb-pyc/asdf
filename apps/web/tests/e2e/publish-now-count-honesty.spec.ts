@@ -27,7 +27,7 @@ const ACCOUNTS = Array.from({ length: 80 }, (_, index) => ({
   // Last two are expired: shown, never selectable.
   status: index >= 78 ? 'expired' : 'active',
   tokenExpiresAt: null,
-  connectedPagesCount: 0,
+  totalConnectedPagesCount: 0,
   createdAt: '2026-10-01T00:00:00.000Z',
   updatedAt: '2026-10-01T00:00:00.000Z',
 }));
