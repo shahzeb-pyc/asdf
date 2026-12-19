@@ -1106,6 +1106,7 @@ describe('spec 155: mirror Facebook detail (fb_status)', () => {
       followers: 1200,
       category: 'Community',
       accountDisplayName: 'Owner',
+      accountId: '44444444-4444-4444-8444-444444444444',
       accountAvatarUrl: null,
       startingFollowers: 1000,
     };

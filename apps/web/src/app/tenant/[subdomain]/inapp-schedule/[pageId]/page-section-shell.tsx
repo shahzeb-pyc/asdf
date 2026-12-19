@@ -72,6 +72,7 @@ import {
 // Direct path, not the dedicated barrel: the composer dialogue is
 // new work and the barrel is owned by parallel branch work.
 import { CreatePostsDialog } from '@/components/pages/dedicated/create-posts/create-posts-dialog';
+import { TransferPagesDialog } from '@/components/accounts/transfer-pages-dialog';
 // Direct path, same reason: the Queue panel is new work.
 import { QueuePanel } from '@/components/pages/dedicated/queue/queue-panel';
 // Direct path, same reason: the Calendar View panel is new work.
@@ -173,6 +174,7 @@ export default function TenantDedicatedPageView({
   // button (previously a rendered-only no-op). The dialogue owns
   // its own state; the shell only opens it.
   const [isCreatePostsOpen, setIsCreatePostsOpen] = React.useState(false);
+  const [isTransferOpen, setIsTransferOpen] = React.useState(false);
   // Ref mirror of the current tab: the trigger's onClick and the
   // Tabs root's onValueChange both fire for one click, and state
   // updates are async, so the ref — not the stale state closure —
@@ -963,7 +965,29 @@ export default function TenantDedicatedPageView({
             onStatusToggle={handleStatusToggle}
             onMarkVerified={handleMarkVerified}
             onDisconnectRequest={handleDisconnectPage}
+            onTransferRequest={() => setIsTransferOpen(true)}
             onCreatePosts={() => setIsCreatePostsOpen(true)}
+          />
+          <TransferPagesDialog
+            subdomain={subdomain}
+            open={isTransferOpen}
+            onOpenChange={setIsTransferOpen}
+            target={{
+              mode: 'single',
+              destinationId: page.id,
+              pageName: page.pageName,
+              pageAvatarUrl: page.profilePictureUrl,
+              sourceAccountId: page.facebookAccountId,
+              sourceAccountName: page.accountDisplayName,
+            }}
+            onTransferred={() => {
+              void queryClient.invalidateQueries({
+                queryKey: tenant.pages.detail(pageId),
+              });
+              void queryClient.invalidateQueries({
+                queryKey: tenant.pages.list,
+              });
+            }}
           />
           <CreatePostsDialog
             open={isCreatePostsOpen}

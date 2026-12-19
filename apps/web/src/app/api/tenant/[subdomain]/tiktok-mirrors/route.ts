@@ -331,6 +331,7 @@ export function toMirrorView(
     targetFollowers: mirror.current_followers ?? details?.followers ?? null,
     targetCategory: details?.category ?? null,
     targetAccountDisplayName: details?.accountDisplayName ?? null,
+    targetAccountId: details?.accountId ?? null,
     targetAccountAvatarUrl: details?.accountAvatarUrl ?? null,
     targetStartingFollowers:
       mirror.starting_followers ?? details?.startingFollowers ?? null,
@@ -377,6 +378,8 @@ export interface TargetPageDetails {
   followers: number | null;
   category: string | null;
   accountDisplayName: string | null;
+  /** Owning account id (spec 350). */
+  accountId: string | null;
   /** Owning account's avatar (social_accounts.avatar_url); null when none stored. */
   accountAvatarUrl: string | null;
   /**
@@ -431,6 +434,7 @@ function parsePageDetailsRow(
     category,
     accountDisplayName:
       typeof row.account_display_name === 'string' ? row.account_display_name : null,
+    accountId: typeof row.account_id === 'string' ? row.account_id : null,
     accountAvatarUrl:
       typeof row.account_avatar_url === 'string' ? row.account_avatar_url : null,
     startingFollowers: parseStoredInt(meta.starting_followers),
@@ -451,6 +455,7 @@ export async function loadTargetPageDetails(
               (d.metadata->>'category') AS category,
               (d.metadata->>'current_followers')::int AS current_followers,
               (d.metadata->>'starting_followers')::int AS starting_followers,
+              d.account_id AS account_id,
               a.display_name AS account_display_name,
               a.avatar_url AS account_avatar_url
        FROM destinations d
@@ -472,6 +477,7 @@ export async function loadTargetPageDetails(
         category: typeof row.category === 'string' ? row.category : null,
         accountDisplayName:
           typeof row.account_display_name === 'string' ? row.account_display_name : null,
+        accountId: typeof row.account_id === 'string' ? row.account_id : null,
         accountAvatarUrl:
           typeof row.account_avatar_url === 'string' ? row.account_avatar_url : null,
         startingFollowers: parseStoredInt(row.starting_followers),
@@ -654,6 +660,7 @@ export function toMirrorListView(
     targetFollowers: mirror.current_followers ?? details?.followers ?? null,
     targetCategory: details?.category ?? null,
     targetAccountDisplayName: details?.accountDisplayName ?? null,
+    targetAccountId: details?.accountId ?? null,
     startingFollowers: mirror.starting_followers,
     currentFollowers: mirror.current_followers,
     followersUpdatedAt: mirror.followers_updated_at,

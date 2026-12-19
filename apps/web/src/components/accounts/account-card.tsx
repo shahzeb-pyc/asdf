@@ -72,6 +72,8 @@ export interface AccountCardProps {
   account: FacebookAccountItem;
   onReconnect?: ((account: FacebookAccountItem) => void) | undefined;
   onDisconnect?: ((account: FacebookAccountItem) => void) | undefined;
+  /** Opens the bulk transfer dialog (spec 350). */
+  onTransferAll?: ((account: FacebookAccountItem) => void) | undefined;
   forceAvatarError?: boolean | undefined;
   /** Briefly true right after this account connects — gold highlight while its toast shows. */
   highlighted?: boolean | undefined;
@@ -172,6 +174,7 @@ export function AccountCard({
   account,
   onReconnect,
   onDisconnect,
+  onTransferAll,
   forceAvatarError = false,
   highlighted = false,
 }: Readonly<AccountCardProps>) {
@@ -300,6 +303,17 @@ export function AccountCard({
               <span>
                 {isExpired || isError ? 'Reconnect account' : 'Refresh connection'}
               </span>
+            </Button>
+          )}
+
+          {onTransferAll && (
+            <Button
+              type="button"
+              variant="outline"
+              data-testid="account-transfer-all-button"
+              onClick={() => onTransferAll(account)}
+            >
+              <span>Transfer all pages</span>
             </Button>
           )}
 

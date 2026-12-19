@@ -908,6 +908,8 @@ export interface AduConfigView {
    */
   destinationFbStatus: string | null;
   accountName: string | null;
+  /** Owning account id (spec 350: transfer dialog excludes it). */
+  accountId: string | null;
   accountAvatarUrl: string | null;
   sourcePlatform: AduSourcePlatform;
   sourceUsername: string;
@@ -1020,6 +1022,7 @@ export type AduHubConfigView = Omit<
   | 'destinationHandle'
   | 'destinationPlatform'
   | 'accountAvatarUrl'
+  | 'accountId'
   | 'destinationStatus'
   | 'destinationFbStatus'
 >;
@@ -1225,6 +1228,7 @@ function viewFromParts(
     destinationFbStatus:
       typeof dest?.metadata?.fb_status === 'string' ? dest.metadata.fb_status : null,
     accountName: dest?.social_accounts?.display_name ?? null,
+    accountId: dest?.account_id ?? null,
     accountAvatarUrl: dest?.social_accounts?.avatar_url ?? null,
     sourcePlatform: config.source_platform,
     sourceUsername: config.source_username,

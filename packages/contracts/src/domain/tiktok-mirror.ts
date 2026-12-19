@@ -311,6 +311,8 @@ export const MirrorViewSchema = z.object({
   targetFollowers: z.number().int().nonnegative().nullable().optional(),
   targetCategory: z.string().nullable().optional(),
   targetAccountDisplayName: z.string().nullable().optional(),
+  /** Owning account id (spec 350: transfer dialog excludes it). */
+  targetAccountId: z.string().uuid().nullable().optional(),
   targetAccountAvatarUrl: z.string().nullable().optional(),
   targetStartingFollowers: z.number().int().nonnegative().nullable().optional(),
   /**

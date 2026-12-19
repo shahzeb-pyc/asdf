@@ -29,6 +29,7 @@ import { PageTabInsights } from '@/components/pages/dedicated/insights-panel';
 import { TikTokDashboardTab } from './tiktok-dashboard-tab';
 import { TikTokHistoryTab, type HistoryStatusFilter } from './tiktok-history-tab';
 import { MirrorDetailHeader } from './mirror-detail-header';
+import { TransferPagesDialog } from '@/components/accounts/transfer-pages-dialog';
 
 /**
  * Mirror dedicated view — the Pages dedicated section pattern with
@@ -75,6 +76,7 @@ export function TikTokDetailShell({ subdomain, mirrorId }: Readonly<TikTokDetail
     resolveHistoryStatus(searchParams.get('status'))
   );
   const [isDeleteOpen, setIsDeleteOpen] = React.useState(false);
+  const [isTransferOpen, setIsTransferOpen] = React.useState(false);
 
   const detailQuery = useQuery({
     queryKey: tenant.tiktokMirrors.detail(mirrorId),
@@ -229,7 +231,32 @@ export function TikTokDetailShell({ subdomain, mirrorId }: Readonly<TikTokDetail
         onPauseResume={() => updateMutation.mutate(isPaused ? 'active' : 'paused')}
         pausePending={updateMutation.isPending}
         onDeleteRequest={() => setIsDeleteOpen(true)}
+        onTransferRequest={
+          mirror.targetPlatform === 'facebook' && mirror.targetDestinationId
+            ? () => setIsTransferOpen(true)
+            : undefined
+        }
       />
+      {mirror.targetDestinationId ? (
+        <TransferPagesDialog
+          subdomain={subdomain}
+          open={isTransferOpen}
+          onOpenChange={setIsTransferOpen}
+          target={{
+            mode: 'single',
+            destinationId: mirror.targetDestinationId,
+            pageName: mirror.targetDisplayName,
+            pageAvatarUrl: mirror.targetAvatarUrl,
+            sourceAccountId: mirror.targetAccountId ?? null,
+            sourceAccountName: mirror.targetAccountDisplayName ?? null,
+          }}
+          onTransferred={() => {
+            void queryClient.invalidateQueries({
+              queryKey: tenant.tiktokMirrors.detail(mirrorId),
+            });
+          }}
+        />
+      ) : null}
 
       <Tabs value={activeTab} onValueChange={handleTabChange}>
         <TabsList data-testid="tiktok-detail-tabs">

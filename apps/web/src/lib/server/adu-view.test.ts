@@ -549,6 +549,9 @@ describe('buildAduConfigView hub view (adu-opt-a F7)', () => {
     // Spec 204: the detail marker rides the full view only — the hub
     // omits it (the derived displayStatus carries the label there).
     'destinationFbStatus',
+    // Spec 350: the owning account id rides the detail view only
+    // (transfer dialog); the hub card never renders it.
+    'accountId',
   ] as const;
 
   it('omits exactly the fields the hub card never renders, keeping the rest identical', async () => {
