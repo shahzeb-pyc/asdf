@@ -78,7 +78,6 @@ const MediaPreviewModal = dynamic(
 export interface MediaLibraryOverlaysProps {
   subdomain: string;
   selectedIds: string[];
-  folders: MediaFolder[];
   currentFolderId: string | null;
   isBatchDeleting: boolean;
   isBatchCaptioning: boolean;
@@ -135,7 +134,6 @@ export interface MediaLibraryOverlaysProps {
 export function MediaLibraryOverlays({
   subdomain,
   selectedIds,
-  folders,
   currentFolderId,
   isBatchDeleting,
   isBatchCaptioning,
@@ -224,7 +222,7 @@ export function MediaLibraryOverlays({
       {/* New Folder Modal */}
       <NewFolderModal
         isOpen={isNewFolderOpen}
-        folders={folders}
+        subdomain={subdomain}
         initialParentId={currentFolderId}
         onClose={() => setIsNewFolderOpen(false)}
         onCreateFolder={handleCreateFolder}
@@ -236,7 +234,6 @@ export function MediaLibraryOverlays({
         isOpen={isImportModalOpen}
         initialFiles={stagedFilesForImport}
         currentFolderId={currentFolderId}
-        folders={folders}
         onClose={() => {
           setIsImportModalOpen(false);
           setStagedFilesForImport([]);
@@ -293,9 +290,9 @@ export function MediaLibraryOverlays({
       {/* Move Folder / Media Dialog */}
       {moveTarget && (
         <MoveTargetDialog
+          subdomain={subdomain}
           moveTarget={moveTarget}
           destinationFolderId={moveDestinationFolderId}
-          folders={folders}
           isMoving={isMoving}
           onDestinationChange={setMoveDestinationFolderId}
           onClose={() => setMoveTarget(null)}
@@ -332,8 +329,8 @@ export function MediaLibraryOverlays({
       {/* Delete Folder Dialog */}
       {deleteFolderTarget && (
         <DeleteFolderDialog
+          subdomain={subdomain}
           target={deleteFolderTarget}
-          folders={folders}
           isDeleting={isDeletingFolder}
           onClose={() => setDeleteFolderTarget(null)}
           onConfirm={() => handleDeleteFolder(deleteFolderTarget.id)}

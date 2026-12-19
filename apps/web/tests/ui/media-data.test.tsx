@@ -14,14 +14,18 @@ import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { QueryClientProvider, type QueryClient } from '@tanstack/react-query';
 import { createQueryClient } from '@/lib/data/query-client';
 import {
+  MEDIA_FOLDER_STALE_TIME,
   buildMediaListScope,
   checkMediaDuplicates,
   flattenMediaPages,
+  mediaFolderChildrenQuery,
+  mediaStorageQueryKey,
   useCreateFolder,
-  useMediaFolders,
+  useMediaFolderChildren,
   useMediaItems,
   useUpdateItemCaption,
 } from '@/components/media/media-data';
+import { useMediaStorage } from '@/components/media/media-storage-meter';
 
 const ITEM = {
   id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1',
@@ -64,6 +68,8 @@ function jsonResponse(body: unknown, status = 200): Response {
 interface FetchCalls {
   list: number;
   folders: number;
+  folderUrls: string[];
+  storage: number;
   posts: Array<{ url: string; body: unknown }>;
   patches: Array<{ url: string; body: unknown }>;
 }
@@ -72,14 +78,51 @@ interface FetchCalls {
 let releaseItemPatch: (() => void) | null = null;
 
 function installFetchStub(options: { failItemPatch?: boolean } = {}): FetchCalls {
-  const calls: FetchCalls = { list: 0, folders: 0, posts: [], patches: [] };
+  const calls: FetchCalls = {
+    list: 0,
+    folders: 0,
+    folderUrls: [],
+    storage: 0,
+    posts: [],
+    patches: [],
+  };
   releaseItemPatch = null;
   const stub = vi.fn(async (input: string, init?: RequestInit) => {
     const url = String(input);
     const method = init?.method ?? 'GET';
     if (url.includes('/media/folders') && method === 'GET') {
       calls.folders += 1;
-      return jsonResponse({ folders: [FOLDER], unorganizedCount: 1 });
+      calls.folderUrls.push(url);
+      const parentId = new URL(url, 'http://localhost').searchParams.get(
+        'parentId'
+      );
+      return jsonResponse({
+        folders: parentId === null ? [FOLDER] : [],
+        parentId,
+        unorganizedCount: 1,
+      });
+    }
+    if (url.endsWith('/media/folders/paths') && method === 'POST') {
+      calls.posts.push({ url, body: JSON.parse(String(init?.body)) as unknown });
+      return jsonResponse({
+        paths: [
+          {
+            folderId: FOLDER.id,
+            path: [{ id: FOLDER.id, parentId: null, name: FOLDER.name }],
+          },
+        ],
+      });
+    }
+    if (url.includes('/billing/storage') && method === 'GET') {
+      calls.storage += 1;
+      return jsonResponse({
+        quotaBytes: 10_000,
+        usedBytes: 1_024,
+        remainingBytes: 8_976,
+        overBytes: 0,
+        state: 'normal',
+        hasActivePeriod: true,
+      });
     }
     if (url.includes('/media/folders') && method === 'POST') {
       calls.posts.push({ url, body: JSON.parse(String(init?.body)) as unknown });
@@ -134,8 +177,13 @@ function ItemsProbe() {
 }
 
 function FoldersProbe() {
-  const query = useMediaFolders('acme');
+  const query = useMediaFolderChildren('acme', null);
   return <span data-testid="folders">{(query.data ?? []).map((f) => f.name).join(',')}</span>;
+}
+
+function StorageProbe() {
+  const query = useMediaStorage('acme');
+  return <span data-testid="storage">{query.data?.usedBytes ?? ''}</span>;
 }
 
 beforeEach(() => {
@@ -171,6 +219,84 @@ describe('media-data queries', () => {
     await waitFor(() => {
       expect(screen.getByTestId('items').textContent).toBe('Reel.mp4:original caption');
     });
+  });
+});
+
+describe('media-data folder/storage freshness (spec 351)', () => {
+  it('does not refetch SSR-seeded root children on mount', async () => {
+    const calls = installFetchStub();
+    const client = createQueryClient('acme');
+    // Simulate the route's server prefetch landing in the cache just
+    // before hydration. The old whole-tree query inherited the 60s
+    // reference staleTime from the server fetch timestamp, so this
+    // mount immediately repeated the most expensive read.
+    client.setQueryData(mediaFolderChildrenQuery('acme', null).queryKey, [
+      FOLDER,
+    ]);
+
+    renderWithClient(client, <FoldersProbe />);
+
+    expect(screen.getByTestId('folders').textContent).toBe('Campaign A');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+    expect(calls.folders).toBe(0);
+    expect(MEDIA_FOLDER_STALE_TIME).toBe(5 * 60_000);
+  });
+
+  it('window focus does not refetch folders or storage inside the freshness window', async () => {
+    const calls = installFetchStub();
+    const client = createQueryClient('acme');
+    client.setQueryData(mediaFolderChildrenQuery('acme', null).queryKey, [
+      FOLDER,
+    ]);
+    client.setQueryData(mediaStorageQueryKey('acme'), {
+      quotaBytes: 10_000,
+      usedBytes: 1_024,
+      remainingBytes: 8_976,
+      overBytes: 0,
+      state: 'normal',
+      hasActivePeriod: true,
+    });
+
+    renderWithClient(
+      client,
+      <>
+        <FoldersProbe />
+        <StorageProbe />
+      </>
+    );
+    expect(screen.getByTestId('folders').textContent).toBe('Campaign A');
+    expect(screen.getByTestId('storage').textContent).toBe('1024');
+
+    await act(async () => {
+      window.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new Event('focus'));
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+
+    expect(calls.folders).toBe(0);
+    expect(calls.storage).toBe(0);
+  });
+
+  it('requests only the selected folder level', async () => {
+    const calls = installFetchStub();
+    const client = createQueryClient('acme');
+    function ChildFoldersProbe() {
+      const query = useMediaFolderChildren('acme', FOLDER.id);
+      return (
+        <span data-testid="child-folders">
+          {query.isPending ? 'loading' : (query.data ?? []).length}
+        </span>
+      );
+    }
+    renderWithClient(client, <ChildFoldersProbe />);
+    await waitFor(() => {
+      expect(screen.getByTestId('child-folders').textContent).toBe('0');
+    });
+    expect(calls.folderUrls).toEqual([
+      `/api/tenant/acme/media/folders?parentId=${FOLDER.id}`,
+    ]);
   });
 });
 

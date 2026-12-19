@@ -9,7 +9,6 @@ import type { MediaViewMode } from './media-types';
 
 export interface SubfoldersSectionProps {
   currentSubfolders: MediaFolder[];
-  folders: MediaFolder[];
   /** Folders follow the grid/list toggle (spec 336): cards in grid
    *  view, rows in table view. */
   viewMode: MediaViewMode;
@@ -29,9 +28,11 @@ interface FolderCounts {
   fileCount: number;
 }
 
-function folderCounts(folder: MediaFolder, folders: MediaFolder[]): FolderCounts {
+function folderCounts(folder: MediaFolder): FolderCounts {
+  // Counts ride on the folder row itself (grouped in SQL, spec 351);
+  // no whole-tree list is needed to count a folder's children.
   return {
-    subCount: folders.filter((f) => f.parentId === folder.id).length,
+    subCount: folder.subfolderCount,
     fileCount: folder.itemCount,
   };
 }
@@ -147,7 +148,6 @@ function FolderActionButtons({
  */
 export function SubfoldersSection({
   currentSubfolders,
-  folders,
   viewMode,
   isLocked = false,
   onSelectFolder,
@@ -218,7 +218,7 @@ export function SubfoldersSection({
                   {folder.name}
                 </span>
                 <span className="text-xs text-ink-dim tabular-nums">
-                  {countsLabel(folderCounts(folder, folders))}
+                  {countsLabel(folderCounts(folder))}
                 </span>
               </div>
             </div>
@@ -247,7 +247,7 @@ export function SubfoldersSection({
                   {folder.name}
                 </span>
                 <span className="shrink-0 text-xs whitespace-nowrap text-ink-dim tabular-nums">
-                  {countsLabel(folderCounts(folder, folders))}
+                  {countsLabel(folderCounts(folder))}
                 </span>
               </div>
 

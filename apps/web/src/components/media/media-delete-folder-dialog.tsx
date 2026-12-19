@@ -7,9 +7,14 @@
  * it cannot be dismissed by outside click or Esc, focus starts on
  * Cancel, and the confirm names the verb ("Delete folder"). The
  * consequence is stated specifically: the folder's subtree impact
- * (subfolders + media files) is computed from the folder tree and
- * the copy states that the contents move to Library — folder
- * deletion itself is irreversible, its contents are not deleted.
+ * (subfolders + media files) is fetched exact from the server when
+ * the dialog opens (spec 351 — no whole-tree payload to compute
+ * it from) and the copy states that the contents move to Library —
+ * folder deletion itself is irreversible, its contents are not
+ * deleted. Confirm stays disabled until the counts land, so the
+ * decision is never made on unknown impact; a failed count read
+ * falls back to the generic copy and re-enables confirm (the
+ * delete itself is still server-enforced).
  */
 
 import * as React from 'react';
@@ -25,26 +30,28 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/shared/ui/alert-dialog';
-import { computeFolderSubtreeImpact } from './media-library-filters';
+import { useMediaFolderImpact } from './media-data';
 
 export interface DeleteFolderDialogProps {
+  subdomain: string;
   target: MediaFolder;
-  folders: MediaFolder[];
   isDeleting: boolean;
   onClose: () => void;
   onConfirm: () => void;
 }
 
 export function DeleteFolderDialog({
+  subdomain,
   target,
-  folders,
   isDeleting,
   onClose,
   onConfirm,
 }: Readonly<DeleteFolderDialogProps>) {
-  const impact = computeFolderSubtreeImpact(target.id, folders);
-  const impactText =
-    impact.subfolderCount > 0 || impact.totalMediaCount > 0
+  const impactQuery = useMediaFolderImpact(subdomain, target.id);
+  const impact = impactQuery.data;
+  const impactText = impactQuery.isPending
+    ? 'Counting what is inside…'
+    : impact && (impact.subfolderCount > 0 || impact.totalMediaCount > 0)
       ? `${impact.subfolderCount} subfolders and ${impact.totalMediaCount} media files inside will be moved to Library.`
       : 'Items inside will be moved to Library.';
 
@@ -65,7 +72,7 @@ export function DeleteFolderDialog({
         <AlertDialogFooter>
           <AlertDialogCancel disabled={isDeleting}>Cancel</AlertDialogCancel>
           <AlertDialogAction
-            disabled={isDeleting}
+            disabled={isDeleting || impactQuery.isPending}
             onClick={(event) => {
               // Keep the dialog open until the delete settles: the
               // explorer closes it on success; on failure it stays

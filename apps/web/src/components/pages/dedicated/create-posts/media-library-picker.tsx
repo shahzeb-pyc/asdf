@@ -65,12 +65,12 @@
 
 import * as React from 'react';
 import dynamic from 'next/dynamic';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import type { MediaFolder, MediaItemResponse } from '@fbuploadpro/contracts';
 import {
   CAROUSEL_MAX_PHOTOS,
   CAROUSEL_MIN_PHOTOS,
-  FolderListResponseSchema,
+  FolderChildrenResponseSchema,
   FolderResponseSchema,
   type ComposerMedia,
 } from '@fbuploadpro/contracts';
@@ -109,12 +109,15 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/shared/ui
 import {
   buildMediaListScope,
   flattenMediaPages,
-  mediaFoldersQuery,
+  mediaFolderChildrenQuery,
   mediaListQuery,
   mediaScopeTotal,
   invalidateMediaAll,
   invalidateMediaList,
   toMediaFolder,
+  useMediaFolderChildren,
+  useMediaFolderPath,
+  useMediaFolderPathLabels,
   useMediaItems,
   useUpdateItemCaption,
   type MediaListInfiniteData,
@@ -122,10 +125,6 @@ import {
 import { MediaAssetCard } from '@/components/media/media-asset-card';
 import { SubfoldersSection } from '@/components/media/media-library-subfolders';
 import { MediaTableRow } from '@/components/media/media-table-row';
-import {
-  buildFolderBreadcrumbs,
-  formatFolderAncestryPath,
-} from '@/components/media/media-library-breadcrumbs';
 import {
   getEmptyStateInfo,
   getScopeTagLabel,
@@ -293,10 +292,6 @@ export function MediaLibraryPicker({
     [pageName]
   );
   const foldersPath = buildTenantApiPath(subdomain, '/media/folders');
-  const foldersDefinition = React.useMemo(
-    () => mediaFoldersQuery(subdomain),
-    [subdomain]
-  );
 
   // Picker chrome + device-upload state.
   const [tab, setTab] = React.useState<'library' | 'device'>('library');
@@ -396,11 +391,17 @@ export function MediaLibraryPicker({
     ]
   );
   const itemsQuery = useMediaItems(subdomain, scope, { enabled: open });
-  const foldersQuery = useQuery({ ...foldersDefinition, enabled: open });
-  const folders = React.useMemo<MediaFolder[]>(
+  // Children-only folders (spec 351): one level per query.
+  const foldersQuery = useMediaFolderChildren(subdomain, currentFolderId, {
+    enabled: open,
+  });
+  const currentSubfolders = React.useMemo<MediaFolder[]>(
     () => foldersQuery.data ?? [],
     [foldersQuery.data]
   );
+  const folderPathQuery = useMediaFolderPath(subdomain, currentFolderId, {
+    enabled: open,
+  });
   const mediaItems = React.useMemo<
     PostableMediaItem<MediaItemResponse>[]
   >(
@@ -585,12 +586,8 @@ export function MediaLibraryPicker({
   }, [searchInput]);
 
   const breadcrumbs = React.useMemo(
-    () => buildFolderBreadcrumbs(currentFolderId, folders),
-    [currentFolderId, folders]
-  );
-  const currentSubfolders = React.useMemo(
-    () => folders.filter((f) => (f.parentId ?? null) === (currentFolderId ?? null)),
-    [folders, currentFolderId]
+    () => folderPathQuery.data ?? [],
+    [folderPathQuery.data]
   );
   // The loaded pages ARE the current view: scoping, filtering, and
   // sorting happened server-side (spec 335).
@@ -612,10 +609,13 @@ export function MediaLibraryPicker({
     return labels;
   }, [mediaTypeFilter, aspectRatioFilter, captionStatusFilter]);
 
-  const currentFolderName =
-    currentFolderId != null
-      ? (folders.find((f) => f.id === currentFolderId)?.name ?? null)
-      : null;
+  const currentFolderName = breadcrumbs.at(-1)?.name ?? null;
+  // Search-result ancestry labels (spec 351).
+  const folderPathLabelsQuery = useMediaFolderPathLabels(
+    subdomain,
+    displayedMediaItems.map((item) => item.folderId),
+    { enabled: open && debouncedSearch.length > 0 }
+  );
 
   const navigateRoot = React.useCallback(() => setCurrentFolderId(null), []);
   const navigateFolder = React.useCallback(
@@ -812,10 +812,12 @@ export function MediaLibraryPicker({
   // folder is seeded into the folders cache so the import modal
   // names its destination correctly on first render.
   const resolvePageFolder = React.useCallback(async (): Promise<string> => {
-    const list = await api.get(foldersPath, { schema: FolderListResponseSchema });
-    const found = list.folders.find(
-      (folder) => folder.name === folderName && (folder.parentId ?? null) === null
-    );
+    // The page folder lives at the root (P10), so the root level
+    // is the whole search space (spec 351 children-only listing).
+    const list = await api.get(foldersPath, {
+      schema: FolderChildrenResponseSchema,
+    });
+    const found = list.folders.find((folder) => folder.name === folderName);
     if (found) return found.id;
     try {
       const created = await api.post(
@@ -824,7 +826,7 @@ export function MediaLibraryPicker({
         { schema: FolderResponseSchema }
       );
       queryClient.setQueryData<MediaFolder[]>(
-        foldersDefinition.queryKey,
+        mediaFolderChildrenQuery(subdomain, null).queryKey,
         (prev) =>
           prev ? [...prev, toMediaFolder(created)] : [toMediaFolder(created)]
       );
@@ -832,15 +834,15 @@ export function MediaLibraryPicker({
       return created.id;
     } catch {
       const relist = await api.get(foldersPath, {
-        schema: FolderListResponseSchema,
+        schema: FolderChildrenResponseSchema,
       });
       const raced = relist.folders.find(
-        (folder) => folder.name === folderName && (folder.parentId ?? null) === null
+        (folder) => folder.name === folderName
       );
       if (raced) return raced.id;
       throw new Error(`Couldn't open the "${folderName}" folder. Please try again.`);
     }
-  }, [foldersPath, folderName, foldersDefinition.queryKey, queryClient, subdomain]);
+  }, [foldersPath, folderName, queryClient, subdomain]);
 
   // Device uploads go through the library's import modal. The modal
   // owns staging, duplicate flags, the 3-concurrency engine and
@@ -1511,7 +1513,7 @@ export function MediaLibraryPicker({
                   debouncedSearch,
                   null,
                   currentFolderId,
-                  folders
+                  currentFolderName
                 )}
               </span>
 
@@ -1539,7 +1541,6 @@ export function MediaLibraryPicker({
             {currentSubfolders.length > 0 && !debouncedSearch && (
               <SubfoldersSection
                 currentSubfolders={currentSubfolders}
-                folders={folders}
                 viewMode={viewMode}
                 onSelectFolder={(id) => navigateFolder(id)}
               />
@@ -1616,7 +1617,7 @@ export function MediaLibraryPicker({
                             selected={isSelected}
                             folderPathLabel={
                               debouncedSearch
-                                ? `in ${formatFolderAncestryPath(item.folderId, folders)}`
+                                ? `in ${item.folderId ? (folderPathLabelsQuery.data?.get(item.folderId) ?? 'Library') : 'Library'}`
                                 : null
                             }
                             onNavigateFolder={navigateFolder}
@@ -1684,7 +1685,7 @@ export function MediaLibraryPicker({
                             selected={selectedIds.includes(item.id)}
                             folderPathLabel={
                               debouncedSearch
-                                ? `in ${formatFolderAncestryPath(item.folderId, folders)}`
+                                ? `in ${item.folderId ? (folderPathLabelsQuery.data?.get(item.folderId) ?? 'Library') : 'Library'}`
                                 : null
                             }
                             onNavigateFolder={navigateFolder}
@@ -1791,7 +1792,7 @@ export function MediaLibraryPicker({
                   </Button>
                 }
               />
-            ) : totalMediaCount === 0 && folders.length === 0 ? (
+            ) : totalMediaCount === 0 && currentSubfolders.length === 0 && currentFolderId === null ? (
               <EmptyState
                 type="first-use"
                 data-testid="media-empty-state"
@@ -2127,7 +2128,6 @@ export function MediaLibraryPicker({
             isOpen={importOpen}
             initialFiles={stagedFiles}
             currentFolderId={pageFolderId}
-            folders={folders}
             onClose={handleImportClose}
             onUploadSuccess={handleImportSuccess}
             onActiveUploadsChange={handleActiveUploadsChange}

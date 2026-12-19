@@ -24,7 +24,7 @@
  */
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import type { MediaFolder, MediaItemResponse } from '@fbuploadpro/contracts';
+import type { MediaItemResponse } from '@fbuploadpro/contracts';
 import { AllowedLibraryMimeTypes } from '@fbuploadpro/contracts';
 
 import {
@@ -36,7 +36,7 @@ import {
 import { Button } from '@/components/shared/ui/button';
 import { cn } from '@/lib/utils';
 import { reportError } from '@/lib/report-error';
-import { checkMediaDuplicates } from './media-data';
+import { checkMediaDuplicates, useMediaFolderPath } from './media-data';
 import type { ImportQueueItem } from './media-types';
 import { computeOverallBytesProgress } from './media-types';
 import {
@@ -63,7 +63,6 @@ export interface MediaImportModalProps {
   isOpen: boolean;
   initialFiles: File[];
   currentFolderId: string | null;
-  folders: MediaFolder[];
   onClose: () => void;
   onUploadSuccess: (item: MediaItemResponse) => void;
   onActiveUploadsChange?: (
@@ -93,7 +92,6 @@ export function MediaImportModal({
   isOpen,
   initialFiles,
   currentFolderId,
-  folders,
   onClose,
   onUploadSuccess,
   onActiveUploadsChange,
@@ -103,6 +101,9 @@ export function MediaImportModal({
   const [step, setStep] = useState<ImportStep>('staging');
   const [isMinimized, setIsMinimized] = useState(false);
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(currentFolderId);
+  // Destination name from its ancestry chain (spec 351) — no
+  // whole-tree list to look it up in.
+  const destinationPathQuery = useMediaFolderPath(subdomain, selectedFolderId);
   const [queue, setQueue] = useState<ImportQueueItem[]>(() =>
     isOpen && initialFiles.length > 0
       ? buildImportQueueItems(initialFiles, currentFolderId)
@@ -400,8 +401,7 @@ export function MediaImportModal({
   }
 
   const destinationFolderName =
-    (selectedFolderId ? folders.find((f) => f.id === selectedFolderId)?.name : null) ||
-    'Library';
+    destinationPathQuery.data?.at(-1)?.name ?? 'Library';
 
   // P9: byte-weighted overall progress — "120 MB of 400 MB", not the
   // unweighted per-file percent average.
@@ -452,10 +452,10 @@ export function MediaImportModal({
 
         {step === 'staging' ? (
           <ImportStagingHeader
+            subdomain={subdomain}
             totalCount={queue.length}
             destinationFolderName={destinationFolderName}
             selectedFolderId={selectedFolderId}
-            folders={folders}
             onSelectFolder={setSelectedFolderId}
             lockDestination={lockDestination}
           />

@@ -7,7 +7,9 @@ import {
   ConnectCompleteResponseSchema,
   DestinationDetailResponseSchema,
   DisconnectAccountResponseSchema,
-  FolderListResponseSchema,
+  FolderChildrenResponseSchema,
+  FolderImpactResponseSchema,
+  FolderPathsResponseSchema,
   ListFacebookAccountsResponseSchema,
   ListFacebookPagesResponseSchema,
   ListQueueItemsResponseSchema,
@@ -282,7 +284,7 @@ describe('media schemas', () => {
       MediaListResponseSchema.parse({ items: [item], total: 1, limit: 50, offset: 0, nextCursor: null }).items[0]?.name
     ).toBe('clip.mp4');
     expect(
-      FolderListResponseSchema.parse({
+      FolderChildrenResponseSchema.parse({
         folders: [
           {
             id: UUID,
@@ -295,9 +297,28 @@ describe('media schemas', () => {
             updatedAt: ISO,
           },
         ],
+        parentId: null,
         unorganizedCount: 2,
       }).unorganizedCount
     ).toBe(2);
+    expect(
+      FolderPathsResponseSchema.parse({
+        paths: [
+          {
+            folderId: UUID,
+            path: [{ id: UUID, parentId: null, name: 'Root' }],
+          },
+          { folderId: UUID2, path: [] },
+        ],
+      }).paths[1]?.path
+    ).toEqual([]);
+    expect(
+      FolderImpactResponseSchema.parse({
+        folderId: UUID,
+        subfolderCount: 3,
+        totalMediaCount: 14,
+      }).totalMediaCount
+    ).toBe(14);
     expect(
       BatchMediaResponseSchema.parse({ success: true, action: 'move', affectedCount: 4 }).affectedCount
     ).toBe(4);

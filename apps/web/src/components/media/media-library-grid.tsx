@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import type { MediaFolder, MediaItemResponse } from '@fbuploadpro/contracts';
+import type { MediaItemResponse } from '@fbuploadpro/contracts';
 import { CircleAlertIcon, ImageIcon } from 'lucide-react';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/shared/ui/alert';
@@ -18,7 +18,6 @@ import {
 import { MediaAssetCard } from './media-asset-card';
 import { MediaTableRow } from './media-table-row';
 import type { MediaViewMode, MediaSmartViewKey } from './media-types';
-import { formatFolderAncestryPath } from './media-library-breadcrumbs';
 import { getEmptyStateInfo } from './media-library-filters';
 
 export interface MediaCanvasProps {
@@ -27,7 +26,10 @@ export interface MediaCanvasProps {
   isLoading: boolean;
   selectedIds: string[];
   debouncedSearch: string;
-  folders: MediaFolder[];
+  /** Ancestry labels by folder id for search results (spec 351). */
+  folderPathLabels?: Map<string, string> | undefined;
+  /** Whether the library has any folder (first-use empty state). */
+  hasFolders?: boolean | undefined;
   activeSmartView: MediaSmartViewKey | null;
   /** Total assets in the current scope (spec 335), for the loaded/total line. */
   totalMediaCount?: number | undefined;
@@ -65,7 +67,8 @@ export function MediaCanvas({
   isLoading,
   selectedIds,
   debouncedSearch,
-  folders,
+  folderPathLabels,
+  hasFolders = false,
   activeSmartView,
   totalMediaCount,
   activeFilterCount = 0,
@@ -125,7 +128,9 @@ export function MediaCanvas({
                 item={item}
                 selected={selectedIds.includes(item.id)}
                 folderPathLabel={
-                  debouncedSearch ? `in ${formatFolderAncestryPath(item.folderId, folders)}` : null
+                  debouncedSearch
+                    ? `in ${item.folderId ? (folderPathLabels?.get(item.folderId) ?? 'Library') : 'Library'}`
+                    : null
                 }
                 onNavigateFolder={onNavigateFolder}
                 onToggleSelect={onToggleSelect}
@@ -163,7 +168,7 @@ export function MediaCanvas({
                     selected={selectedIds.includes(item.id)}
                     folderPathLabel={
                       debouncedSearch
-                        ? `in ${formatFolderAncestryPath(item.folderId, folders)}`
+                        ? `in ${item.folderId ? (folderPathLabels?.get(item.folderId) ?? 'Library') : 'Library'}`
                         : null
                     }
                     onNavigateFolder={onNavigateFolder}
@@ -273,7 +278,7 @@ export function MediaCanvas({
   }
 
   // First use — the library is totally empty.
-  if ((totalMediaCount ?? 0) === 0 && folders.length === 0 && !activeSmartView) {
+  if ((totalMediaCount ?? 0) === 0 && !hasFolders && !activeSmartView) {
     return (
       <EmptyState
         type="first-use"

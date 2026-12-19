@@ -471,11 +471,27 @@ export async function installApiFixtures(
   // (check-duplicates → upload-url → signed PUT → confirm).
   // PR-133-1: the library now reads through the typed client, whose
   // schemas require the full list envelopes the real API returns —
-  // the fixtures serve those shapes (folders + unorganizedCount;
-  // items + total/limit/offset/nextCursor).
-  await page.route(`**/api/tenant/${SUB}/media/folders`, (route) =>
-    json(route, { folders: [], unorganizedCount: 0 })
-  );
+  // the fixtures serve those shapes (children + parentId +
+  // unorganizedCount; items + total/limit/offset/nextCursor).
+  // Spec 351: folders are children-only (?parentId=) with ancestry
+  // chains from /folders/paths.
+  await page.route(`**/api/tenant/${SUB}/media/folders**`, (route) => {
+    const parentId = new URL(route.request().url()).searchParams.get(
+      'parentId'
+    );
+    return json(route, { folders: [], parentId, unorganizedCount: 0 });
+  });
+  await page.route(`**/api/tenant/${SUB}/media/folders/paths`, (route) => {
+    const body = (route.request().postDataJSON() ?? {}) as {
+      folderIds?: string[];
+    };
+    return json(route, {
+      paths: (body.folderIds ?? []).map((folderId) => ({
+        folderId,
+        path: [],
+      })),
+    });
+  });
   await page.route(`**/api/tenant/${SUB}/media/check-duplicates`, (route) =>
     json(route, { duplicates: [] })
   );

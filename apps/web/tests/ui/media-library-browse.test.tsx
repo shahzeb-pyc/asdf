@@ -357,7 +357,7 @@ describe('MediaCanvas empty states (spec §8.3)', () => {
     isLoading: false,
     selectedIds: [],
     debouncedSearch: '',
-    folders: [],
+    hasFolders: false,
     activeSmartView: null,
     totalMediaCount: 0,
     onNavigateFolder: vi.fn(),
@@ -382,7 +382,7 @@ describe('MediaCanvas empty states (spec §8.3)', () => {
     render(
       <MediaCanvas
         {...baseProps}
-        folders={[FOLDER]}
+        hasFolders
         totalMediaCount={3}
         currentFolderName="Campaign A"
         onUploadClick={vi.fn()}
@@ -397,7 +397,7 @@ describe('MediaCanvas empty states (spec §8.3)', () => {
     render(
       <MediaCanvas
         {...baseProps}
-        folders={[FOLDER]}
+        hasFolders
         totalMediaCount={3}
         debouncedSearch="zebra"
         onClearSearch={onClearSearch}
@@ -415,7 +415,7 @@ describe('MediaCanvas empty states (spec §8.3)', () => {
     render(
       <MediaCanvas
         {...baseProps}
-        folders={[FOLDER]}
+        hasFolders
         totalMediaCount={3}
         activeFilterCount={1}
         activeFilterLabels={['Type: Videos']}
@@ -431,7 +431,7 @@ describe('MediaCanvas empty states (spec §8.3)', () => {
     render(
       <MediaCanvas
         {...baseProps}
-        folders={[FOLDER]}
+        hasFolders
         totalMediaCount={3}
         activeSmartView="needs_caption"
       />
@@ -490,7 +490,6 @@ describe('SubfoldersSection (PB-15, layout per spec 336)', () => {
     render(
       <SubfoldersSection
         currentSubfolders={[FOLDER]}
-        folders={[FOLDER, childFolder]}
         viewMode="table"
         isLocked={false}
         onSelectFolder={onSelectFolder}
@@ -517,11 +516,10 @@ describe('SubfoldersSection (PB-15, layout per spec 336)', () => {
     const user = userEvent.setup();
     const onSelectFolder = vi.fn();
     const onStartDelete = vi.fn();
-    const bigFolder: MediaFolder = { ...FOLDER, itemCount: 1998 };
+    const bigFolder: MediaFolder = { ...FOLDER, itemCount: 1998, subfolderCount: 0 };
     render(
       <SubfoldersSection
         currentSubfolders={[bigFolder]}
-        folders={[bigFolder]}
         viewMode="grid"
         isLocked={false}
         onSelectFolder={onSelectFolder}
@@ -548,7 +546,6 @@ describe('SubfoldersSection (PB-15, layout per spec 336)', () => {
     const { rerender } = render(
       <SubfoldersSection
         currentSubfolders={[FOLDER]}
-        folders={[FOLDER]}
         viewMode="grid"
         onSelectFolder={vi.fn()}
       />
@@ -559,7 +556,6 @@ describe('SubfoldersSection (PB-15, layout per spec 336)', () => {
     rerender(
       <SubfoldersSection
         currentSubfolders={[FOLDER]}
-        folders={[FOLDER]}
         viewMode="table"
         onSelectFolder={vi.fn()}
       />
