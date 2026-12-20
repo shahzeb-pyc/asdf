@@ -78,7 +78,6 @@ function makeSettings(
 describe('applyPostingDefaults', () => {
   it('1. all off + per-post comment → the stored item, unchanged', () => {
     const item = makeItem();
-    let draws = 0;
     const out = applyPostingDefaults(item, POSTING_DEFAULTS_OFF);
     expect(out).toBe(item);
     expect(out.caption).toBe('Original caption');
@@ -87,7 +86,6 @@ describe('applyPostingDefaults', () => {
 
   it('2. reel + start ON + workspace comment ON → start prepended, workspace comment wins', () => {
     const item = makeItem();
-    let draws = 0;
     const out = applyPostingDefaults(
       item,
       makeSettings({
@@ -122,7 +120,6 @@ describe('applyPostingDefaults', () => {
 
   it('3. start text already ending in a space → no double space', () => {
     const item = makeItem();
-    let draws = 0;
     const out = applyPostingDefaults(
       item,
       makeSettings({
@@ -148,7 +145,6 @@ describe('applyPostingDefaults', () => {
 
   it('5. toggle OFF with text present → stored values byte-identical', () => {
     const item = makeItem();
-    let draws = 0;
     const out = applyPostingDefaults(
       item,
       makeSettings({
@@ -238,7 +234,6 @@ describe('applyPostingDefaults', () => {
 
   it('8b. image-only: empty text pool + image pool → comment is the image alone', () => {
     const item = makeItem();
-    let draws = 0;
     const out = applyPostingDefaults(
       item,
       makeSettings({
@@ -254,7 +249,6 @@ describe('applyPostingDefaults', () => {
 
   it('8c. toggle OFF with a pool → stored item unchanged, no image', () => {
     const item = makeItem();
-    let draws = 0;
     const out = applyPostingDefaults(
       item,
       makeSettings({
@@ -265,7 +259,6 @@ describe('applyPostingDefaults', () => {
       () => 0
     );
     expect(out).toBe(item);
-    expect(draws).toBe(0);
   });
 
   it('8d. story + pool → no comment, no image', () => {
