@@ -153,7 +153,7 @@ test.describe('Settings Posting tab (spec 357)', () => {
     await expect(page.getByRole('button', { name: 'Upload' })).toBeEnabled();
 
     await page.getByRole('button', { name: 'Remove caption text 1' }).click();
-    await page.getAllByRole('button', { name: 'Add another' }).nth(1).click();
+    await page.getByRole('button', { name: 'Add another' }).nth(1).click();
     await page.getByLabel('Comment text 3').fill('Questions below');
     await page.getByRole('button', { name: 'Remove image 1' }).click();
     await expect(page.getByText('1 image selected')).toBeVisible();
