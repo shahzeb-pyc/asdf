@@ -500,16 +500,25 @@ export class FacebookPublisher implements Publisher {
     }
 
     // Spec 293: AI content label — the post is live, so the label
-    // edit (v27, edit-only) runs on the new post id in this same run,
-    // before the first comment. A failure here never fails the
-    // publish: retrying the publish would double-post, so it settles
-    // as published-with-warning (the same shape as the first-comment
-    // failure below) — persisted in `detail`, carried in the publish
-    // log's warning, and logged loudly in Worker Logs. The step never
-    // throws and never flips destination/account status.
-    let aiLabelWarning: string | undefined;
-    let aiLabelDetail: Record<string, unknown> | undefined;
-    if (wantsAiGeneratedLabel(item, format)) {
+    // edit (v27, edit-only) runs on the new post id in this same run.
+    // A failure here never fails the publish: retrying the publish
+    // would double-post, so it settles as published-with-warning (the
+    // same shape as the first-comment failure below) — persisted in
+    // `detail`, carried in the publish log's warning, and logged
+    // loudly in Worker Logs. The step never throws and never flips
+    // destination/account status.
+    //
+    // Spec 358: the label edit and the automated first comment both
+    // need only the post id and neither depends on the other, so
+    // they run concurrently instead of sequentially holding the
+    // consumer slot (media-path cost, 1M posts/day stage 3). Each
+    // keeps its own retry policy and best-effort warning shape; the
+    // outcome below is identical either way.
+    const aiLabelPromise = (async (): Promise<{
+      warning?: string;
+      detail?: Record<string, unknown>;
+    }> => {
+      if (!wantsAiGeneratedLabel(item, format)) return {};
       try {
         if (typeof this.client.setAiGenerated === 'function') {
           await this.client.setAiGenerated({
@@ -517,35 +526,53 @@ export class FacebookPublisher implements Publisher {
             accessToken,
           });
         }
+        return {};
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);
         console.error(
           `[ai-label] item=${item.id} post=${publishResult.postId} failed: ${message}`
         );
-        aiLabelWarning =
-          'Published, but the AI content label could not be applied — add it on Facebook for this post.';
-        aiLabelDetail = {
-          aiLabel: { attempted: true, applied: false, error: message },
+        return {
+          warning:
+            'Published, but the AI content label could not be applied — add it on Facebook for this post.',
+          detail: {
+            aiLabel: { attempted: true, applied: false, error: message },
+          },
         };
       }
-    }
+    })();
 
     // Automated first comment — strictly forbidden on stories, exactly
     // as the old dispatcher: 3 attempts, and a failure after the post
     // is live settles as a comment warning on a published outcome,
     // never as a post failure.
-    let externalCommentId: string | undefined;
-    let commentWarning: string | undefined;
-    if (format !== 'story' && item.first_comment && item.first_comment.trim().length > 0) {
+    const firstCommentPromise = (async (): Promise<{
+      commentId?: string;
+      warning?: string;
+    }> => {
+      if (format === 'story' || !item.first_comment || item.first_comment.trim().length === 0) {
+        return {};
+      }
       const comment = await this.postFirstCommentWithRetry({
         postId: publishResult.postId,
         accessToken,
         message: item.first_comment.trim(),
         itemId: item.id,
       });
-      externalCommentId = comment.commentId ?? undefined;
-      commentWarning = comment.warning ?? undefined;
-    }
+      return {
+        ...(comment.commentId ? { commentId: comment.commentId } : {}),
+        ...(comment.warning ? { warning: comment.warning } : {}),
+      };
+    })();
+
+    const [aiLabel, firstComment] = await Promise.all([
+      aiLabelPromise,
+      firstCommentPromise,
+    ]);
+    const aiLabelWarning = aiLabel.warning;
+    const aiLabelDetail = aiLabel.detail;
+    const externalCommentId = firstComment.commentId;
+    const commentWarning = firstComment.warning;
 
     // BUC usage is reported on every published outcome that carried
     // it, as the `rateUsagePct` meter only. There is no cooldown on
