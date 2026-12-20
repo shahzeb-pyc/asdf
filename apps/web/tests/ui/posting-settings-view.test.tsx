@@ -1,5 +1,5 @@
 /**
- * Posting settings — behavioural tests (spec 301).
+ * Posting settings — behavioural tests (spec 357).
  *
  * The rebuilt PostingSettingsView is rendered into jsdom and driven
  * with user-event. Without a QueryClient provider the view uses its
@@ -9,9 +9,11 @@
  * typed client calls it.
  *
  * Copy is the approved mockup verbatim — the strings asserted here
- * are the contract, not decoration: 'Caption start — Reels',
- * 'First comment — all posts', 'Caption text', 'Comment text',
- * 'Save changes'. No helper or explanatory text is rendered.
+ * are the contract, not decoration: 'Posting settings', the
+ * per-workspace line naming the workspace, 'Caption start — Reels',
+ * 'First comment — all posts', 'Caption texts', 'Comment texts',
+ * random-pick helpers, 'Comment images',
+ * 'Add from Media Library', 'Upload', 'Save changes'.
  */
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -58,15 +60,19 @@ function installFetchStub() {
         };
         putCalls.push(call);
         // The typed client validates the response against
-        // PostingSettingsResponseSchema — echo the saved values.
-        return jsonResponse(call.body, putStatus);
+        // PostingSettingsResponseSchema — echo the saved values
+        // plus the workspace name the server adds.
+        return jsonResponse(
+          { ...(call.body as Record<string, unknown>), workspaceName: 'Acme Media' },
+          putStatus
+        );
       }
       throw new Error(`Unstubbed fetch: ${method} ${url}`);
     }),
   );
 }
 
-describe('PostingSettingsView (spec 301)', () => {
+describe('PostingSettingsView (spec 357)', () => {
   beforeEach(() => {
     installFetchStub();
   });
@@ -77,36 +83,61 @@ describe('PostingSettingsView (spec 301)', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders both toggles OFF by default for a fresh user, fields disabled, counters at zero', () => {
+  it('renders both toggles OFF by default (blank start), empty text and image pools', () => {
     render(<PostingSettingsView subdomain={SUBDOMAIN} />);
 
     expect(screen.getByRole('heading', { name: 'Caption start — Reels' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'First comment — all posts' })).toBeInTheDocument();
-    expect(screen.getByLabelText('Caption text')).toBeInTheDocument();
-    expect(screen.getByLabelText('Comment text')).toBeInTheDocument();
+    expect(screen.getByText('Caption texts')).toBeInTheDocument();
+    expect(screen.getByText('Comment texts')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Save changes' })).toBeInTheDocument();
 
     const captionToggle = screen.getByRole('switch', { name: 'Caption start' });
     const commentToggle = screen.getByRole('switch', { name: 'First comment' });
     expect(captionToggle).toHaveAttribute('aria-checked', 'false');
     expect(commentToggle).toHaveAttribute('aria-checked', 'false');
-    expect(screen.getByLabelText('Caption text')).toBeDisabled();
-    expect(screen.getByLabelText('Comment text')).toBeDisabled();
+    expect(screen.getAllByText('0 texts')).toHaveLength(2);
+    expect(screen.getByText('No caption texts. Add one to start reel captions.')).toBeInTheDocument();
+    expect(screen.getByText('No comment texts. Add one to post a first comment.')).toBeInTheDocument();
+    for (const button of screen.getAllByRole('button', { name: 'Add another' })) {
+      expect(button).toBeDisabled();
+    }
 
-    expect(screen.getByText('0/500')).toBeInTheDocument();
-    expect(screen.getByText('0/8000')).toBeInTheDocument();
+    // Per-workspace heading + empty image pool (mockup copy).
+    expect(
+      screen.getByRole('heading', { name: 'Posting settings' })
+    ).toBeInTheDocument();
+    expect(screen.getByText('Comment images')).toBeInTheDocument();
+    expect(
+      screen.getByText('One image is picked at random for each post.')
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('No images selected. The comment posts as text only.')
+    ).toBeInTheDocument();
+    expect(screen.getByText('0 images selected')).toBeInTheDocument();
+    // Pool actions are disabled while the first-comment toggle is off.
+    expect(
+      screen.getByRole('button', { name: 'Add from Media Library' })
+    ).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Upload' })).toBeDisabled();
   });
 
   it(
-    'toggle on + type + save sends all four values to the API',
+    'toggle on + type + save sends the values to the API',
     async () => {
       const user = userEvent.setup();
       render(<PostingSettingsView subdomain={SUBDOMAIN} />);
 
       await user.click(screen.getByRole('switch', { name: 'Caption start' }));
-      await user.type(screen.getByLabelText('Caption text'), 'Follow for more');
+      await user.click(screen.getAllByRole('button', { name: 'Add another' })[0]);
+      await user.type(screen.getByLabelText('Caption text 1'), 'Follow for more');
+      await user.click(screen.getAllByRole('button', { name: 'Add another' })[0]);
+      await user.type(screen.getByLabelText('Caption text 2'), 'Watch till the end');
       await user.click(screen.getByRole('switch', { name: 'First comment' }));
-      await user.type(screen.getByLabelText('Comment text'), 'Nice one!');
+      await user.click(screen.getAllByRole('button', { name: 'Add another' })[1]);
+      await user.type(screen.getByLabelText('Comment text 1'), 'Nice one!');
+      await user.click(screen.getAllByRole('button', { name: 'Add another' })[1]);
+      await user.type(screen.getByLabelText('Comment text 2'), 'Link below');
 
       expect(screen.getByText('15/500')).toBeInTheDocument();
       expect(screen.getByText('9/8000')).toBeInTheDocument();
@@ -117,9 +148,10 @@ describe('PostingSettingsView (spec 301)', () => {
       expect(putCalls[0].url).toContain(`/api/tenant/${SUBDOMAIN}/settings/posting`);
       expect(putCalls[0].body).toEqual({
         captionStartEnabled: true,
-        captionStartText: 'Follow for more',
-        globalFirstCommentEnabled: true,
-        globalFirstCommentText: 'Nice one!',
+        captionStartTexts: ['Follow for more', 'Watch till the end'],
+        firstCommentEnabled: true,
+        firstCommentTexts: ['Nice one!', 'Link below'],
+        firstCommentImages: [],
       });
     },
     INTERACTION_TIMEOUT,
@@ -134,16 +166,18 @@ describe('PostingSettingsView (spec 301)', () => {
           subdomain={SUBDOMAIN}
           initialSettings={{
             captionStartEnabled: true,
-            captionStartText: 'Follow for more',
-            globalFirstCommentEnabled: false,
-            globalFirstCommentText: 'Nice one!',
+            captionStartTexts: ['Follow for more'],
+            firstCommentEnabled: false,
+            firstCommentTexts: ['Nice one!'],
+            firstCommentImages: [],
+            workspaceName: 'Acme Media',
           }}
         />,
       );
 
       // Turn the caption start OFF — the text stays in the form.
       await user.click(screen.getByRole('switch', { name: 'Caption start' }));
-      expect(screen.getByLabelText('Caption text')).toBeDisabled();
+      expect(screen.getByLabelText('Caption text 1')).toBeDisabled();
       expect(screen.getByText('15/500')).toBeInTheDocument();
 
       await user.click(screen.getByRole('button', { name: 'Save changes' }));
@@ -151,9 +185,10 @@ describe('PostingSettingsView (spec 301)', () => {
       await waitFor(() => expect(putCalls.length).toBe(1));
       expect(putCalls[0].body).toEqual({
         captionStartEnabled: false,
-        captionStartText: 'Follow for more',
-        globalFirstCommentEnabled: false,
-        globalFirstCommentText: 'Nice one!',
+        captionStartTexts: ['Follow for more'],
+        firstCommentEnabled: false,
+        firstCommentTexts: ['Nice one!'],
+        firstCommentImages: [],
       });
     },
     INTERACTION_TIMEOUT,
@@ -167,7 +202,8 @@ describe('PostingSettingsView (spec 301)', () => {
       render(<PostingSettingsView subdomain={SUBDOMAIN} />);
 
       await user.click(screen.getByRole('switch', { name: 'Caption start' }));
-      await user.type(screen.getByLabelText('Caption text'), 'Follow for more');
+      await user.click(screen.getAllByRole('button', { name: 'Add another' })[0]);
+      await user.type(screen.getByLabelText('Caption text 1'), 'Follow for more');
 
       await user.click(screen.getByRole('button', { name: 'Save changes' }));
 
@@ -179,8 +215,64 @@ describe('PostingSettingsView (spec 301)', () => {
         expect(screen.getByText('Request failed with status 500')).toBeInTheDocument(),
       );
       // The failed save never clears the input.
-      expect(screen.getByLabelText('Caption text')).toHaveValue('Follow for more');
+      expect(screen.getByLabelText('Caption text 1')).toHaveValue('Follow for more');
       expect(screen.getByText('15/500')).toBeInTheDocument();
+    },
+    INTERACTION_TIMEOUT,
+  );
+
+  it(
+    'pool images render with count; removing one updates the save payload',
+    async () => {
+      const user = userEvent.setup();
+      render(
+        <PostingSettingsView
+          subdomain={SUBDOMAIN}
+          initialSettings={{
+            captionStartEnabled: false,
+            captionStartTexts: [],
+            firstCommentEnabled: true,
+            firstCommentTexts: ['Link in comment'],
+            firstCommentImages: [
+              {
+                mediaItemId: '44444444-4444-4444-a444-444444444444',
+                url: 'https://media.example.com/a.jpg',
+                thumbnailUrl: null,
+              },
+              {
+                mediaItemId: '55555555-5555-4555-a555-555555555555',
+                url: 'https://media.example.com/b.jpg',
+                thumbnailUrl: 'https://media.example.com/b-thumb.jpg',
+              },
+            ],
+            workspaceName: 'Acme Media',
+          }}
+        />,
+      );
+
+      expect(screen.getByText('2 images selected')).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: 'Add from Media Library' })
+      ).toBeEnabled();
+
+      await user.click(screen.getByRole('button', { name: 'Remove image 1' }));
+      expect(screen.getByText('1 image selected')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: 'Save changes' }));
+      await waitFor(() => expect(putCalls.length).toBe(1));
+      expect(putCalls[0].body).toEqual({
+        captionStartEnabled: false,
+        captionStartTexts: [],
+        firstCommentEnabled: true,
+        firstCommentTexts: ['Link in comment'],
+        firstCommentImages: [
+          {
+            mediaItemId: '55555555-5555-4555-a555-555555555555',
+            url: 'https://media.example.com/b.jpg',
+            thumbnailUrl: 'https://media.example.com/b-thumb.jpg',
+          },
+        ],
+      });
     },
     INTERACTION_TIMEOUT,
   );

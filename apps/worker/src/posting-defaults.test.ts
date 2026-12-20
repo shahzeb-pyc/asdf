@@ -7,18 +7,20 @@ import {
 import { applyPostingDefaults } from './posting-defaults.js';
 
 /**
- * Spec 301 — the pure publish-time transform. These tests pin the
+ * Spec 357 — the pure publish-time transform. These tests pin the
  * behaviour the two publish call sites rely on:
  *
  * 1. All off + per-post comment → stored item published unchanged.
- * 2. Reel + caption start ON + global comment ON → start prepended
- *    (with a space) and the global comment wins over the per-post
+ * 2. Reel + caption start ON + workspace comment ON → start prepended
+ *    (with a space) and the workspace comment wins over the per-post
  *    one; feed video keeps its caption but still gets the comment.
  * 3. Start text already ending in a space → no double space.
  * 4. Over-long combined reel caption → trimmed to 2,200 chars.
  * 5. Toggle OFF with text present → stored values byte-identical.
- * 6. Stories never get a first comment, global or otherwise.
+ * 6. Stories never get a first comment, workspace or otherwise.
  * 7. Toggle ON with empty/whitespace-only text behaves as OFF.
+ * 8. Pools: caption/comment/image picks are independent; image-only
+ *    and text-only allowed; toggle OFF attaches nothing; story none.
  */
 
 const ITEM_ID = '11111111-1111-4111-8111-111111111111';
@@ -65,9 +67,10 @@ function makeSettings(
 ): PostingDefaults {
   return {
     captionStartEnabled: false,
-    captionStartText: '',
-    globalFirstCommentEnabled: false,
-    globalFirstCommentText: '',
+    captionStartTexts: [],
+    firstCommentEnabled: false,
+    firstCommentTexts: [],
+    firstCommentImages: [],
     ...overrides,
   };
 }
@@ -81,15 +84,15 @@ describe('applyPostingDefaults', () => {
     expect(out.first_comment).toBe('per-post comment');
   });
 
-  it('2. reel + start ON + global comment ON → start prepended, global comment wins', () => {
+  it('2. reel + start ON + workspace comment ON → start prepended, workspace comment wins', () => {
     const item = makeItem();
     const out = applyPostingDefaults(
       item,
       makeSettings({
         captionStartEnabled: true,
-        captionStartText: 'Follow for more',
-        globalFirstCommentEnabled: true,
-        globalFirstCommentText: 'Nice one!',
+        captionStartTexts: ['Follow for more'],
+        firstCommentEnabled: true,
+        firstCommentTexts: ['Nice one!'],
       }),
     );
     expect(out).not.toBe(item);
@@ -100,15 +103,15 @@ describe('applyPostingDefaults', () => {
     expect(item.first_comment).toBe('per-post comment');
   });
 
-  it('2b. feed video + start ON → caption untouched, global comment still applies', () => {
+  it('2b. feed video + start ON → caption untouched, workspace comment still applies', () => {
     const item = makeItem({ platform_format: 'video' });
     const out = applyPostingDefaults(
       item,
       makeSettings({
         captionStartEnabled: true,
-        captionStartText: 'Follow for more',
-        globalFirstCommentEnabled: true,
-        globalFirstCommentText: 'Nice one!',
+        captionStartTexts: ['Follow for more'],
+        firstCommentEnabled: true,
+        firstCommentTexts: ['Nice one!'],
       }),
     );
     expect(out.caption).toBe('Original caption');
@@ -121,7 +124,7 @@ describe('applyPostingDefaults', () => {
       item,
       makeSettings({
         captionStartEnabled: true,
-        captionStartText: 'Follow for more ',
+        captionStartTexts: ['Follow for more '],
       }),
     );
     expect(out.caption).toBe('Follow for more Original caption');
@@ -133,7 +136,7 @@ describe('applyPostingDefaults', () => {
       item,
       makeSettings({
         captionStartEnabled: true,
-        captionStartText: 'x'.repeat(490),
+        captionStartTexts: ['x'.repeat(490)],
       }),
     );
     expect(out.caption.length).toBe(2200);
@@ -146,9 +149,9 @@ describe('applyPostingDefaults', () => {
       item,
       makeSettings({
         captionStartEnabled: false,
-        captionStartText: 'Follow for more',
-        globalFirstCommentEnabled: false,
-        globalFirstCommentText: 'Nice one!',
+        captionStartTexts: ['Follow for more'],
+        firstCommentEnabled: false,
+        firstCommentTexts: ['Nice one!'],
       }),
     );
     expect(out).toBe(item);
@@ -156,7 +159,7 @@ describe('applyPostingDefaults', () => {
     expect(out.first_comment).toBe('per-post comment');
   });
 
-  it('6. stories never get a first comment, global or otherwise', () => {
+  it('6. stories never get a first comment, workspace or otherwise', () => {
     // A real story row carries platform_format 'story' (the resolver
     // reads platform_format first; kind alone does not make a story).
     const item = makeItem({
@@ -167,8 +170,8 @@ describe('applyPostingDefaults', () => {
     const out = applyPostingDefaults(
       item,
       makeSettings({
-        globalFirstCommentEnabled: true,
-        globalFirstCommentText: 'Nice one!',
+        firstCommentEnabled: true,
+        firstCommentTexts: ['Nice one!'],
       }),
     );
     expect(out.first_comment).toBeNull();
@@ -180,11 +183,141 @@ describe('applyPostingDefaults', () => {
       item,
       makeSettings({
         captionStartEnabled: true,
-        captionStartText: '   ',
-        globalFirstCommentEnabled: true,
-        globalFirstCommentText: '  \n ',
+        captionStartTexts: ['   '],
+        firstCommentEnabled: true,
+        firstCommentTexts: ['  \n '],
       }),
     );
     expect(blank).toBe(item);
+  });
+
+  const POOL = [
+    {
+      mediaItemId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      url: 'https://media.example.com/a.jpg',
+      thumbnailUrl: null,
+    },
+    {
+      mediaItemId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      url: 'https://media.example.com/b.jpg',
+      thumbnailUrl: 'https://media.example.com/b-thumb.jpg',
+    },
+    {
+      mediaItemId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      url: 'https://media.example.com/c.jpg',
+      thumbnailUrl: null,
+    },
+  ];
+
+  it('8a. pool + text → random pick attached alongside the text', () => {
+    const item = makeItem();
+    const settings = makeSettings({
+      firstCommentEnabled: true,
+      firstCommentTexts: ['Link in comment'],
+      firstCommentImages: POOL,
+    });
+    // Stubbed RNG: 0 -> first, ~1 -> last, middle -> middle.
+    expect(
+      applyPostingDefaults(item, settings, () => 0).first_comment_image_url
+    ).toBe(POOL[0]?.url);
+    expect(
+      applyPostingDefaults(item, settings, () => 0.5).first_comment_image_url
+    ).toBe(POOL[1]?.url);
+    expect(
+      applyPostingDefaults(item, settings, () => 0.999)
+        .first_comment_image_url
+    ).toBe(POOL[2]?.url);
+    const out = applyPostingDefaults(item, settings, () => 0);
+    expect(out.first_comment).toBe('Link in comment');
+    expect(item.first_comment_image_url ?? null).toBeNull();
+  });
+
+  it('8b. image-only: empty text pool + image pool → comment is the image alone', () => {
+    const item = makeItem();
+    const out = applyPostingDefaults(
+      item,
+      makeSettings({
+        firstCommentEnabled: true,
+        firstCommentTexts: [],
+        firstCommentImages: POOL,
+      }),
+      () => 0
+    );
+    expect(out.first_comment).toBeNull();
+    expect(out.first_comment_image_url).toBe(POOL[0]?.url);
+  });
+
+  it('8c. toggle OFF with a pool → stored item unchanged, no image', () => {
+    const item = makeItem();
+    const out = applyPostingDefaults(
+      item,
+      makeSettings({
+        firstCommentEnabled: false,
+        firstCommentTexts: ['Link in comment'],
+        firstCommentImages: POOL,
+      }),
+      () => 0
+    );
+    expect(out).toBe(item);
+  });
+
+  it('8d. story + pool → no comment, no image', () => {
+    const item = makeItem({
+      kind: 'story',
+      platform_format: 'story',
+      first_comment: null,
+    });
+    const out = applyPostingDefaults(
+      item,
+      makeSettings({
+        firstCommentEnabled: true,
+        firstCommentTexts: ['Link in comment'],
+        firstCommentImages: POOL,
+      }),
+      () => 0
+    );
+    expect(out.first_comment).toBeNull();
+    expect(out.first_comment_image_url ?? null).toBeNull();
+  });
+
+  it('9. caption, comment-text, and image pools pick independently', () => {
+    const draws = [0.999, 0, 0.5];
+    let draw = 0;
+    const out = applyPostingDefaults(
+      makeItem(),
+      makeSettings({
+        captionStartEnabled: true,
+        captionStartTexts: ['Caption A', 'Caption B', 'Caption C'],
+        firstCommentEnabled: true,
+        firstCommentTexts: ['Comment A', 'Comment B', 'Comment C'],
+        firstCommentImages: POOL,
+      }),
+      () => draws[draw++] ?? 0,
+    );
+    expect(out.caption).toBe('Caption C Original caption');
+    expect(out.first_comment).toBe('Comment A');
+    expect(out.first_comment_image_url).toBe(POOL[1]?.url);
+    expect(draw).toBe(3);
+  });
+
+  it('10. empty pools with toggles ON behave as OFF', () => {
+    const item = makeItem();
+    let draws = 0;
+    const out = applyPostingDefaults(
+      item,
+      makeSettings({
+        captionStartEnabled: true,
+        captionStartTexts: [],
+        firstCommentEnabled: true,
+        firstCommentTexts: [],
+        firstCommentImages: [],
+      }),
+      () => {
+        draws += 1;
+        return 0;
+      },
+    );
+    expect(out).toBe(item);
+    expect(draws).toBe(0);
   });
 });

@@ -170,12 +170,15 @@ export interface IFacebookPublishClient {
   }>;
 
   /**
-   * Posts an automated first comment
+   * Posts an automated first comment. Text, one image
+   * (`attachmentUrl`, fetched by Graph), or both — at least one of
+   * `message` / `attachmentUrl` must be present (spec 357).
    */
   postComment(params: {
     postId: string;
     accessToken: string;
-    message: string;
+    message?: string | undefined;
+    attachmentUrl?: string | undefined;
   }): Promise<{ commentId: string; telemetry?: GraphRateLimitTelemetry | undefined }>;
 
   /**

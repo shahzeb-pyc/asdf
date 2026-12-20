@@ -5,13 +5,14 @@ import { getPostingSettings, savePostingSettings } from '@/lib/server/settings';
 import { tenantErrorResponse, verifySessionCookie } from '@/lib/server/tenant-session';
 
 /**
- * Global posting defaults (spec 301) — one setting per user account,
- * the same across ALL their workspaces. Thin transport wrapper: the
- * session is verified from the request cookie here, then the read and
- * the save delegate to the data functions in `lib/server/settings`,
- * which re-validate the session, the tenant access, and the body.
- * GET returns the four values directly (all-off for a fresh user);
- * PUT saves all four and returns the saved values.
+ * Per-workspace posting defaults (spec 357) — one setting row per
+ * workspace, resolved from the subdomain. Thin transport wrapper:
+ * the session is verified from the request cookie here, then the
+ * read and the save delegate to the data functions in
+ * `lib/server/settings`, which re-validate the session, the tenant
+ * access, the workspace, the body, and the comment-image pool.
+ * GET returns the values plus the workspace name (all-off for a
+ * workspace with no row); PUT saves and returns the saved values.
  */
 export async function GET(
   request: NextRequest,

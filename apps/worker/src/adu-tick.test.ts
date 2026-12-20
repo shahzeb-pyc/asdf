@@ -2099,9 +2099,9 @@ describe('runAduTick', () => {
     const encryptedDestination = await encryptToken('dest-token', MASTER_KEY);
     const db = makeDb((table, ops) => {
       if (table === 'workspaces') return { data: { owner_id: '55555555-5555-4555-8555-555555555555' }, error: null };
-      // Spec 301: the account's posting defaults, read at publish
+      // Spec 357: the workspace's posting defaults, read at publish
       // time. `undefined` (default) means no row — all off.
-      if (table === 'user_posting_settings') {
+      if (table === 'workspace_posting_settings') {
         return { data: settingsRow ?? null, error: null };
       }
       if (table === 'users') return { data: { role: 'user' }, error: null };
@@ -2323,15 +2323,19 @@ describe('runAduTick', () => {
     expect(message).not.toContain('unknown');
   });
 
-  // --- Spec 301: the global posting defaults apply at publish time --
+  // --- Spec 357: per-workspace posting defaults apply at publish time --
   // The ADU item is built fresh each tick (caption = source title,
-  // first_comment null), so the caption start and the global comment
-  // land here, in-memory, at the publish call — never written back.
+  // first_comment null), so the caption start and the first comment
+  // (text + pool image) land here, in-memory, at the publish call —
+  // never written back.
 
-  it('applies the global caption start + global first comment at publish time (spec 301)', async () => {
+  it('applies caption start + first comment with pool image at publish time (spec 357)', async () => {
     const r2Url = 'https://pub-abc123.r2.dev/adu-buffer/c1/reel-1.mp4';
     const seenCaptions: string[] = [];
-    const seenComments: string[] = [];
+    const seenComments: Array<{
+      message?: string | undefined;
+      attachmentUrl?: string | undefined;
+    }> = [];
     const client = {
       publishReel: vi.fn(async (params: { caption: string }) => {
         seenCaptions.push(params.caption);
@@ -2340,19 +2344,34 @@ describe('runAduTick', () => {
       publishPhoto: vi.fn(async () => {
         throw new InternalError('publishPhoto not used in these tests');
       }),
-      postComment: vi.fn(async (params: { message: string }) => {
-        seenComments.push(params.message);
-        return { commentId: 'fb_comment_1' };
-      }),
+      postComment: vi.fn(
+        async (params: {
+          message?: string | undefined;
+          attachmentUrl?: string | undefined;
+        }) => {
+          seenComments.push({
+            message: params.message,
+            attachmentUrl: params.attachmentUrl,
+          });
+          return { commentId: 'fb_comment_1' };
+        }
+      ),
     } as unknown as IFacebookPublishClient;
     const settingsRow: Row = {
       // Must be a real UUID: the contracts row schema validates it,
       // and an unparseable row maps to all-off by design.
-      user_id: '55555555-5555-4555-8555-555555555555',
+      workspace_id: '55555555-5555-4555-8555-555555555555',
       caption_start_enabled: true,
-      caption_start_text: 'Follow for more',
-      global_first_comment_enabled: true,
-      global_first_comment_text: 'Nice one!',
+      caption_start_texts: ['Follow for more'],
+      first_comment_enabled: true,
+      first_comment_texts: ['Nice one!'],
+      first_comment_images: [
+        {
+          media_item_id: '66666666-6666-4666-8666-666666666666',
+          url: 'https://media.example.com/comment.jpg',
+          thumbnail_url: null,
+        },
+      ],
       created_at: '2026-12-08T00:00:00.000Z',
       updated_at: '2026-12-08T00:00:00.000Z',
     };
@@ -2363,9 +2382,14 @@ describe('runAduTick', () => {
     );
 
     // The reel caption is the source title with the start prepended;
-    // the global comment is posted as the first comment.
+    // the workspace first comment (text + pool image) is posted.
     expect(seenCaptions).toEqual(['Follow for more hi']);
-    expect(seenComments).toEqual(['Nice one!']);
+    expect(seenComments).toEqual([
+      {
+        message: 'Nice one!',
+        attachmentUrl: 'https://media.example.com/comment.jpg',
+      },
+    ]);
     expect(result.published).toBe(1);
   });
 

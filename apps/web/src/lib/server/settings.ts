@@ -16,6 +16,8 @@ import {
   getTokenEncryptionKey,
   POSTING_DEFAULTS_OFF,
   PostingDefaultsSchema,
+  postingDefaultsFromRow,
+  WorkspacePostingSettingsSchema,
   SavePostingSettingsRequestSchema,
   type DatabaseClient,
   type Database,
@@ -315,12 +317,17 @@ export async function listWorkspaces(
 }
 
 /**
- * Global posting defaults (spec 301) — one setting per user account,
- * the same across ALL their workspaces. Keyed by the session user id,
- * never by workspace: the second workspace of the same account reads
- * the same values, and a second user never sees another user's row.
- * A user with no row gets all-off.
+ * Per-workspace posting defaults (spec 357) — one setting row per
+ * WORKSPACE (caption start + first comment with image pool).
+ * Editing inside one workspace never affects another; a workspace
+ * with no row gets all-off (blank start, no copy from the old
+ * account-level model).
  */
+export interface PostingSettingsResult extends PostingDefaults {
+  /** The workspace being edited — the Posting tab names it. */
+  workspaceName: string;
+}
+
 export interface GetPostingSettingsInput {
   /** Verified session (null when there is no/invalid cookie). */
   session: SessionPayload | null;
@@ -329,23 +336,42 @@ export interface GetPostingSettingsInput {
   dbClient?: DatabaseClient | SupabaseClient<Database> | undefined;
 }
 
-export async function getPostingSettings(
-  input: GetPostingSettingsInput
-): Promise<PostingDefaults> {
-  const session = requireSession(input.session);
+type PostingSettingsClient = SupabaseClient;
 
-  // Audit S1: live session validation — suspension and password
-  // changes take effect immediately.
-  const { validateSessionActive } = await import('@/lib/auth/session');
-  if (!(await validateSessionActive(session))) {
-    throw sessionExpiredError();
+/** Resolve + authorise the workspace named by the subdomain. The
+ *  owner check is skipped only for admins (matching the workspace
+ *  resolver); everyone else must own the workspace. */
+async function resolvePostingWorkspace(
+  supabase: PostingSettingsClient,
+  session: SessionPayload,
+  subdomain: string
+): Promise<{ id: string; name: string }> {
+  let query = supabase
+    .from('workspaces')
+    .select('id, name')
+    .eq('subdomain', subdomain);
+  if (session.role !== 'admin') {
+    query = query.eq('owner_id', session.userId);
   }
+  const { data, error } = await query.maybeSingle();
+  if (error) {
+    console.error('[Posting Settings API] Workspace lookup failed:', error);
+    throw httpError(500, 'Failed to retrieve posting settings');
+  }
+  if (!data?.id) {
+    throw httpError(404, 'Workspace not found');
+  }
+  return { id: data.id as string, name: (data.name as string) ?? subdomain };
+}
 
+async function postingSettingsClient(
+  input: GetPostingSettingsInput,
+  session: SessionPayload
+): Promise<PostingSettingsClient> {
   const access = canAccessTenant(session, input.subdomain);
   if (!access.allowed) {
     throw httpError(403, 'Forbidden');
   }
-
   // Unparameterized client, as in listWorkspaces above: the typed
   // SupabaseClient<Database> infers the select-string columns and
   // resolves these rows to never.
@@ -355,14 +381,35 @@ export async function getPostingSettings(
   if (!supabase) {
     throw httpError(503, 'Database service unavailable');
   }
+  return supabase;
+}
+
+export async function getPostingSettings(
+  input: GetPostingSettingsInput
+): Promise<PostingSettingsResult> {
+  const session = requireSession(input.session);
+
+  // Audit S1: live session validation — suspension and password
+  // changes take effect immediately.
+  const { validateSessionActive } = await import('@/lib/auth/session');
+  if (!(await validateSessionActive(session))) {
+    throw sessionExpiredError();
+  }
+
+  const supabase = await postingSettingsClient(input, session);
 
   try {
+    const workspace = await resolvePostingWorkspace(
+      supabase,
+      session,
+      input.subdomain
+    );
     const { data, error } = await supabase
-      .from('user_posting_settings')
+      .from('workspace_posting_settings')
       .select(
-        'caption_start_enabled, caption_start_text, global_first_comment_enabled, global_first_comment_text'
+        'workspace_id, caption_start_enabled, caption_start_texts, first_comment_enabled, first_comment_texts, first_comment_images, created_at, updated_at'
       )
-      .eq('user_id', session.userId)
+      .eq('workspace_id', workspace.id)
       .maybeSingle();
 
     if (error) {
@@ -376,14 +423,21 @@ export async function getPostingSettings(
       );
     }
 
-    if (!data) return POSTING_DEFAULTS_OFF;
+    if (!data) return { ...POSTING_DEFAULTS_OFF, workspaceName: workspace.name };
 
-    return PostingDefaultsSchema.parse({
-      captionStartEnabled: data.caption_start_enabled as boolean,
-      captionStartText: data.caption_start_text as string,
-      globalFirstCommentEnabled: data.global_first_comment_enabled as boolean,
-      globalFirstCommentText: data.global_first_comment_text as string,
-    });
+    // Fail loud on a corrupt stored row — never silently all-off.
+    const row = WorkspacePostingSettingsSchema.safeParse(data);
+    if (!row.success) {
+      console.error(
+        '[Posting Settings API] Stored posting settings row is corrupt:',
+        row.error
+      );
+      throw httpError(500, 'Failed to retrieve posting settings');
+    }
+    return {
+      ...PostingDefaultsSchema.parse(postingDefaultsFromRow(row.data)),
+      workspaceName: workspace.name,
+    };
   } catch (err) {
     if (isApiError(err)) throw err;
     console.error('[Posting Settings API] Unhandled GET exception:', err);
@@ -395,7 +449,7 @@ export interface SavePostingSettingsInput {
   /** Verified session (null when there is no/invalid cookie). */
   session: SessionPayload | null;
   subdomain: string;
-  /** The four values, as sent by the client. */
+  /** The setting values, as sent by the client. */
   values: SavePostingSettingsRequest;
   /** Test double / Supabase client; production passes none (admin client). */
   dbClient?: DatabaseClient | SupabaseClient<Database> | undefined;
@@ -403,7 +457,7 @@ export interface SavePostingSettingsInput {
 
 export async function savePostingSettings(
   input: SavePostingSettingsInput
-): Promise<PostingDefaults> {
+): Promise<PostingSettingsResult> {
   const session = requireSession(input.session);
 
   // Audit S1: live session validation — suspension and password
@@ -413,34 +467,77 @@ export async function savePostingSettings(
     throw sessionExpiredError();
   }
 
-  const access = canAccessTenant(session, input.subdomain);
-  if (!access.allowed) {
-    throw httpError(403, 'Forbidden');
-  }
+  const supabase = await postingSettingsClient(input, session);
 
   // The server never trusts the client input alone — the body is
   // re-parsed here, and the route already parsed it too.
   const values = SavePostingSettingsRequestSchema.parse(input.values);
 
-  // Unparameterized client, as in getPostingSettings above.
-  const supabase = (input.dbClient ?? getSupabaseAdminClient()) as
-    | SupabaseClient
-    | null;
-  if (!supabase) {
-    throw httpError(503, 'Database service unavailable');
-  }
-
   try {
-    const { error } = await supabase.from('user_posting_settings').upsert(
+    const workspace = await resolvePostingWorkspace(
+      supabase,
+      session,
+      input.subdomain
+    );
+
+    // Pool validation (spec 357): every selected image must exist
+    // in THIS workspace's Media Library and be an image. Stored
+    // URLs are snapshots read from the library row — client-sent
+    // URLs are never stored as-is. Any unknown, foreign, or
+    // non-image id fails the whole save loud (400), never a silent
+    // drop.
+    const poolIds = values.firstCommentImages.map((image) => image.mediaItemId);
+    let storedImages: Array<{
+      media_item_id: string;
+      url: string;
+      thumbnail_url: string | null;
+    }> = [];
+    if (poolIds.length > 0) {
+      const { data: mediaRows, error: mediaError } = await supabase
+        .from('media_items')
+        .select('id, url, thumbnail_url, media_type')
+        .eq('workspace_id', workspace.id)
+        .in('id', poolIds);
+      if (mediaError) {
+        console.error(
+          '[Posting Settings API] Failed to validate comment images:',
+          mediaError
+        );
+        throw httpError(500, 'Failed to save posting settings');
+      }
+      const byId = new Map(
+        ((mediaRows ?? []) as Array<Record<string, unknown>>).map((row) => [
+          row.id as string,
+          row,
+        ])
+      );
+      storedImages = poolIds.map((id) => {
+        const row = byId.get(id);
+        if (!row || row.media_type !== 'image') {
+          throw httpError(
+            400,
+            'One of the selected comment images is not an image in this workspace.'
+          );
+        }
+        return {
+          media_item_id: id,
+          url: row.url as string,
+          thumbnail_url: (row.thumbnail_url as string | null) ?? null,
+        };
+      });
+    }
+
+    const { error } = await supabase.from('workspace_posting_settings').upsert(
       {
-        user_id: session.userId,
+        workspace_id: workspace.id,
         caption_start_enabled: values.captionStartEnabled,
-        caption_start_text: values.captionStartText,
-        global_first_comment_enabled: values.globalFirstCommentEnabled,
-        global_first_comment_text: values.globalFirstCommentText,
+        caption_start_texts: values.captionStartTexts,
+        first_comment_enabled: values.firstCommentEnabled,
+        first_comment_texts: values.firstCommentTexts,
+        first_comment_images: storedImages,
         updated_at: new Date().toISOString(),
       },
-      { onConflict: 'user_id' }
+      { onConflict: 'workspace_id' }
     );
 
     if (error) {
@@ -454,7 +551,15 @@ export async function savePostingSettings(
       );
     }
 
-    return { ...values };
+    return {
+      ...values,
+      firstCommentImages: storedImages.map((image) => ({
+        mediaItemId: image.media_item_id,
+        url: image.url,
+        thumbnailUrl: image.thumbnail_url,
+      })),
+      workspaceName: workspace.name,
+    };
   } catch (err) {
     if (isApiError(err)) throw err;
     console.error('[Posting Settings API] Unhandled PUT exception:', err);

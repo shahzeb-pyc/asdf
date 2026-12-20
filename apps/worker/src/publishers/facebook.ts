@@ -545,18 +545,26 @@ export class FacebookPublisher implements Publisher {
     // Automated first comment — strictly forbidden on stories, exactly
     // as the old dispatcher: 3 attempts, and a failure after the post
     // is live settles as a comment warning on a published outcome,
-    // never as a post failure.
+    // never as a post failure. Spec 357: the comment may carry one
+    // image (picked from the workspace pool by the posting-defaults
+    // transform) with or without text.
     const firstCommentPromise = (async (): Promise<{
       commentId?: string;
       warning?: string;
     }> => {
-      if (format === 'story' || !item.first_comment || item.first_comment.trim().length === 0) {
+      const firstCommentText = item.first_comment?.trim() ?? '';
+      const firstCommentImageUrl = item.first_comment_image_url ?? undefined;
+      if (
+        format === 'story' ||
+        (firstCommentText.length === 0 && !firstCommentImageUrl)
+      ) {
         return {};
       }
       const comment = await this.postFirstCommentWithRetry({
         postId: publishResult.postId,
         accessToken,
-        message: item.first_comment.trim(),
+        message: firstCommentText.length > 0 ? firstCommentText : undefined,
+        attachmentUrl: firstCommentImageUrl,
         itemId: item.id,
       });
       return {
@@ -748,7 +756,8 @@ export class FacebookPublisher implements Publisher {
   private async postFirstCommentWithRetry(params: {
     postId: string;
     accessToken: string;
-    message: string;
+    message?: string | undefined;
+    attachmentUrl?: string | undefined;
     itemId: string;
   }): Promise<{ commentId: string | null; warning: string | null }> {
     let attempt = 1;
@@ -758,12 +767,47 @@ export class FacebookPublisher implements Publisher {
           postId: params.postId,
           accessToken: params.accessToken,
           message: params.message,
+          attachmentUrl: params.attachmentUrl,
         });
         return { commentId: commentRes.commentId, warning: null };
       } catch (commentErr: unknown) {
         if (attempt >= FIRST_COMMENT_MAX_ATTEMPTS) {
           const errMsg =
             commentErr instanceof Error ? commentErr.message : String(commentErr);
+          // Spec 357 text-only fallback: the image attempts all
+          // failed (no comment id ever returned, so no double
+          // comment) and there is text — one final attempt without
+          // the image so the link still lands. Logged loudly; the
+          // warning names the image failure either way.
+          if (params.attachmentUrl && params.message) {
+            console.error(
+              `[FacebookPublisher] First comment image failed for queue item ${params.itemId} (post ${params.postId}) after ${FIRST_COMMENT_MAX_ATTEMPTS} attempts: ${errMsg} — retrying text-only.`
+            );
+            try {
+              const fallback = await this.client.postComment({
+                postId: params.postId,
+                accessToken: params.accessToken,
+                message: params.message,
+              });
+              return {
+                commentId: fallback.commentId,
+                warning: `Published post and first comment, but the comment image failed: ${errMsg}`,
+              };
+            } catch (fallbackErr: unknown) {
+              const fallbackMsg =
+                fallbackErr instanceof Error
+                  ? fallbackErr.message
+                  : String(fallbackErr);
+              console.warn(
+                `[FacebookPublisher] First comment text-only fallback failed for queue item ${params.itemId} (post ${params.postId}):`,
+                fallbackErr
+              );
+              return {
+                commentId: null,
+                warning: `Published post but first comment failed: ${fallbackMsg}`,
+              };
+            }
+          }
           console.warn(
             `[FacebookPublisher] First comment failed for queue item ${params.itemId} (post ${params.postId}):`,
             commentErr

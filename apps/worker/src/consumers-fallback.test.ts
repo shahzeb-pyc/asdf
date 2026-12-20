@@ -169,7 +169,6 @@ function makeDb(rows: Awaited<ReturnType<typeof makeRows>>) {
             account: reachable ? rows.account : null,
             carousel_media: [],
             posting_defaults: null,
-            posting_defaults_owner_missing: false,
             posting_defaults_error: null,
           },
           error: null,
