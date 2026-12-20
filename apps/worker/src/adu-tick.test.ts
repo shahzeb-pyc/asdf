@@ -2362,9 +2362,9 @@ describe('runAduTick', () => {
       // and an unparseable row maps to all-off by design.
       workspace_id: '55555555-5555-4555-8555-555555555555',
       caption_start_enabled: true,
-      caption_start_text: 'Follow for more',
+      caption_start_texts: ['Follow for more'],
       first_comment_enabled: true,
-      first_comment_text: 'Nice one!',
+      first_comment_texts: ['Nice one!'],
       first_comment_images: [
         {
           media_item_id: '66666666-6666-4666-8666-666666666666',

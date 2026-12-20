@@ -8,14 +8,15 @@ import { z } from 'zod';
  * Facebook only.
  *
  * Two settings, each with its own toggle:
- * 1. Caption start — text prepended to the start of every REEL caption
- *    posted via In-App Schedule and Auto Download/Upload.
+ * 1. Caption start — one text picked at random from the workspace
+ *    pool and prepended to every REEL caption posted via In-App
+ *    Schedule and Auto Download/Upload.
  * 2. First comment — one comment posted on every Facebook post from
  *    In-App Schedule and Auto Download/Upload; when on, it takes
  *    priority over the per-post first comment. The comment carries
- *    text, one image, or both: the user selects a POOL of images and
- *    each post picks one at random (Graph allows one attachment per
- *    comment).
+ *    text, one image, or both: the user selects POOLS of texts and
+ *    images and each post picks one of each at random (Graph allows
+ *    one attachment per comment).
  *
  * Both are applied at PUBLISH time (in-memory, at the two worker call
  * sites), never at queue time and never written back to any stored
@@ -32,6 +33,43 @@ export const FIRST_COMMENT_MAX_LENGTH = 8000;
 /** Image-pool cap: generous for rotation, bounded so the settings
  *  row and the publish-time read stay small. */
 export const FIRST_COMMENT_IMAGE_POOL_MAX = 50;
+/** Text-pool cap for caption starts and first comments. */
+export const POSTING_TEXT_POOL_MAX = 50;
+
+/**
+ * A pool of alternative texts. Entries are non-blank, unique, and
+ * individually capped; an empty pool means that element is off even
+ * when its toggle is on.
+ */
+function postingTextPoolSchema(maxLength: number, label: string) {
+  return z
+    .array(
+      z
+        .string()
+        .max(maxLength)
+        .refine((text) => text.trim().length > 0, {
+          message: `${label} cannot be blank.`,
+        }),
+    )
+    .max(POSTING_TEXT_POOL_MAX)
+    .superRefine((pool, ctx) => {
+      if (new Set(pool).size !== pool.length) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Each ${label.toLowerCase()} can be added only once.`,
+        });
+      }
+    });
+}
+
+export const CaptionStartTextPoolSchema = postingTextPoolSchema(
+  CAPTION_START_MAX_LENGTH,
+  'Caption text',
+);
+export const FirstCommentTextPoolSchema = postingTextPoolSchema(
+  FIRST_COMMENT_MAX_LENGTH,
+  'Comment text',
+);
 
 /**
  * One image in the first-comment pool. `url`/`thumbnailUrl` are
@@ -69,9 +107,9 @@ export const FirstCommentImagePoolSchema = z
  */
 export const PostingDefaultsSchema = z.object({
   captionStartEnabled: z.boolean(),
-  captionStartText: z.string().max(CAPTION_START_MAX_LENGTH),
+  captionStartTexts: CaptionStartTextPoolSchema,
   firstCommentEnabled: z.boolean(),
-  firstCommentText: z.string().max(FIRST_COMMENT_MAX_LENGTH),
+  firstCommentTexts: FirstCommentTextPoolSchema,
   firstCommentImages: FirstCommentImagePoolSchema,
 });
 export type PostingDefaults = z.infer<typeof PostingDefaultsSchema>;
@@ -79,9 +117,9 @@ export type PostingDefaults = z.infer<typeof PostingDefaultsSchema>;
 /** All off — the value for a workspace with no row (blank start). */
 export const POSTING_DEFAULTS_OFF: PostingDefaults = {
   captionStartEnabled: false,
-  captionStartText: '',
+  captionStartTexts: [],
   firstCommentEnabled: false,
-  firstCommentText: '',
+  firstCommentTexts: [],
   firstCommentImages: [],
 };
 
@@ -97,9 +135,9 @@ export const StoredFirstCommentImageSchema = z.object({
 export const WorkspacePostingSettingsSchema = z.object({
   workspace_id: z.string().uuid(),
   caption_start_enabled: z.boolean(),
-  caption_start_text: z.string(),
+  caption_start_texts: CaptionStartTextPoolSchema,
   first_comment_enabled: z.boolean(),
-  first_comment_text: z.string(),
+  first_comment_texts: FirstCommentTextPoolSchema,
   first_comment_images: z
     .array(StoredFirstCommentImageSchema)
     .max(FIRST_COMMENT_IMAGE_POOL_MAX),
@@ -121,9 +159,9 @@ export function postingDefaultsFromRow(row: unknown): PostingDefaults {
   const r = parsed.data;
   return {
     captionStartEnabled: r.caption_start_enabled,
-    captionStartText: r.caption_start_text,
+    captionStartTexts: r.caption_start_texts,
     firstCommentEnabled: r.first_comment_enabled,
-    firstCommentText: r.first_comment_text,
+    firstCommentTexts: r.first_comment_texts,
     firstCommentImages: r.first_comment_images.map((image) => ({
       mediaItemId: image.media_item_id,
       url: image.url,

@@ -11,9 +11,9 @@ const TEST_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef012
 type SettingsRow = {
   workspace_id: string;
   caption_start_enabled: boolean;
-  caption_start_text: string;
+  caption_start_texts: string[];
   first_comment_enabled: boolean;
-  first_comment_text: string;
+  first_comment_texts: string[];
   first_comment_images: Array<{
     media_item_id: string;
     url: string;
@@ -200,6 +200,9 @@ describe('Posting Settings API Routes (spec 357)', () => {
     vi.spyOn(sessionModule, 'validateSessionActive').mockResolvedValue(true);
     process.env.SESSION_SECRET = TEST_SECRET;
     process.env.TOKEN_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY;
+    // Route behaviour only; the limiter has dedicated tests and its
+    // in-process bucket would otherwise trip across this file's cases.
+    vi.stubEnv('RATE_LIMITER_PAUSED', 'true');
 
     store = new Map();
     vi.spyOn(authModule, 'getSupabaseAdminClient').mockReturnValue(
@@ -234,9 +237,9 @@ describe('Posting Settings API Routes (spec 357)', () => {
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({
         captionStartEnabled: false,
-        captionStartText: '',
+        captionStartTexts: [],
         firstCommentEnabled: false,
-        firstCommentText: '',
+        firstCommentTexts: [],
         firstCommentImages: [],
         workspaceName: 'Acme Media',
       });
@@ -246,9 +249,9 @@ describe('Posting Settings API Routes (spec 357)', () => {
       store.set(WORKSPACE_B, {
         workspace_id: WORKSPACE_B,
         caption_start_enabled: true,
-        caption_start_text: 'Follow for more',
+        caption_start_texts: ['Follow for more'],
         first_comment_enabled: true,
-        first_comment_text: 'Nice one!',
+        first_comment_texts: ['Nice one!'],
         first_comment_images: [],
         created_at: '2026-12-08T00:00:00.000Z',
         updated_at: '2026-12-08T00:00:00.000Z',
@@ -259,9 +262,9 @@ describe('Posting Settings API Routes (spec 357)', () => {
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({
         captionStartEnabled: false,
-        captionStartText: '',
+        captionStartTexts: [],
         firstCommentEnabled: false,
-        firstCommentText: '',
+        firstCommentTexts: [],
         firstCommentImages: [],
         workspaceName: 'Acme Media',
       });
@@ -297,10 +300,10 @@ describe('Posting Settings API Routes (spec 357)', () => {
       store.set(WORKSPACE_A, {
         workspace_id: WORKSPACE_A,
         caption_start_enabled: true,
-        // Corrupt: a number where the schema requires text.
-        caption_start_text: 123 as unknown as string,
+        // Corrupt: a number where the schema requires a text pool.
+        caption_start_texts: 123 as unknown as string[],
         first_comment_enabled: false,
-        first_comment_text: '',
+        first_comment_texts: [],
         first_comment_images: [],
         created_at: '2026-12-08T00:00:00.000Z',
         updated_at: '2026-12-08T00:00:00.000Z',
@@ -315,9 +318,9 @@ describe('Posting Settings API Routes (spec 357)', () => {
   describe('PUT /api/tenant/[subdomain]/settings/posting', () => {
     const values = {
       captionStartEnabled: true,
-      captionStartText: 'Follow for more',
+      captionStartTexts: ['Follow for more'],
       firstCommentEnabled: true,
-      firstCommentText: 'Nice one!',
+      firstCommentTexts: ['Nice one!'],
       firstCommentImages: [],
     };
     const savedValues = { ...values, workspaceName: 'Acme Media' };
@@ -398,7 +401,45 @@ describe('Posting Settings API Routes (spec 357)', () => {
       const res = await savePosting(
         request('PUT', subdomain, validSessionCookie, {
           ...values,
-          captionStartText: 'x'.repeat(501),
+          captionStartTexts: ['x'.repeat(501)],
+        }),
+        { params: Promise.resolve({ subdomain }) },
+      );
+      expect(res.status).toBe(400);
+    });
+
+    it.each([
+      ['blank caption text', { captionStartTexts: ['   '] }],
+      ['duplicate caption texts', { captionStartTexts: ['Same', 'Same'] }],
+      [
+        '51 caption texts',
+        {
+          captionStartTexts: Array.from(
+            { length: 51 },
+            (_, i) => `Caption ${i}`,
+          ),
+        },
+      ],
+      ['blank comment text', { firstCommentTexts: [''] }],
+      ['duplicate comment texts', { firstCommentTexts: ['Same', 'Same'] }],
+      [
+        '51 comment texts',
+        {
+          firstCommentTexts: Array.from(
+            { length: 51 },
+            (_, i) => `Comment ${i}`,
+          ),
+        },
+      ],
+      [
+        'comment text over 8,000 characters',
+        { firstCommentTexts: ['x'.repeat(8001)] },
+      ],
+    ])('returns 400 for %s', async (_label, patch) => {
+      const res = await savePosting(
+        request('PUT', subdomain, validSessionCookie, {
+          ...values,
+          ...patch,
         }),
         { params: Promise.resolve({ subdomain }) },
       );
@@ -424,9 +465,9 @@ describe('Posting Settings API Routes (spec 357)', () => {
       expect(getRes.status).toBe(200);
       expect(await getRes.json()).toEqual({
         captionStartEnabled: false,
-        captionStartText: '',
+        captionStartTexts: [],
         firstCommentEnabled: false,
-        firstCommentText: '',
+        firstCommentTexts: [],
         firstCommentImages: [],
         workspaceName: 'Other Brand',
       });
@@ -445,9 +486,9 @@ describe('Posting Settings API Routes (spec 357)', () => {
       });
       const otherValues = {
         captionStartEnabled: false,
-        captionStartText: '',
+        captionStartTexts: [],
         firstCommentEnabled: true,
-        firstCommentText: 'Other comment',
+        firstCommentTexts: ['Other comment'],
         firstCommentImages: [],
       };
       const putRes = await savePosting(
@@ -468,9 +509,9 @@ describe('Posting Settings API Routes (spec 357)', () => {
       });
       const offValues = {
         captionStartEnabled: false,
-        captionStartText: 'Follow for more',
+        captionStartTexts: ['Follow for more'],
         firstCommentEnabled: false,
-        firstCommentText: 'Nice one!',
+        firstCommentTexts: ['Nice one!'],
         firstCommentImages: [],
       };
       const putRes = await savePosting(

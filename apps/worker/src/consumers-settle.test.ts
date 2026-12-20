@@ -73,7 +73,6 @@ function makeDb(refresh: () => Promise<unknown>) {
             account: null,
             carousel_media: [],
             posting_defaults: null,
-            posting_defaults_owner_missing: false,
             posting_defaults_error: null,
           },
           error: null,

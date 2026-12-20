@@ -44,14 +44,15 @@ export interface DatabaseConnectLinkCodeRow {
   updated_at: string;
 }
 
-/** Spec 357: one posting-defaults row per workspace. The image pool
- *  is a jsonb array of {media_item_id, url, thumbnail_url} snapshots. */
+/** Spec 357: one posting-defaults row per workspace. Text pools are
+ *  jsonb string arrays; the image pool is a jsonb array of
+ *  {media_item_id, url, thumbnail_url} snapshots. */
 export interface DatabaseWorkspacePostingSettingsRow {
   workspace_id: string;
   caption_start_enabled: boolean;
-  caption_start_text: string;
+  caption_start_texts: string[];
   first_comment_enabled: boolean;
-  first_comment_text: string;
+  first_comment_texts: string[];
   first_comment_images: Array<{
     media_item_id: string;
     url: string;
@@ -421,7 +422,6 @@ export const PublishContextSchema = z.object({
   account: PublishContextRawRowSchema.nullable(),
   carousel_media: z.array(PublishContextRawRowSchema),
   posting_defaults: PublishContextRawRowSchema.nullable(),
-  posting_defaults_owner_missing: z.boolean(),
   posting_defaults_error: z.string().nullable(),
 });
 

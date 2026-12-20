@@ -19,8 +19,8 @@ import { applyPostingDefaults } from './posting-defaults.js';
  * 5. Toggle OFF with text present → stored values byte-identical.
  * 6. Stories never get a first comment, workspace or otherwise.
  * 7. Toggle ON with empty/whitespace-only text behaves as OFF.
- * 8. Pool: random pick attached; image-only allowed; toggle OFF
- *    with a pool attaches nothing; story gets no image.
+ * 8. Pools: caption/comment/image picks are independent; image-only
+ *    and text-only allowed; toggle OFF attaches nothing; story none.
  */
 
 const ITEM_ID = '11111111-1111-4111-8111-111111111111';
@@ -67,9 +67,9 @@ function makeSettings(
 ): PostingDefaults {
   return {
     captionStartEnabled: false,
-    captionStartText: '',
+    captionStartTexts: [],
     firstCommentEnabled: false,
-    firstCommentText: '',
+    firstCommentTexts: [],
     firstCommentImages: [],
     ...overrides,
   };
@@ -90,9 +90,9 @@ describe('applyPostingDefaults', () => {
       item,
       makeSettings({
         captionStartEnabled: true,
-        captionStartText: 'Follow for more',
+        captionStartTexts: ['Follow for more'],
         firstCommentEnabled: true,
-        firstCommentText: 'Nice one!',
+        firstCommentTexts: ['Nice one!'],
       }),
     );
     expect(out).not.toBe(item);
@@ -109,9 +109,9 @@ describe('applyPostingDefaults', () => {
       item,
       makeSettings({
         captionStartEnabled: true,
-        captionStartText: 'Follow for more',
+        captionStartTexts: ['Follow for more'],
         firstCommentEnabled: true,
-        firstCommentText: 'Nice one!',
+        firstCommentTexts: ['Nice one!'],
       }),
     );
     expect(out.caption).toBe('Original caption');
@@ -124,7 +124,7 @@ describe('applyPostingDefaults', () => {
       item,
       makeSettings({
         captionStartEnabled: true,
-        captionStartText: 'Follow for more ',
+        captionStartTexts: ['Follow for more '],
       }),
     );
     expect(out.caption).toBe('Follow for more Original caption');
@@ -136,7 +136,7 @@ describe('applyPostingDefaults', () => {
       item,
       makeSettings({
         captionStartEnabled: true,
-        captionStartText: 'x'.repeat(490),
+        captionStartTexts: ['x'.repeat(490)],
       }),
     );
     expect(out.caption.length).toBe(2200);
@@ -149,9 +149,9 @@ describe('applyPostingDefaults', () => {
       item,
       makeSettings({
         captionStartEnabled: false,
-        captionStartText: 'Follow for more',
+        captionStartTexts: ['Follow for more'],
         firstCommentEnabled: false,
-        firstCommentText: 'Nice one!',
+        firstCommentTexts: ['Nice one!'],
       }),
     );
     expect(out).toBe(item);
@@ -171,7 +171,7 @@ describe('applyPostingDefaults', () => {
       item,
       makeSettings({
         firstCommentEnabled: true,
-        firstCommentText: 'Nice one!',
+        firstCommentTexts: ['Nice one!'],
       }),
     );
     expect(out.first_comment).toBeNull();
@@ -183,9 +183,9 @@ describe('applyPostingDefaults', () => {
       item,
       makeSettings({
         captionStartEnabled: true,
-        captionStartText: '   ',
+        captionStartTexts: ['   '],
         firstCommentEnabled: true,
-        firstCommentText: '  \n ',
+        firstCommentTexts: ['  \n '],
       }),
     );
     expect(blank).toBe(item);
@@ -213,7 +213,7 @@ describe('applyPostingDefaults', () => {
     const item = makeItem();
     const settings = makeSettings({
       firstCommentEnabled: true,
-      firstCommentText: 'Link in comment',
+      firstCommentTexts: ['Link in comment'],
       firstCommentImages: POOL,
     });
     // Stubbed RNG: 0 -> first, ~1 -> last, middle -> middle.
@@ -232,13 +232,13 @@ describe('applyPostingDefaults', () => {
     expect(item.first_comment_image_url ?? null).toBeNull();
   });
 
-  it('8b. image-only: empty text + pool → comment is the image alone', () => {
+  it('8b. image-only: empty text pool + image pool → comment is the image alone', () => {
     const item = makeItem();
     const out = applyPostingDefaults(
       item,
       makeSettings({
         firstCommentEnabled: true,
-        firstCommentText: '   ',
+        firstCommentTexts: [],
         firstCommentImages: POOL,
       }),
       () => 0
@@ -253,7 +253,7 @@ describe('applyPostingDefaults', () => {
       item,
       makeSettings({
         firstCommentEnabled: false,
-        firstCommentText: 'Link in comment',
+        firstCommentTexts: ['Link in comment'],
         firstCommentImages: POOL,
       }),
       () => 0
@@ -271,12 +271,50 @@ describe('applyPostingDefaults', () => {
       item,
       makeSettings({
         firstCommentEnabled: true,
-        firstCommentText: 'Link in comment',
+        firstCommentTexts: ['Link in comment'],
         firstCommentImages: POOL,
       }),
       () => 0
     );
     expect(out.first_comment).toBeNull();
     expect(out.first_comment_image_url ?? null).toBeNull();
+  });
+
+  it('9. caption, comment-text, and image pools pick independently', () => {
+    const draws = [0.999, 0, 0.5];
+    let draw = 0;
+    const out = applyPostingDefaults(
+      makeItem(),
+      makeSettings({
+        captionStartEnabled: true,
+        captionStartTexts: ['Caption A', 'Caption B', 'Caption C'],
+        firstCommentEnabled: true,
+        firstCommentTexts: ['Comment A', 'Comment B', 'Comment C'],
+        firstCommentImages: POOL,
+      }),
+      () => draws[draw++] ?? 0,
+    );
+    expect(out.caption).toBe('Caption C Original caption');
+    expect(out.first_comment).toBe('Comment A');
+    expect(out.first_comment_image_url).toBe(POOL[1]?.url);
+    expect(draw).toBe(3);
+  });
+
+  it('10. empty pools with toggles ON behave as OFF', () => {
+    const item = makeItem();
+    const out = applyPostingDefaults(
+      item,
+      makeSettings({
+        captionStartEnabled: true,
+        captionStartTexts: [],
+        firstCommentEnabled: true,
+        firstCommentTexts: [],
+        firstCommentImages: [],
+      }),
+      () => {
+        throw new Error('empty pools must not draw');
+      },
+    );
+    expect(out).toBe(item);
   });
 });

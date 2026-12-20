@@ -407,7 +407,7 @@ export async function getPostingSettings(
     const { data, error } = await supabase
       .from('workspace_posting_settings')
       .select(
-        'workspace_id, caption_start_enabled, caption_start_text, first_comment_enabled, first_comment_text, first_comment_images, created_at, updated_at'
+        'workspace_id, caption_start_enabled, caption_start_texts, first_comment_enabled, first_comment_texts, first_comment_images, created_at, updated_at'
       )
       .eq('workspace_id', workspace.id)
       .maybeSingle();
@@ -531,9 +531,9 @@ export async function savePostingSettings(
       {
         workspace_id: workspace.id,
         caption_start_enabled: values.captionStartEnabled,
-        caption_start_text: values.captionStartText,
+        caption_start_texts: values.captionStartTexts,
         first_comment_enabled: values.firstCommentEnabled,
-        first_comment_text: values.firstCommentText,
+        first_comment_texts: values.firstCommentTexts,
         first_comment_images: storedImages,
         updated_at: new Date().toISOString(),
       },

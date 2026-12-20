@@ -3,10 +3,10 @@
  * (spec 357).
  *
  * Drives the Posting tab in the browser: workspace heading naming
- * the workspace, both cards, the comment-images pool with two
- * selected images, removing one, saving, and the toast naming the
- * workspace. A second case checks the phone width for document
- * overflow with the pool grid rendered.
+ * the workspace, both cards, caption/comment text pools, the
+ * comment-images pool with two selected images, adding/removing
+ * entries, saving, and the toast naming the workspace. A second
+ * case checks the phone width for document overflow.
  *
  * Fixture discipline: the posting route is intercepted at the
  * browser boundary with a stateful handler whose payloads satisfy
@@ -21,9 +21,9 @@ import { SESSION_COOKIE, TENANT } from './fixtures/tenant';
 
 interface PostingFixture {
   captionStartEnabled: boolean;
-  captionStartText: string;
+  captionStartTexts: string[];
   firstCommentEnabled: boolean;
-  firstCommentText: string;
+  firstCommentTexts: string[];
   firstCommentImages: Array<{
     mediaItemId: string;
     url: string;
@@ -34,9 +34,9 @@ interface PostingFixture {
 
 const INITIAL: PostingFixture = {
   captionStartEnabled: true,
-  captionStartText: 'Follow for more',
+  captionStartTexts: ['Follow for more', 'Watch till the end'],
   firstCommentEnabled: true,
-  firstCommentText: 'Link in comment',
+  firstCommentTexts: ['Link in comment', 'Details below'],
   firstCommentImages: [
     {
       mediaItemId: '44444444-4444-4444-a444-444444444444',
@@ -108,7 +108,7 @@ async function installPostingFixtures(page: Page): Promise<{
 }
 
 test.describe('Settings Posting tab (spec 357)', () => {
-  test('workspace heading, pool remove, save toast names the workspace', async ({
+  test('workspace heading, text/image pool edits, save toast names the workspace', async ({
     page,
     context,
   }) => {
@@ -133,6 +133,15 @@ test.describe('Settings Posting tab (spec 357)', () => {
     await expect(
       page.getByRole('heading', { name: 'First comment — all posts' })
     ).toBeVisible();
+    await expect(page.getByText('Caption texts')).toBeVisible();
+    await expect(
+      page.getByText('One caption start is picked at random for each reel.')
+    ).toBeVisible();
+    await expect(page.getByText('Comment texts')).toBeVisible();
+    await expect(
+      page.getByText('One comment is picked at random for each post.')
+    ).toBeVisible();
+    await expect(page.getByText('2 texts')).toHaveCount(2);
     await expect(page.getByText('Comment images')).toBeVisible();
     await expect(
       page.getByText('One image is picked at random for each post.')
@@ -143,6 +152,9 @@ test.describe('Settings Posting tab (spec 357)', () => {
     ).toBeEnabled();
     await expect(page.getByRole('button', { name: 'Upload' })).toBeEnabled();
 
+    await page.getByRole('button', { name: 'Remove caption text 1' }).click();
+    await page.getAllByRole('button', { name: 'Add another' }).nth(1).click();
+    await page.getByLabel('Comment text 3').fill('Questions below');
     await page.getByRole('button', { name: 'Remove image 1' }).click();
     await expect(page.getByText('1 image selected')).toBeVisible();
 
@@ -151,6 +163,12 @@ test.describe('Settings Posting tab (spec 357)', () => {
       page.getByText('Posting settings saved for E2E Workspace.')
     ).toBeVisible();
     expect(puts).toHaveLength(1);
+    expect(puts[0]?.captionStartTexts).toEqual(['Watch till the end']);
+    expect(puts[0]?.firstCommentTexts).toEqual([
+      'Link in comment',
+      'Details below',
+      'Questions below',
+    ]);
     expect(puts[0]?.firstCommentImages).toEqual([
       {
         mediaItemId: '55555555-5555-4555-a555-555555555555',

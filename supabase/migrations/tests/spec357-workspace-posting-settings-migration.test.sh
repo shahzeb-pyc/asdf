@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Scratch verification for spec 357 (per-workspace posting settings):
-#   supabase/migrations/20261220160000_spec357_workspace_posting_settings.sql
+#   supabase/migrations/20261220170000_spec357_workspace_posting_settings.sql
 #
 # On a throwaway PostgreSQL cluster (pgserver binaries, run as
 # `nobody`) with minimal fixture tables. Nothing touches the live DB.
@@ -8,7 +8,9 @@
 # Proves: workspace_posting_settings created keyed by workspace with
 # blank defaults; user_posting_settings dropped with NO copy (owner
 # decision — seeded account row does not appear per-workspace);
-# pool jsonb cap (51 rejected, non-array rejected); FK cascade on
+# text/image pool jsonb caps (51 rejected, non-array rejected);
+# load_publish_context returns workspace pools with no owner flag;
+# FK cascade on
 # workspace delete; RLS enabled; re-applying succeeds.
 #
 # Usage: bash supabase/migrations/tests/spec357-workspace-posting-settings-migration.test.sh
@@ -19,7 +21,7 @@ BASE=/home/hatch/workspace/tmpdir/pg357
 SOCK="$BASE/sock"
 PORT=54357
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
-MIGRATION="$ROOT/supabase/migrations/20261220160000_spec357_workspace_posting_settings.sql"
+MIGRATION="$ROOT/supabase/migrations/20261220170000_spec357_workspace_posting_settings.sql"
 
 USER_ID=11111111-1111-4111-8111-111111111111
 WS_A=22222222-2222-4222-8222-222222222222
@@ -71,6 +73,22 @@ INSERT INTO public.user_posting_settings
   (user_id, caption_start_enabled, caption_start_text,
    global_first_comment_enabled, global_first_comment_text)
 VALUES ('$USER_ID', true, 'Follow for more', true, 'Nice one!');
+CREATE TABLE public.destinations (
+  id uuid PRIMARY KEY, account_id uuid, workspace_id uuid);
+CREATE TABLE public.social_accounts (id uuid PRIMARY KEY);
+CREATE TABLE public.queue_items (
+  id uuid PRIMARY KEY, destination_id uuid, platform text, kind text,
+  status text, external_post_id text);
+CREATE TABLE public.queue_item_media (
+  queue_item_id uuid, position integer);
+INSERT INTO public.social_accounts VALUES ('44444444-4444-4444-8444-444444444444');
+INSERT INTO public.destinations VALUES
+  ('55555555-5555-4555-8555-555555555555',
+   '44444444-4444-4444-8444-444444444444', '$WS_A');
+INSERT INTO public.queue_items VALUES
+  ('66666666-6666-4666-8666-666666666666',
+   '55555555-5555-4555-8555-555555555555',
+   'facebook', 'video', 'publishing', NULL);
 SQL
 
 note "applying migration"
@@ -88,13 +106,23 @@ assert_eq "RLS enabled" \
 note "blank defaults + pool storage"
 psql_nb spec357 -c "INSERT INTO public.workspace_posting_settings (workspace_id) VALUES ('$WS_A')" >/dev/null
 assert_eq "defaults off/empty" \
-  "$(scalar spec357 "SELECT caption_start_enabled::text || '|' || first_comment_enabled::text || '|' || first_comment_images::text FROM public.workspace_posting_settings WHERE workspace_id='$WS_A'")" \
-  "false|false|[]"
-psql_nb spec357 -c "UPDATE public.workspace_posting_settings SET first_comment_images='[{\"media_item_id\":\"44444444-4444-4444-8444-444444444444\",\"url\":\"https://media.example.com/a.jpg\",\"thumbnail_url\":null}]'::jsonb WHERE workspace_id='$WS_A'" >/dev/null
-assert_eq "pool stored" \
-  "$(scalar spec357 "SELECT jsonb_array_length(first_comment_images) FROM public.workspace_posting_settings WHERE workspace_id='$WS_A'")" "1"
+  "$(scalar spec357 "SELECT caption_start_enabled::text || '|' || caption_start_texts::text || '|' || first_comment_enabled::text || '|' || first_comment_texts::text || '|' || first_comment_images::text FROM public.workspace_posting_settings WHERE workspace_id='$WS_A'")" \
+  "false|[]|false|[]|[]"
+psql_nb spec357 -c "UPDATE public.workspace_posting_settings SET caption_start_enabled=true, caption_start_texts='[\"Caption A\",\"Caption B\"]'::jsonb, first_comment_enabled=true, first_comment_texts='[\"Comment A\",\"Comment B\"]'::jsonb, first_comment_images='[{\"media_item_id\":\"44444444-4444-4444-8444-444444444444\",\"url\":\"https://media.example.com/a.jpg\",\"thumbnail_url\":null}]'::jsonb WHERE workspace_id='$WS_A'" >/dev/null
+assert_eq "pools stored" \
+  "$(scalar spec357 "SELECT jsonb_array_length(caption_start_texts)::text || '|' || jsonb_array_length(first_comment_texts)::text || '|' || jsonb_array_length(first_comment_images)::text FROM public.workspace_posting_settings WHERE workspace_id='$WS_A'")" "2|2|1"
 
-note "pool cap + shape checks"
+note "load_publish_context reads workspace pools"
+assert_eq "context caption pool" \
+  "$(scalar spec357 "SELECT public.load_publish_context('66666666-6666-4666-8666-666666666666')->'posting_defaults'->'caption_start_texts'->>1")" "Caption B"
+assert_eq "context comment pool" \
+  "$(scalar spec357 "SELECT public.load_publish_context('66666666-6666-4666-8666-666666666666')->'posting_defaults'->'first_comment_texts'->>0")" "Comment A"
+assert_eq "context image pool" \
+  "$(scalar spec357 "SELECT jsonb_array_length(public.load_publish_context('66666666-6666-4666-8666-666666666666')->'posting_defaults'->'first_comment_images')")" "1"
+assert_eq "context has no owner-missing flag" \
+  "$(scalar spec357 "SELECT public.load_publish_context('66666666-6666-4666-8666-666666666666') ? 'posting_defaults_owner_missing'")" "f"
+
+note "pool caps + shape checks"
 if psql_nb spec357 -c "UPDATE public.workspace_posting_settings SET first_comment_images=(SELECT jsonb_agg('{}'::jsonb) FROM generate_series(1,51)) WHERE workspace_id='$WS_A'" >/dev/null 2>&1; then
   fail "51-image pool was accepted"
 fi
@@ -103,11 +131,21 @@ if psql_nb spec357 -c "UPDATE public.workspace_posting_settings SET first_commen
   fail "non-array pool was accepted"
 fi
 echo "  ok: non-array pool rejected"
+for col in caption_start_texts first_comment_texts; do
+  if psql_nb spec357 -c "UPDATE public.workspace_posting_settings SET $col=(SELECT jsonb_agg('x') FROM generate_series(1,51)) WHERE workspace_id='$WS_A'" >/dev/null 2>&1; then
+    fail "51-entry $col pool was accepted"
+  fi
+  echo "  ok: 51-entry $col pool rejected"
+  if psql_nb spec357 -c "UPDATE public.workspace_posting_settings SET $col='{}'::jsonb WHERE workspace_id='$WS_A'" >/dev/null 2>&1; then
+    fail "non-array $col pool was accepted"
+  fi
+  echo "  ok: non-array $col pool rejected"
+done
 
 note "isolation + cascade"
-psql_nb spec357 -c "INSERT INTO public.workspace_posting_settings (workspace_id, first_comment_enabled, first_comment_text) VALUES ('$WS_B', true, 'B only')" >/dev/null
+psql_nb spec357 -c "INSERT INTO public.workspace_posting_settings (workspace_id, first_comment_enabled, first_comment_texts) VALUES ('$WS_B', true, '[\"B only\"]'::jsonb)" >/dev/null
 assert_eq "workspace A untouched by B" \
-  "$(scalar spec357 "SELECT first_comment_text FROM public.workspace_posting_settings WHERE workspace_id='$WS_A'")" ""
+  "$(scalar spec357 "SELECT first_comment_texts->>0 FROM public.workspace_posting_settings WHERE workspace_id='$WS_A'")" "Comment A"
 psql_nb spec357 -c "DELETE FROM public.workspaces WHERE id='$WS_A'" >/dev/null
 assert_eq "cascade deletes settings row" \
   "$(scalar spec357 "SELECT count(*) FROM public.workspace_posting_settings WHERE workspace_id='$WS_A'")" "0"

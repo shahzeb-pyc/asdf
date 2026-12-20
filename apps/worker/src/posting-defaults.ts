@@ -9,8 +9,9 @@ import { resolveFacebookFormat } from './publishers/facebook.js';
 
 /**
  * Per-workspace posting defaults (spec 357) — the workspace's
- * caption start and first comment (text and/or one image picked at
- * random from the workspace pool), applied at PUBLISH time.
+ * caption start and first comment (one text and/or one image picked
+ * independently at random from the workspace pools), applied at
+ * PUBLISH time.
  *
  * The transform runs in-memory on the stored item at the two publish
  * call sites (Schedule consumer, ADU tick) and NEVER writes back to
@@ -40,13 +41,27 @@ function errorText(err: unknown): string {
   return String(err ?? 'unknown error');
 }
 
-/** Caption start with its toggle and whitespace rules applied:
- *  empty or whitespace-only text behaves as OFF; a missing trailing
- *  space is added so the start never runs into the caption. */
-function effectiveCaptionStart(settings: PostingDefaults): string {
+/** Pick one pool entry. The injectable RNG keeps tests exact; the
+ *  clamp also makes an RNG returning 1 harmless. */
+function pickRandom<T>(pool: readonly T[], random: () => number): T | null {
+  if (pool.length === 0) return null;
+  const index = Math.min(
+    pool.length - 1,
+    Math.max(0, Math.floor(random() * pool.length)),
+  );
+  return pool[index] ?? null;
+}
+
+/** Caption start with its toggle and whitespace rules applied: an
+ *  empty pool behaves as OFF; a missing trailing space is added so
+ *  the start never runs into the caption. */
+function effectiveCaptionStart(
+  settings: PostingDefaults,
+  random: () => number,
+): string {
   if (!settings.captionStartEnabled) return '';
-  const text = settings.captionStartText;
-  if (text.trim().length === 0) return '';
+  const text = pickRandom(settings.captionStartTexts, random);
+  if (!text || text.trim().length === 0) return '';
   return /\s$/.test(text) ? text : `${text} `;
 }
 
@@ -56,7 +71,8 @@ function effectiveCaptionStart(settings: PostingDefaults): string {
  * mutated — a new row object is returned only when something
  * changed; the input row is returned untouched otherwise.
  *
- * - Caption start: reels only. The start is prepended to the stored
+ * - Caption start: reels only. One pool text is picked at random
+ *   and prepended to the stored
  *   caption and the combined caption is trimmed to the 2,200-char
  *   reel cap (JS length). Feed videos, images, text and stories are
  *   never touched — the caption start is a reel feature.
@@ -65,10 +81,11 @@ function effectiveCaptionStart(settings: PostingDefaults): string {
  *   toggle is on and there is text and/or a non-empty image pool,
  *   it takes priority over the per-post comment — the stored
  *   per-post comment survives on the row, it is only not published.
- *   One pool image is picked at random (`random` is injectable for
- *   tests) and attached as `first_comment_image_url`; text may be
- *   empty for an image-only comment. Toggle on with neither text
- *   nor images behaves as OFF (per-post comment stands).
+ *   One comment text and one pool image are picked independently
+ *   at random (`random` is injectable for tests); the image is
+ *   attached as `first_comment_image_url`. Either pool may be empty
+ *   when the other is not. Toggle on with both pools empty behaves
+ *   as OFF (per-post comment stands).
  */
 export function applyPostingDefaults(
   item: DatabaseUnifiedQueueItemRow,
@@ -78,7 +95,7 @@ export function applyPostingDefaults(
   const format = resolveFacebookFormat(item);
   let caption = item.caption;
   if (format === 'reel') {
-    const start = effectiveCaptionStart(settings);
+    const start = effectiveCaptionStart(settings, random);
     if (start.length > 0) {
       const combined = start + caption;
       caption =
@@ -90,19 +107,12 @@ export function applyPostingDefaults(
   let firstComment = item.first_comment;
   let firstCommentImageUrl = item.first_comment_image_url ?? null;
   if (format !== 'story' && settings.firstCommentEnabled) {
-    const text = settings.firstCommentText.trim();
-    const pool = settings.firstCommentImages;
-    if (text.length > 0 || pool.length > 0) {
+    const pickedText = pickRandom(settings.firstCommentTexts, random);
+    const text = pickedText?.trim() ?? '';
+    const image = pickRandom(settings.firstCommentImages, random);
+    if (text.length > 0 || image) {
       firstComment = text.length > 0 ? text : null;
-      if (pool.length > 0) {
-        const index = Math.min(
-          pool.length - 1,
-          Math.floor(random() * pool.length),
-        );
-        firstCommentImageUrl = pool[index]?.url ?? null;
-      } else {
-        firstCommentImageUrl = null;
-      }
+      firstCommentImageUrl = image?.url ?? null;
     }
   }
   if (
@@ -137,7 +147,7 @@ export async function loadPostingDefaults(
     const { data: row, error } = await db
       .from('workspace_posting_settings')
       .select(
-        'workspace_id, caption_start_enabled, caption_start_text, first_comment_enabled, first_comment_text, first_comment_images, created_at, updated_at',
+        'workspace_id, caption_start_enabled, caption_start_texts, first_comment_enabled, first_comment_texts, first_comment_images, created_at, updated_at',
       )
       .eq('workspace_id', workspaceId)
       .maybeSingle();
@@ -181,20 +191,20 @@ export async function withPostingDefaults(
 }
 
 /**
- * Spec 355: apply posting defaults already loaded by the
- * `load_publish_context` RPC (one round trip for the whole publish
- * context). Same never-block rule as `withPostingDefaults`: an
- * owner-missing or settings-read failure carried in the context is
- * logged loudly and the stored item publishes as-is.
+ * Spec 355/357: apply workspace posting defaults already loaded by
+ * the `load_publish_context` RPC (one round trip for the whole
+ * publish context). Same never-block rule as `withPostingDefaults`:
+ * a settings-read failure carried in the context is logged loudly
+ * and the stored item publishes as-is.
  */
 export function withPostingDefaultsFromContext(
   item: DatabaseUnifiedQueueItemRow,
   context: {
     posting_defaults: Record<string, unknown> | null;
-    posting_defaults_owner_missing: boolean;
     posting_defaults_error: string | null;
   },
   workspaceId: string,
+  random: () => number = Math.random,
 ): DatabaseUnifiedQueueItemRow {
   try {
     if (context.posting_defaults_error) {
@@ -203,16 +213,10 @@ export function withPostingDefaultsFromContext(
       );
       return item;
     }
-    if (context.posting_defaults_owner_missing) {
-      console.error(
-        `[posting-defaults] item=${item.id} cannot resolve the workspace owner for workspace ${workspaceId} (owner row missing) — publishing with stored caption/comment.`,
-      );
-      return item;
-    }
     const settings = context.posting_defaults
       ? postingDefaultsFromRow(context.posting_defaults)
       : POSTING_DEFAULTS_OFF;
-    return applyPostingDefaults(item, settings);
+    return applyPostingDefaults(item, settings, random);
   } catch (err) {
     console.error(
       `[posting-defaults] item=${item.id} posting-defaults transform threw (${errorText(err)}) — publishing with stored caption/comment.`,

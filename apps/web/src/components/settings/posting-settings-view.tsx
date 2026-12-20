@@ -5,14 +5,16 @@
  * image pool (spec 357, replacing the account-level spec 301).
  *
  * Two settings for THIS workspace only (the heading names it):
- * a caption start prepended to every reel caption, and one first
- * comment posted on every Facebook post — text, one image picked
- * at random from the selected pool, or both. Each has its own
- * toggle; every workspace starts OFF/blank. The surface reproduces
- * the approved mockup exactly — workspace heading, two cards each
- * with heading, toggle at top right, labelled textarea and
- * right-aligned character counter, the comment-images pool inside
- * the first-comment card, plus a single Save changes button.
+ * a caption start picked at random from a text pool and prepended
+ * to every reel caption, and one first comment posted on every
+ * Facebook post — one text and/or one image, each picked at random
+ * from its pool. Each setting has its own toggle; every workspace
+ * starts OFF/blank. The surface reproduces the approved mockup —
+ * workspace heading, two cards each with heading, toggle at top
+ * right, text-pool entries with counters, the comment-images pool
+ * inside the first-comment card, plus a single Save changes button.
+ * Blank text entries added in the UI are dropped on save; the API
+ * itself rejects blank or duplicate entries.
  *
  * Built on the shared/ui primitives and the form standard
  * (spec 137 §3.8): react-hook-form + zod, `onTouched` validation,
@@ -55,13 +57,14 @@ import {
   FIRST_COMMENT_IMAGE_POOL_MAX,
   FIRST_COMMENT_MAX_LENGTH,
   POSTING_DEFAULTS_OFF,
+  POSTING_TEXT_POOL_MAX,
   SavePostingSettingsRequestSchema,
   type ComposerMedia,
   type FirstCommentImage,
   type PostingDefaults,
 } from '@fbuploadpro/contracts';
 import Image from 'next/image';
-import { ImageIcon, UploadIcon, XIcon } from 'lucide-react';
+import { ImageIcon, PlusIcon, UploadIcon, XIcon } from 'lucide-react';
 
 import { api, getErrorMessage, isApiError } from '@/lib/api';
 import {
@@ -124,6 +127,113 @@ interface PostingSettingsFormProps {
   onClearServerError: () => void;
 }
 
+
+interface TextPoolProps {
+  id: string;
+  label: string;
+  entryLabel: string;
+  helper: string;
+  emptyText: string;
+  values: string[];
+  maxLength: number;
+  disabled: boolean;
+  testIdPrefix: string;
+  onChange: (values: string[]) => void;
+}
+
+/** One random-text pool (caption starts or first comments), matching
+ *  the image pool's count/helper/empty-state shape in the mockup. */
+function TextPool({
+  id,
+  label,
+  entryLabel,
+  helper,
+  emptyText,
+  values,
+  maxLength,
+  disabled,
+  testIdPrefix,
+  onChange,
+}: Readonly<TextPoolProps>) {
+  const full = values.length >= POSTING_TEXT_POOL_MAX;
+  return (
+    <div data-testid={testIdPrefix} className={disabled ? 'opacity-50' : undefined}>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <span id={`${id}-label`} className="font-semibold text-ink">
+          {label}
+        </span>
+        <span className="text-metadata text-ink-sub">
+          {values.length === 1 ? '1 text' : `${values.length} texts`}
+        </span>
+      </div>
+      <p className="mt-1 text-body text-ink-sub">{helper}</p>
+      {values.length === 0 ? (
+        <div className="mt-3 rounded-md border border-dashed border-line px-4 py-6 text-center text-body text-ink-sub">
+          {emptyText}
+        </div>
+      ) : (
+        <div
+          role="group"
+          aria-labelledby={`${id}-label`}
+          className="mt-3 flex flex-col gap-3"
+        >
+          {values.map((value, index) => (
+            <div key={index} className="relative">
+              <Textarea
+                value={value}
+                rows={3}
+                maxLength={maxLength}
+                aria-label={`${entryLabel} ${index + 1}`}
+                data-testid={`${testIdPrefix}-input-${index}`}
+                disabled={disabled}
+                className="pr-10"
+                onChange={(event) => {
+                  const next = [...values];
+                  next[index] = event.target.value;
+                  onChange(next);
+                }}
+              />
+              <button
+                type="button"
+                aria-label={`Remove ${entryLabel.toLowerCase()} ${index + 1}`}
+                data-testid={`${testIdPrefix}-remove-${index}`}
+                disabled={disabled}
+                onClick={() => onChange(values.filter((_, i) => i !== index))}
+                className="absolute right-2 top-2 grid size-6 place-items-center rounded-full border border-line bg-panel text-ink hover:bg-line focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-link disabled:pointer-events-none"
+              >
+                <XIcon className="size-3.5" aria-hidden="true" />
+              </button>
+              <div className="mt-1 flex justify-end">
+                <span className="text-metadata text-ink-sub">
+                  {`${value.length}/${maxLength}`}
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="mt-3 flex flex-wrap gap-2.5">
+        <Button
+          type="button"
+          variant="outline"
+          data-testid={`${testIdPrefix}-add`}
+          disabled={disabled || full}
+          onClick={() => onChange([...values, ''])}
+          className="max-sm:flex-1"
+        >
+          <PlusIcon aria-hidden="true" />
+          Add another
+        </Button>
+      </div>
+      {full ? (
+        <p className="mt-2 text-metadata text-ink-sub">
+          {`The pool is full (${POSTING_TEXT_POOL_MAX} texts). Remove one to add another.`}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 function PostingSettingsForm({
   subdomain,
   workspaceName,
@@ -144,8 +254,8 @@ function PostingSettingsForm({
 
   const captionStartEnabled = form.watch('captionStartEnabled');
   const firstCommentEnabled = form.watch('firstCommentEnabled');
-  const captionStartText = form.watch('captionStartText');
-  const firstCommentText = form.watch('firstCommentText');
+  const captionStartTexts = form.watch('captionStartTexts');
+  const firstCommentTexts = form.watch('firstCommentTexts');
   const firstCommentImages = form.watch('firstCommentImages');
   const [pickerTab, setPickerTab] = React.useState<'library' | 'device' | null>(
     null
@@ -201,9 +311,23 @@ function PostingSettingsForm({
     form.reset(values);
   };
 
-  const captionStartError = form.formState.errors.captionStartText?.message;
-  const firstCommentError =
-    form.formState.errors.firstCommentText?.message;
+  const poolError = (error: unknown): string | undefined => {
+    if (!error || typeof error !== 'object') return undefined;
+    if ('message' in error && typeof error.message === 'string') {
+      return error.message;
+    }
+    for (const value of Object.values(error)) {
+      const message = poolError(value);
+      if (message) return message;
+    }
+    return undefined;
+  };
+  const captionStartError = poolError(
+    form.formState.errors.captionStartTexts,
+  );
+  const firstCommentError = poolError(
+    form.formState.errors.firstCommentTexts,
+  );
   const summaryEntries: FormErrorSummaryEntry[] = [];
   if (submitAttempted && captionStartError) {
     summaryEntries.push({ fieldId: CAPTION_START_FIELD_ID, message: captionStartError });
@@ -221,6 +345,19 @@ function PostingSettingsForm({
         noValidate
         onSubmit={(event) => {
           setSubmitAttempted(true);
+          // Blank entries are editing placeholders, not saved texts.
+          form.setValue(
+            'captionStartTexts',
+            form
+              .getValues('captionStartTexts')
+              .filter((text) => text.trim().length > 0),
+          );
+          form.setValue(
+            'firstCommentTexts',
+            form
+              .getValues('firstCommentTexts')
+              .filter((text) => text.trim().length > 0),
+          );
           void form.handleSubmit(handleValidSubmit)(event);
         }}
         className="flex w-full max-w-2xl flex-col gap-4"
@@ -265,30 +402,26 @@ function PostingSettingsForm({
               )}
             />
           </div>
-          <FormField
-            control={form.control}
-            name="captionStartText"
-            render={({ field }) => (
-              <FormItem id={CAPTION_START_FIELD_ID}>
-                <FormLabel>Caption text</FormLabel>
-                <FormControl>
-                  <Textarea
-                    {...field}
-                    rows={4}
-                    maxLength={CAPTION_START_MAX_LENGTH}
-                    data-testid="posting-caption-start-input"
-                    disabled={!captionStartEnabled || isSaving}
-                  />
-                </FormControl>
-                <div className="flex justify-end">
-                  <span className="text-metadata text-ink-sub">
-                    {`${captionStartText.length}/${CAPTION_START_MAX_LENGTH}`}
-                  </span>
-                </div>
-                <FormMessage data-testid="posting-caption-start-error" />
-              </FormItem>
-            )}
-          />
+          <div id={CAPTION_START_FIELD_ID}>
+            <TextPool
+              id="posting-caption-texts"
+              label="Caption texts"
+              entryLabel="Caption text"
+              helper="One caption start is picked at random for each reel."
+              emptyText="No caption texts. Add one to start reel captions."
+              values={captionStartTexts}
+              maxLength={CAPTION_START_MAX_LENGTH}
+              disabled={!captionStartEnabled || isSaving}
+              testIdPrefix="posting-caption-texts"
+              onChange={(values) => {
+                form.setValue('captionStartTexts', values, {
+                  shouldDirty: true,
+                  shouldValidate: submitAttempted,
+                });
+                onClearServerError();
+              }}
+            />
+          </div>
         </section>
 
         <section
@@ -320,30 +453,26 @@ function PostingSettingsForm({
               )}
             />
           </div>
-          <FormField
-            control={form.control}
-            name="firstCommentText"
-            render={({ field }) => (
-              <FormItem id={FIRST_COMMENT_FIELD_ID}>
-                <FormLabel>Comment text</FormLabel>
-                <FormControl>
-                  <Textarea
-                    {...field}
-                    rows={4}
-                    maxLength={FIRST_COMMENT_MAX_LENGTH}
-                    data-testid="posting-first-comment-input"
-                    disabled={!firstCommentEnabled || isSaving}
-                  />
-                </FormControl>
-                <div className="flex justify-end">
-                  <span className="text-metadata text-ink-sub">
-                    {`${firstCommentText.length}/${FIRST_COMMENT_MAX_LENGTH}`}
-                  </span>
-                </div>
-                <FormMessage data-testid="posting-first-comment-error" />
-              </FormItem>
-            )}
-          />
+          <div id={FIRST_COMMENT_FIELD_ID}>
+            <TextPool
+              id="posting-comment-texts"
+              label="Comment texts"
+              entryLabel="Comment text"
+              helper="One comment is picked at random for each post."
+              emptyText="No comment texts. Add one to post a first comment."
+              values={firstCommentTexts}
+              maxLength={FIRST_COMMENT_MAX_LENGTH}
+              disabled={!firstCommentEnabled || isSaving}
+              testIdPrefix="posting-comment-texts"
+              onChange={(values) => {
+                form.setValue('firstCommentTexts', values, {
+                  shouldDirty: true,
+                  shouldValidate: submitAttempted,
+                });
+                onClearServerError();
+              }}
+            />
+          </div>
 
           <div
             data-testid="posting-comment-images"

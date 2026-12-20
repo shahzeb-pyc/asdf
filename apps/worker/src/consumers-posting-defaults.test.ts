@@ -170,9 +170,9 @@ function makeDb(
   const db = {
     from: chain,
     rpc: vi.fn(async (fn: string, args: Record<string, unknown>) => {
-      // Spec 355: one context round trip (posting-defaults inputs
-      // ride it; a settings failure arrives as posting_defaults_error,
-      // mirroring the RPC's caught read) + settle wrapper.
+      // Spec 355/357: one context round trip. The fake models the
+      // RPC's workspace filter exactly: only the destination
+      // workspace's settings row rides the context.
       if (fn === 'load_publish_context') {
         const item = rows.queue_items;
         const reachable =
@@ -184,9 +184,11 @@ function makeDb(
             account: reachable ? rows.social_accounts : null,
             carousel_media: [],
             posting_defaults:
-              reachable && !settingsError ? settingsRow : null,
-            posting_defaults_owner_missing:
-              reachable && !settingsError && !workspaceRow?.owner_id,
+              reachable &&
+              !settingsError &&
+              settingsRow?.workspace_id === rows.destinations.workspace_id
+                ? settingsRow
+                : null,
             posting_defaults_error: settingsError
               ? settingsError.message
               : null,
@@ -229,9 +231,9 @@ function makeBatch() {
 const SETTINGS_ON: Row = {
   workspace_id: WORKSPACE_ID,
   caption_start_enabled: true,
-  caption_start_text: 'Follow for more',
+  caption_start_texts: ['Follow for more'],
   first_comment_enabled: true,
-  first_comment_text: 'Nice one!',
+  first_comment_texts: ['Nice one!'],
   first_comment_images: [
     {
       media_item_id: '66666666-6666-4666-8666-666666666666',
