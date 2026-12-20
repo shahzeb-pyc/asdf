@@ -1,7 +1,7 @@
 /**
  * handleScheduled — slot-claim tick isolation + honest heartbeat.
  *
- * A tick-level slot-claim failure (e.g. the slot-list RPC errors)
+ * A tick-level slot-claim failure (e.g. the batch claim RPC errors)
  * must not fail the tick: the failure is captured and logged, the
  * tick still completes, and the slot simply retries next tick (a
  * slot whose window has passed by then is lost, exactly like a
@@ -167,8 +167,8 @@ describe('handleScheduled slot-claim isolation', () => {
       if (fn === 'claim_publish_now_items') {
         return { data: [], error: null };
       }
-      if (fn === 'list_active_facebook_posting_slots') {
-        return { data: null, error: new Error('list boom') };
+      if (fn === 'claim_due_posting_slot_items') {
+        return { data: null, error: new Error('batch boom') };
       }
       return { data: null, error: null };
     });
@@ -582,8 +582,8 @@ describe('handleScheduled poll gate (spec 212)', () => {
       const now = new Date('2026-10-27T08:03:00.000Z');
       const tenMinutesAgo = new Date(now.getTime() - 10 * 60_000).toISOString();
       const rpc = vi.fn(async (fn: string) => {
-        if (fn === 'list_active_facebook_posting_slots') {
-          return { data: null, error: new Error('list boom') };
+        if (fn === 'claim_due_posting_slot_items') {
+          return { data: null, error: new Error('batch boom') };
         }
         return { data: [], error: null };
       });
