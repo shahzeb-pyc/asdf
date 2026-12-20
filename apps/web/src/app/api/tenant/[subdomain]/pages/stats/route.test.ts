@@ -112,7 +112,9 @@ describe('handleScheduleHubStats (spec 321)', () => {
     // same rule as the list's Active tab and the RPC. The pin
     // fails on the inverted filter (fresh counted as active):
     // the old SQL had `AND (…fresh predicate…)` with no NOT.
-    expect(aggregate?.sql).toContain("= 'fb_rate_limited' AND NOT (");
+    expect(aggregate?.sql).toContain(
+      "IN ('fb_rate_limited', 'page_restricted') AND NOT ("
+    );
     expect(aggregate?.sql).toContain('rate_limited_at');
     expect(aggregate?.sql).toContain("interval '3 days'");
   });
