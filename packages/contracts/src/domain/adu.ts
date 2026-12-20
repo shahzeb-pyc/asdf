@@ -282,8 +282,8 @@ export function aduStatusAlert(
       return 'Two-factor authentication is required on the Business Manager. Complete it, then reactivate.';
     case 'check_developer_app':
       return 'Check the developer app settings for this page, then reactivate.';
+    // Legacy account_suspended rows carry the same meaning (spec 356).
     case 'page_restricted':
-    // Legacy rows carry the same meaning (spec 356).
     case 'account_suspended':
       return "Facebook has temporarily limited this page's access for security reasons. Automation resumes on its own once the restriction lifts, usually within a few days.";
     case 'missing_page_access':

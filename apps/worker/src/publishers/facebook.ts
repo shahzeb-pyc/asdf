@@ -264,9 +264,9 @@ function mapDestinationStatus(
   oldPageStatus: string
 ): DatabaseDestinationRow['status'] | undefined {
   switch (oldPageStatus) {
-    case 'fb_rate_limited':
     // Spec 356: page-restricted parks on the coarse rate_limited
     // status (same 3-day anchor/recovery); the marker distinguishes it.
+    case 'fb_rate_limited':
     case 'page_restricted':
       return 'rate_limited';
     case 'invalid_token':

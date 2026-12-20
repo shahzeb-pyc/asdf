@@ -245,8 +245,8 @@ function getFacebookPageStatusAlertForPages(
         variant: 'critical',
         action: null,
       };
+    // Legacy account_suspended rows carry the same meaning (spec 356).
     case 'page_restricted':
-    // Legacy rows carry the same meaning (spec 356).
     case 'account_suspended':
       return {
         title: 'Facebook Page Restricted',
