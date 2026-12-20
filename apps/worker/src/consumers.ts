@@ -10,12 +10,15 @@ import {
   FB_RATE_LIMITED_COOLDOWN_MS,
   fetchAllFacebookPages,
   InternalError,
+  PublishContextSchema,
+  SettlePublishOutcomeResultSchema,
   ValidationError,
   type DatabaseDestinationRow,
   type DatabaseQueueItemMediaRow,
   type DatabaseSocialAccountRow,
   type DatabaseUnifiedQueueItemRow,
   type Platform,
+  type PublishContext,
   type PublishLane,
   type PublishOutcome,
   type PublisherRegistry,
@@ -42,7 +45,7 @@ import {
   refreshFacebookAccounts,
   type InsightsAccountsRefreshMessage,
 } from './insights-accounts-refresh.js';
-import { withPostingDefaults } from './posting-defaults.js';
+import { withPostingDefaultsFromContext } from './posting-defaults.js';
 
 // ==========================================
 // Queue consumers (spec 121 Scope 5) + DLQ consumers (Scope 6)
@@ -264,39 +267,67 @@ async function loadQueueItemRow(
 }
 
 /**
- * Spec 323: loads a carousel item's ordered photo list from
- * `queue_item_media` and attaches it as `carousel_media` — the
- * list table is authoritative for what publishes, so the load is
- * bounded (MAX+1 rows, enough to prove overflow), every row is
- * boundary-validated, and the shape is checked exactly: 2–10
- * photos, positions 0..n-1 with no gaps, all belonging to this
- * item. Anything else throws loud (the message stays un-acked
- * for queue retry, then DLQ) — a carousel NEVER silently
- * degrades to the primary photo mirrored on the queue row.
- * Non-carousel items return untouched, with no query.
+ * Spec 355: loads the whole publish context in ONE round trip via
+ * the `load_publish_context` RPC (queue item, destination, social
+ * account, bounded carousel media, Facebook posting-defaults
+ * inputs) instead of 5–6 sequential row loads. Rows travel raw in
+ * the contracts envelope; each row is boundary-validated below in
+ * the original order, so error precedence is unchanged. An RPC
+ * failure or malformed envelope throws loud — the message stays
+ * un-acked for queue retry, never a silent fallback to per-row
+ * loads.
  */
-export async function attachCarouselMedia(
+export async function loadPublishContext(
   db: ConsumerDbClient,
-  item: DatabaseUnifiedQueueItemRow,
+  itemId: string,
   env: PostHogEnv
-): Promise<DatabaseUnifiedQueueItemRow> {
-  if (item.kind !== 'carousel') return item;
-  const { data, error } = await db
-    .from('queue_item_media')
-    .select('*')
-    .eq('queue_item_id', item.id)
-    .order('position', { ascending: true })
-    .limit(CAROUSEL_MAX_PHOTOS + 1);
+): Promise<PublishContext> {
+  const { data, error } = await db.rpc('load_publish_context', {
+    p_queue_item_id: itemId,
+  });
   if (error) {
     throw error instanceof Error ? error : new Error(String(error));
   }
-  const rawRows = Array.isArray(data) ? data : [];
+  const parsed = PublishContextSchema.safeParse(data);
+  if (!parsed.success) {
+    const validationError = new ValidationError(
+      `Malformed publish context failed boundary validation (id=${itemId})`,
+      { id: itemId, issues: parsed.error.issues }
+    );
+    captureWorkerError(env, validationError, {
+      site: 'consumers',
+      kind: 'publish_context_validation_failed',
+      rowId: itemId,
+    });
+    markCaptured(validationError);
+    throw validationError;
+  }
+  return parsed.data;
+}
+
+/**
+ * Spec 323: validates a carousel item's ordered photo list (loaded
+ * by `load_publish_context`, bounded at MAX+1 rows) and attaches it
+ * as `carousel_media` — the list table is authoritative for what
+ * publishes, every row is boundary-validated, and the shape is
+ * checked exactly: 2–10 photos, positions 0..n-1 with no gaps, all
+ * belonging to this item. Anything else throws loud (the message
+ * stays un-acked for queue retry, then DLQ) — a carousel NEVER
+ * silently degrades to the primary photo mirrored on the queue
+ * row. Non-carousel items return untouched.
+ */
+export function attachCarouselMediaRows(
+  item: DatabaseUnifiedQueueItemRow,
+  rawRows: Array<Record<string, unknown>>,
+  env: PostHogEnv
+): DatabaseUnifiedQueueItemRow {
+  if (item.kind !== 'carousel') return item;
   const rows: DatabaseQueueItemMediaRow[] = rawRows.map((raw) =>
     validateLoadedRow(
       DatabaseQueueItemMediaRowSchema,
       'queue_item_media',
       item.id,
-      raw as Record<string, unknown>,
+      raw,
       env
     )
   );
@@ -330,26 +361,6 @@ export async function attachCarouselMedia(
     }
   });
   return { ...item, carousel_media: rows };
-}
-
-async function loadDestinationRow(
-  db: ConsumerDbClient,
-  id: string,
-  env: PostHogEnv
-): Promise<DatabaseDestinationRow | null> {
-  const raw = await loadRowById(db, 'destinations', id);
-  return raw ? validateLoadedRow(DatabaseDestinationRowSchema, 'destinations', id, raw, env) : null;
-}
-
-async function loadSocialAccountRow(
-  db: ConsumerDbClient,
-  id: string,
-  env: PostHogEnv
-): Promise<DatabaseSocialAccountRow | null> {
-  const raw = await loadRowById(db, 'social_accounts', id);
-  return raw
-    ? validateLoadedRow(DatabaseSocialAccountRowSchema, 'social_accounts', id, raw, env)
-    : null;
 }
 
 /**
@@ -460,78 +471,47 @@ export async function persistPublishedPostId(
 }
 
 /**
- * Spec 155: applies the publisher outcome's Facebook detail marker
- * (`metadata.fb_status`) to the destination row AFTER a successful
- * settle, through the `apply_destination_fb_status_marker` RPC
- * (migration 20261109170000) — a single statement
- * (`metadata = metadata || '{"fb_status": ...}'`, or
- * `metadata - 'fb_status'` for a clear), so concurrent marker
- * writes serialize on the row lock and no concurrent metadata
- * write can be clobbered. The old read-modify-write (read the
- * row, edit metadata in memory, write it back) could invert
- * markers, clobber a concurrent metadata write, or re-stamp a
- * stale error after a reconnect-clear (SEND BACK item 4).
- * Best-effort by design: a failure is logged loudly but never
- * blocks or reopens the settle — the coarse status the settle
- * wrote is always right, and the next failure re-stamps the
- * marker. The marker is detail-only, so a lost write degrades
- * the label, never the state.
+ * Spec 355: settle + its best-effort followers in ONE round trip
+ * via the `settle_publish_outcome` wrapper RPC. The wrapper runs
+ * `settle_queue_item_outcome` verbatim (spec 354 marker clearing
+ * untouched), then the unmatched-flag refresh (every settle
+ * changes the destination's queued set) and, when the outcome
+ * carries one, the spec 155 fb_status detail marker — each in its
+ * own exception block inside the RPC, exactly as best-effort as
+ * the separate calls were. Follower failures return in the
+ * envelope and are logged loudly here; they never reopen the
+ * settle. A settle failure itself (or a malformed envelope) throws:
+ * the message stays un-acked for queue retry.
  */
-export async function applyDestinationFbStatusMarker(
-  db: ConsumerDbClient,
-  destinationId: string,
-  marker: string | null,
-): Promise<void> {
-  try {
-    const { error } = await db.rpc('apply_destination_fb_status_marker', {
-      p_destination_id: destinationId,
-      p_marker: marker,
-    });
-    if (error) {
-      console.error(
-        `[consumer] failed to apply fb_status marker ${marker ?? '(clear)'} for destination ${destinationId}:`,
-        error,
-      );
-    }
-  } catch (err) {
-    console.error(
-      `[consumer] failed to apply fb_status marker ${marker ?? '(clear)'} for destination ${destinationId}:`,
-      err,
-    );
-  }
-}
-
 async function callSettleRpc(
   db: ConsumerDbClient,
-  args: SettleArgsWithDetail
+  args: SettleArgsWithDetail,
+  fbStatusMarker?: string | null
 ): Promise<void> {
-  const { error } = await db.rpc(
-    'settle_queue_item_outcome',
-    args as unknown as Record<string, unknown>
-  );
+  const { data, error } = await db.rpc('settle_publish_outcome', {
+    ...(args as unknown as Record<string, unknown>),
+    p_apply_fb_status_marker: fbStatusMarker !== undefined,
+    p_fb_status_marker: fbStatusMarker ?? null,
+  });
   if (error) {
     throw error instanceof Error ? error : new Error(String(error));
   }
-  // Publish-path flag maintenance (publisher-driven scheduling):
-  // every settle changes the queued set for the destination
-  // (published, deferred back to queued, retried, failed), so the
-  // unmatched-posts flag is recomputed here. Best-effort: a refresh
-  // failure is logged, never allowed to fail the settle — the next
-  // slot/enqueue/publish event refreshes the flag again.
-  try {
-    const { error: refreshError } = await db.rpc('refresh_destination_unmatched_flag', {
-      p_destination_id: args.p_destination_id,
-    });
-    if (refreshError) {
-      console.error(
-        `[settle] unmatched-flag refresh failed for destination ${args.p_destination_id}:`,
-        refreshError
-      );
-    }
-  } catch (err) {
+  const parsed = SettlePublishOutcomeResultSchema.safeParse(data);
+  if (!parsed.success) {
+    throw new InternalError(
+      `settle_publish_outcome returned a malformed envelope for queue item ${args.p_queue_item_id}`
+    );
+  }
+  if (parsed.data.refresh_error) {
     console.error(
-      `[settle] unmatched-flag refresh threw for destination ${args.p_destination_id}:`,
-      err
+      `[settle] unmatched-flag refresh failed for destination ${args.p_destination_id}:`,
+      parsed.data.refresh_error
+    );
+  }
+  if (parsed.data.marker_error) {
+    console.error(
+      `[consumer] failed to apply fb_status marker ${fbStatusMarker ?? '(clear)'} for destination ${args.p_destination_id}:`,
+      parsed.data.marker_error
     );
   }
 }
@@ -907,6 +887,23 @@ export async function beginPublishAttempt(
   );
 }
 
+/**
+ * Spec 354/355: true when the loaded row carries a live attempt
+ * marker — present, stamped, and not older than the current claim
+ * (same definition `begin_publish_attempt` uses). A marker from
+ * before the latest re-claim is stale and does not count.
+ */
+function hasLivePublishAttempt(item: DatabaseUnifiedQueueItemRow): boolean {
+  if (!item.publish_attempt_id || !item.publish_attempt_started_at) {
+    return false;
+  }
+  if (!item.claimed_at) return true;
+  return (
+    new Date(item.claimed_at).getTime() <=
+    new Date(item.publish_attempt_started_at).getTime()
+  );
+}
+
 async function processPublishMessage(
   message: Message<PublishQueueMessage>,
   deps: ConsumerDeps
@@ -916,7 +913,18 @@ async function processPublishMessage(
     throw new ValidationError('Malformed publish queue message body');
   }
 
-  const item = await loadQueueItemRow(deps.db, body.itemId, deps.env ?? {});
+  // Spec 355: one context round trip for every row this publish
+  // needs; rows validate below in the original order.
+  const context = await loadPublishContext(deps.db, body.itemId, deps.env ?? {});
+  const item = context.item
+    ? validateLoadedRow(
+        DatabaseUnifiedQueueItemRowSchema,
+        'queue_items',
+        body.itemId,
+        context.item,
+        deps.env ?? {}
+      )
+    : null;
   if (!item) {
     console.warn(`[consumer] queue item ${body.itemId} no longer exists; skipping`);
     return 'skipped';
@@ -948,12 +956,28 @@ async function processPublishMessage(
     return 'settled';
   }
 
-  const destination = await loadDestinationRow(deps.db, item.destination_id, deps.env ?? {});
+  const destination = context.destination
+    ? validateLoadedRow(
+        DatabaseDestinationRowSchema,
+        'destinations',
+        item.destination_id,
+        context.destination,
+        deps.env ?? {}
+      )
+    : null;
   if (!destination) {
     throw new InternalError(`Destination ${item.destination_id} for queue item ${item.id} not found`);
   }
 
-  const account = await loadSocialAccountRow(deps.db, destination.account_id, deps.env ?? {});
+  const account = context.account
+    ? validateLoadedRow(
+        DatabaseSocialAccountRowSchema,
+        'social_accounts',
+        destination.account_id,
+        context.account,
+        deps.env ?? {}
+      )
+    : null;
   if (!account) {
     throw new InternalError(`Social account ${destination.account_id} for queue item ${item.id} not found`);
   }
@@ -966,6 +990,22 @@ async function processPublishMessage(
   // becomes claimable again only when it is due and eligible.
   const deferral = evaluatePublishReadiness(destination, account);
   if (deferral) {
+    // Spec 354 follow-up (folded into 355, same file): a duplicate
+    // delivery that finds the destination newly non-claimable while
+    // the owner attempt is live must NOT defer-settle — the settle
+    // would clear the owner's marker and requeue the item under it,
+    // and a re-claim could then publish alongside the owner. Skip
+    // loud instead; the owner settles, or recovery fails the item
+    // loud as publish_outcome_unknown. A stale marker (item
+    // re-claimed since the attempt started) defer-settles normally.
+    if (hasLivePublishAttempt(item)) {
+      console.error(
+        `[consumer] queue item ${item.id} destination became non-claimable ` +
+          'while a publish attempt is live; skipping instead of ' +
+          'defer-settling under the attempt owner'
+      );
+      return 'skipped';
+    }
     await callSettleRpc(deps.db, buildDeferSettleArgs(item, deferral));
     return 'settled';
   }
@@ -1011,11 +1051,15 @@ async function processPublishMessage(
   // Spec 323: a carousel's photo list loads here (claim RPCs
   // return ids only) and rides the item into the publisher; the
   // BG5 retry below re-publishes this same effective item.
-  let publishItem = await attachCarouselMedia(deps.db, item, deps.env ?? {});
+  let publishItem = attachCarouselMediaRows(
+    item,
+    context.carousel_media,
+    deps.env ?? {}
+  );
   if (item.platform === 'facebook') {
-    publishItem = await withPostingDefaults(
-      deps.db,
+    publishItem = withPostingDefaultsFromContext(
       publishItem,
+      context,
       destination.workspace_id
     );
   }
@@ -1122,17 +1166,15 @@ async function processPublishMessage(
       outcome.externalCommentId ?? null,
     );
   }
-  await callSettleRpc(deps.db, mapPublishOutcomeToSettleArgs(item, outcome));
-  // Spec 155: the detail marker rides the settle, not inside it —
-  // apply it now that the settle has landed. A marker write failure
-  // is loud inside the helper and never reopens the settle.
-  if (outcome.targetDestinationFbStatus !== undefined) {
-    await applyDestinationFbStatusMarker(
-      deps.db,
-      item.destination_id,
-      outcome.targetDestinationFbStatus,
-    );
-  }
+  // Spec 155/355: the outcome's Facebook detail marker (when the
+  // publisher supplied one — `undefined` means no marker
+  // instruction, `null` clears) rides the settle wrapper call and
+  // lands after the settle inside the RPC, best-effort.
+  await callSettleRpc(
+    deps.db,
+    mapPublishOutcomeToSettleArgs(item, outcome),
+    outcome.targetDestinationFbStatus
+  );
   return 'settled';
 }
 
