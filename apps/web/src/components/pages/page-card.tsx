@@ -36,6 +36,7 @@ export type FacebookPageStatus =
   | 'missing_page_access'
   | 'missing_permission'
   | 'check_developer_app'
+  | 'page_restricted'
   | 'account_suspended'
   | '2fa_required_on_BM';
 
@@ -119,6 +120,7 @@ export function isPageNeedsAttention(status: FacebookPageStatus): boolean {
     status === 'missing_page_access' ||
     status === 'missing_permission' ||
     status === 'check_developer_app' ||
+    status === 'page_restricted' ||
     status === 'account_suspended' ||
     status === '2fa_required_on_BM'
   );
@@ -151,8 +153,9 @@ export function getPageStatusLabel(status: FacebookPageStatus): string {
       return 'Missing permission';
     case 'check_developer_app':
       return 'Check developer app';
+    case 'page_restricted':
     case 'account_suspended':
-      return 'Account suspended';
+      return 'Page restricted';
     case '2fa_required_on_BM':
       return 'BM 2FA required';
     case 'disconnected':

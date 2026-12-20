@@ -258,7 +258,7 @@ export function targetFbStatusFor(
   // active — the Pages read-time rule — so the mirror never shows
   // a cooldown that has already ended while nothing has flipped
   // the destination row yet.
-  if (wire === 'fb_rate_limited') {
+  if (wire === 'fb_rate_limited' || wire === 'page_restricted') {
     const anchor =
       typeof destination.metadata?.rate_limited_at === 'string'
         ? Date.parse(destination.metadata.rate_limited_at)

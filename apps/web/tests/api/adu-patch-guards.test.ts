@@ -275,6 +275,15 @@ describe('ADU PATCH toggle reactivates from any status — Facebook route (spec 
       accountStatus: 'active',
     },
     {
+      from: 'page_restricted',
+      destinationStatus: 'rate_limited',
+      destinationMetadata: {
+        fb_status: 'page_restricted',
+        rate_limited_at: '2026-11-20T00:00:00.000Z',
+      },
+      accountStatus: 'active',
+    },
+    {
       from: 'check_developer_app',
       destinationStatus: 'error',
       destinationMetadata: { fb_status: 'check_developer_app' },
@@ -406,6 +415,7 @@ describe('ADU PATCH toggle reactivates from any status — Facebook route (spec 
     'fb_rate_limited',
     'fb_verification_required',
     'account_suspended',
+    'page_restricted',
     'check_developer_app',
     'missing_page_access',
     'creator_suspended',

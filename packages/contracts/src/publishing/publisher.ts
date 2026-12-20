@@ -149,6 +149,7 @@ export const PublishOutcomeSchema = z.object({
       'missing_page_access',
       'missing_permission',
       'check_developer_app',
+      'page_restricted',
       'account_suspended',
       '2fa_required_on_BM',
     ])

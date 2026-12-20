@@ -53,6 +53,9 @@ export const AduConfigStatusSchema = z.enum([
   'creator_suspended',
   '2fa_required_on_BM',
   'check_developer_app',
+  // Spec 356: page temporarily restricted (368/1404112).
+  // `account_suspended` is legacy-only; no producer writes it.
+  'page_restricted',
   'account_suspended',
   'missing_page_access',
   'missing_permission',
@@ -104,7 +107,7 @@ export const ADU_STATUS_FILTER_OPTIONS = [
   'Completed',
   '2FA Req. on BM',
   'Check Dev App',
-  'Account Suspended',
+  'Page Restricted',
   'Missing Page Access',
   'Missing Permission',
 ] as const;
@@ -122,7 +125,9 @@ export const ADU_PAGE_STATUS_LABELS: Record<AduConfigStatus, string> = {
   creator_suspended: 'Creator suspended',
   '2fa_required_on_BM': 'BM 2FA required',
   check_developer_app: 'Check developer app',
-  account_suspended: 'Account suspended',
+  page_restricted: 'Page restricted',
+  // Legacy rows render with the corrected label (spec 356).
+  account_suspended: 'Page restricted',
   missing_page_access: 'Missing page access',
   missing_permission: 'Missing permission',
 };
@@ -150,6 +155,7 @@ export const ADU_ERROR_CONFIG_STATUSES: AduConfigStatus[] = [
   'creator_suspended',
   '2fa_required_on_BM',
   'check_developer_app',
+  'page_restricted',
   'account_suspended',
   'missing_page_access',
   'missing_permission',
@@ -198,7 +204,11 @@ export function aduDisplayStatus(
     return ADU_PAGE_STATUS_LABELS[status];
   }
   if (destination.status === 'rate_limited') {
-    return ADU_PAGE_STATUS_LABELS.fb_rate_limited;
+    // Spec 356: a page-restricted destination rides the coarse
+    // rate_limited status; its marker distinguishes the label.
+    return destination.fbStatus === 'page_restricted'
+      ? ADU_PAGE_STATUS_LABELS.page_restricted
+      : ADU_PAGE_STATUS_LABELS.fb_rate_limited;
   }
   if (destination.status === 'disconnected') return 'Disconnected';
   if (destination.status === 'error') {
@@ -232,6 +242,7 @@ export function destinationFbStatusToAduStatus(
     case 'missing_page_access':
     case 'missing_permission':
     case 'check_developer_app':
+    case 'page_restricted':
     case 'account_suspended':
     case '2fa_required_on_BM':
       return fbStatus;
@@ -271,8 +282,10 @@ export function aduStatusAlert(
       return 'Two-factor authentication is required on the Business Manager. Complete it, then reactivate.';
     case 'check_developer_app':
       return 'Check the developer app settings for this page, then reactivate.';
+    // Legacy account_suspended rows carry the same meaning (spec 356).
+    case 'page_restricted':
     case 'account_suspended':
-      return 'The Facebook account is suspended. Resolve it in Facebook, then reactivate.';
+      return "Facebook has temporarily limited this page's access for security reasons. Automation resumes on its own once the restriction lifts, usually within a few days.";
     case 'missing_page_access':
       return 'Your account no longer has a role on this page, so posting is paused. Ask an admin to restore your role in Business Manager, then turn automation back on.';
     case 'missing_permission':

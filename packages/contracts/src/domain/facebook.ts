@@ -118,6 +118,10 @@ export const FacebookPageStatusSchema = z.enum([
   'missing_page_access',
   'missing_permission',
   'check_developer_app',
+  // Spec 356: 368/1404112 is the PAGE temporarily restricted, not
+  // the account. `account_suspended` stays as a legacy value for
+  // rows written before the reclassification; no producer writes it.
+  'page_restricted',
   'account_suspended',
   '2fa_required_on_BM',
 ]);

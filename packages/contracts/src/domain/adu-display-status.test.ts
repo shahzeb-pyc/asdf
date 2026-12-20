@@ -129,6 +129,22 @@ describe('aduDisplayStatus (spec 201)', () => {
     expect(aduDisplayStatus('paused', 'synced', null)).toBe('Paused');
   });
 
+  it('page-restricted destination reads Page restricted, not Rate limited (spec 356)', () => {
+    expect(
+      aduDisplayStatus('page_restricted', 'synced', {
+        status: 'rate_limited',
+        fbStatus: 'page_restricted',
+      }),
+    ).toBe('Page restricted');
+    expect(
+      aduDisplayStatus('fb_rate_limited', 'synced', { status: 'rate_limited' }),
+    ).toBe('Rate limited');
+    // Legacy config value renders with the corrected label.
+    expect(aduDisplayStatus('account_suspended', 'synced', { status: 'active' })).toBe(
+      'Page restricted',
+    );
+  });
+
   it('shows the page status while a scrape is pending or running', () => {
     // Owner rule: only a FAILED scrape shows the setup status.
     // A scrape in flight is not a failure — the page status shows.

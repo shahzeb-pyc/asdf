@@ -133,7 +133,8 @@ export async function handleDestinationPublishNow(
         ? destination.metadata.rate_limited_at
         : null;
     const effective =
-      wire === 'fb_rate_limited' && rateLimitedAt
+      (wire === 'fb_rate_limited' || wire === 'page_restricted') &&
+      rateLimitedAt
         ? evaluatePageHealth({
             status: wire,
             updatedAt: null,
@@ -148,6 +149,8 @@ export async function handleDestinationPublishNow(
           'This Page is waiting on a Facebook identity check. Resolve it in Facebook, then try again.',
         fb_rate_limited:
           'This Page is rate-limited by Facebook right now. Wait for the limit to lift, then try again.',
+        page_restricted:
+          'Facebook has temporarily limited this Page’s access. Wait for the restriction to lift, then try again.',
         disconnected: 'This Page is disconnected. Add it again, then try again.',
         paused: 'This Page is paused. Resume posting, then try again.',
       };

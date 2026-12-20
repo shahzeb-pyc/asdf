@@ -8,7 +8,11 @@
  * a fix here cannot silently move another code.
  */
 import { describe, expect, it } from 'vitest';
-import { evaluateGraphApiError, isPageGoneSignal } from './facebook-health.js';
+import {
+  evaluateGraphApiError,
+  evaluatePageHealth,
+  isPageGoneSignal,
+} from './facebook-health.js';
 
 describe('evaluateGraphApiError — ADU statuses fixes', () => {
   it('190/459 (user checkpointed) is a page checkpoint, not invalid token', () => {
@@ -149,17 +153,19 @@ describe('evaluateGraphApiError — spec 155 Facebook error statuses', () => {
     expect(result?.requiresReauth).toBe(false);
   });
 
-  it('368/1404112 is account suspended, not rate limited', () => {
-    const result = evaluateGraphApiError(368, 1404112);
-    expect(result?.pageStatus).toBe('account_suspended');
+  it('368/1404112 with the real recorded message is page restricted, not account suspended (spec 356)', () => {
+    // The message Facebook actually sends (67 recorded failures):
+    // publishing acts as the page, so "your account" is the page.
+    const result = evaluateGraphApiError(368, 1404112, 'For security reasons, your account has limited access to the site for a few days. If you have any questions, please contact our Help Centre.');
+    expect(result?.pageStatus).toBe('page_restricted');
     expect(result?.accountStatus).toBe('active');
-    expect(result?.isTransient).toBe(false);
+    expect(result?.isTransient).toBe(true);
     expect(result?.requiresReauth).toBe(false);
   });
 
-  it('368 with a suspension message is account suspended', () => {
+  it('368 with a suspension message is page restricted (spec 356)', () => {
     const result = evaluateGraphApiError(368, undefined, 'Your account has been suspended.');
-    expect(result?.pageStatus).toBe('account_suspended');
+    expect(result?.pageStatus).toBe('page_restricted');
   });
 
   it('368 with a developer-app message is check developer app', () => {
@@ -197,5 +203,24 @@ describe('evaluateGraphApiError — spec 155 Facebook error statuses', () => {
     expect(isPageGoneSignal('Access token is invalid or revoked.')).toBe(false);
     expect(isPageGoneSignal(null, 400)).toBe(false);
     expect(isPageGoneSignal(null, null)).toBe(false);
+  });
+});
+
+
+describe('evaluatePageHealth — page restricted auto-recovery (spec 356)', () => {
+  const now = new Date('2026-12-20T12:00:00Z');
+  it('fresh restriction stays page_restricted; stale flips back to active', () => {
+    expect(
+      evaluatePageHealth(
+        { status: 'page_restricted', rateLimitedAt: '2026-12-19T12:00:00Z' },
+        now
+      )
+    ).toBe('page_restricted');
+    expect(
+      evaluatePageHealth(
+        { status: 'page_restricted', rateLimitedAt: '2026-12-16T12:00:00Z' },
+        now
+      )
+    ).toBe('active');
   });
 });

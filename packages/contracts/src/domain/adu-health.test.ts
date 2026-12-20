@@ -112,21 +112,26 @@ describe('evaluateAduPublishError — rate limited', () => {
   });
 });
 
-describe('evaluateAduPublishError — account suspended / check developer app', () => {
-  it('368 with suspended/disabled text is account_suspended, no destination flip', () => {
+describe('evaluateAduPublishError — page restricted / check developer app (spec 356)', () => {
+  it('368 with suspended/disabled text is page_restricted, parked like rate-limited', () => {
     for (const message of [
       'Your account has been suspended.',
       'This account is disabled.',
     ]) {
       const result = decide(368, undefined, message);
-      expect(result.aduStatus).toBe('account_suspended');
-      expect(result.destinationStatus).toBeNull();
+      expect(result.aduStatus).toBe('page_restricted');
+      expect(result.destinationStatus).toBe('rate_limited');
+      expect(result.destinationFbStatus).toBe('page_restricted');
       expect(result.accountStatus).toBeNull();
     }
   });
 
-  it('368/1404112 is account_suspended', () => {
-    expect(decide(368, 1404112).aduStatus).toBe('account_suspended');
+  it('368/1404112 with the real recorded message is page_restricted (spec 356)', () => {
+    const result = decide(368, 1404112, 'For security reasons, your account has limited access to the site for a few days. If you have any questions, please contact our Help Centre.');
+    expect(result.aduStatus).toBe('page_restricted');
+    expect(result.destinationStatus).toBe('rate_limited');
+    expect(result.destinationFbStatus).toBe('page_restricted');
+    expect(result.accountStatus).toBeNull();
   });
 
   it('368 with developer-app text is check_developer_app', () => {
@@ -295,13 +300,14 @@ describe('evaluateAduPublishError — destinationFbStatus marker (spec 204)', ()
   });
 
   it('config-only flips leave the marker untouched (no destination flip)', () => {
-    // 190/492 flips only the config; 200 missing_permission,
-    // 368/1404112 account_suspended and HTTP 404 page_not_accessible
-    // likewise. Stamping a reason onto a destination that keeps its
-    // status would assert a cause the record does not state.
+    // 190/492 flips only the config; 200 missing_permission and
+    // HTTP 404 page_not_accessible likewise. Stamping a reason onto
+    // a destination that keeps its status would assert a cause the
+    // record does not state. (368/1404112 page_restricted DOES flip
+    // the destination and stamps its marker — spec 356.)
     expect(decide(190, 492).destinationFbStatus).toBeUndefined();
     expect(decide(200).destinationFbStatus).toBeUndefined();
-    expect(decide(368, 1404112).destinationFbStatus).toBeUndefined();
+    expect(decide(368, 1404112).destinationFbStatus).toBe('page_restricted');
     expect(decide('http_404').destinationFbStatus).toBeUndefined();
   });
 

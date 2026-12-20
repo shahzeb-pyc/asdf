@@ -2740,10 +2740,34 @@ describe('runAduTick', () => {
     expect(claim).toBeUndefined();
   });
 
-  it('recovers rate-limited configs after 3 days via rate_limited_at', async () => {
+  it('flips page-restricted with anchor + marker on 368/1404112 (spec 356)', async () => {
+    const { result, db } = await aduPublishTick({
+      status: 'retry',
+      error: {
+        kind: 'retryable',
+        code: '368',
+        subcode: '1404112',
+        message: 'For security reasons, your account has limited access to the site for a few days. If you have any questions, please contact our Help Centre.',
+      },
+    });
+    expect(result.retried).toBe(1);
+    const flipped = flippedTo(db, 'adu_configs', 'page_restricted', 'c1');
+    expect(flipped).toBeDefined();
+    expect(flipped?.rate_limited_at).toBe(NOW.toISOString());
+    expect(flippedTo(db, 'destinations', 'rate_limited', 'dest-1')).toBeDefined();
+    expect(touchedTable(db, 'social_accounts')).toBe(false);
+    expect(markerCalls(db)).toEqual([
+      {
+        fn: 'apply_destination_fb_status_marker',
+        args: { p_destination_id: 'dest-1', p_marker: 'page_restricted' },
+      },
+    ]);
+  });
+
+  it('recovers rate-limited and page-restricted configs after 3 days via rate_limited_at', async () => {
     const threeDaysAgo = new Date(NOW.getTime() - 3 * 24 * 60 * 60 * 1000).toISOString();
     const db = makeDb((table, ops) => {
-      if (table === 'adu_configs' && ops.some((o) => o.kind === 'eq' && o.args[0] === 'status' && o.args[1] === 'fb_rate_limited')) {
+      if (table === 'adu_configs' && ops.some((o) => o.kind === 'in' && o.args[0] === 'status')) {
         return { data: [{ id: 'c-old' }], error: null };
       }
       if (table === 'adu_posting_jobs' && ops.some((o) => o.kind === 'delete')) {
@@ -2762,8 +2786,11 @@ describe('runAduTick', () => {
     const recoveryCall = db.calls.find(
       (c) =>
         c.table === 'adu_configs' &&
-        c.ops.some((o) => o.kind === 'eq' && o.args[0] === 'status' && o.args[1] === 'fb_rate_limited'),
+        c.ops.some((o) => o.kind === 'in' && o.args[0] === 'status'),
     );
+    expect(
+      recoveryCall?.ops.find((o) => o.kind === 'in' && o.args[0] === 'status')?.args[1],
+    ).toEqual(['fb_rate_limited', 'page_restricted']);
     expect(
       recoveryCall?.ops.find((o) => o.kind === 'lt' && o.args[0] === 'rate_limited_at')?.args[1],
     ).toBe(threeDaysAgo);

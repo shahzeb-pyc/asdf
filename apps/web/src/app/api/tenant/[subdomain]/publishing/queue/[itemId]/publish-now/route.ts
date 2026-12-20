@@ -41,6 +41,8 @@ const PAGE_NOT_PUBLISHABLE_MESSAGES: Partial<Record<string, string>> = {
     'This Page is waiting on a Facebook identity check. Resolve it in Facebook, then try again.',
   fb_rate_limited:
     'This Page is rate-limited by Facebook right now. Wait for the limit to lift, then try again.',
+  page_restricted:
+    'Facebook has temporarily limited this Page’s access. Wait for the restriction to lift, then try again.',
   disconnected: 'This Page is disconnected. Add it again, then try again.',
   paused: 'This Page is paused. Resume posting, then try again.',
 };
@@ -156,7 +158,7 @@ async function fetchPublishNowGate(
   }
   const wire = unifiedDestinationStatusToWire(rawStatus, metadata);
   const effective =
-    wire === 'fb_rate_limited'
+    wire === 'fb_rate_limited' || wire === 'page_restricted'
       ? evaluatePageHealth({
           status: wire,
           updatedAt,

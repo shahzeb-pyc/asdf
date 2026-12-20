@@ -179,3 +179,42 @@ describe('facebook-wire checkpoint marker', () => {
     });
   });
 });
+
+describe('facebook-wire page restricted — spec 356', () => {
+  it('reads rate_limited + page_restricted marker as page_restricted; plain rate_limited unchanged', () => {
+    expect(
+      unifiedDestinationStatusToWire('rate_limited', {
+        fb_status: 'page_restricted',
+      })
+    ).toBe('page_restricted');
+    expect(unifiedDestinationStatusToWire('rate_limited', {})).toBe(
+      'fb_rate_limited'
+    );
+  });
+
+  it('legacy error + account_suspended marker still reads back (renders page-restricted copy)', () => {
+    expect(
+      unifiedDestinationStatusToWire('error', { fb_status: 'account_suspended' })
+    ).toBe('account_suspended');
+  });
+
+  it('writes page_restricted as coarse rate_limited with the marker retained', () => {
+    expect(wirePageStatusToUnified('page_restricted')).toEqual({
+      status: 'rate_limited',
+      pausedMarker: null,
+      detailMarker: 'page_restricted',
+    });
+  });
+
+  it('SQL fragment carries the page_restricted branch before the rate_limited fallback', () => {
+    const restrictedAt = DESTINATION_STATUS_TO_WIRE_SQL.indexOf(
+      "d.metadata->>'fb_status' = 'page_restricted' THEN 'page_restricted'"
+    );
+    const rateLimitedAt = DESTINATION_STATUS_TO_WIRE_SQL.indexOf(
+      "WHEN d.status = 'rate_limited' THEN 'fb_rate_limited'"
+    );
+    expect(restrictedAt).toBeGreaterThan(-1);
+    expect(rateLimitedAt).toBeGreaterThan(-1);
+    expect(restrictedAt).toBeLessThan(rateLimitedAt);
+  });
+});

@@ -421,11 +421,21 @@ describe('automation toggle (ADU statuses)', () => {
     expect(screen.getByText(/Turn automation on to check/)).toBeInTheDocument();
   });
 
-  it('shows the account-suspended banner with toggle recovery, never reconnect', async () => {
-    installFetch({ status: 'account_suspended', displayStatus: 'Account suspended' });
+  it('shows the page-restricted banner, never reconnect (spec 356)', async () => {
+    installFetch({ status: 'page_restricted', displayStatus: 'Page restricted' });
     renderDetail();
-    expect(await screen.findByText('Facebook Account Suspended')).toBeInTheDocument();
-    expect(screen.getByText(/turn automation back on/)).toBeInTheDocument();
+    expect(await screen.findByText('Facebook Page Restricted')).toBeInTheDocument();
+    expect(
+      screen.getByText(/temporarily limited this page's access for security reasons/)
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Automation resumes on its own/)).toBeInTheDocument();
+    expect(screen.queryByText(/reconnect/i)).toBeNull();
+  });
+
+  it('legacy account_suspended renders the page-restricted banner (spec 356)', async () => {
+    installFetch({ status: 'account_suspended', displayStatus: 'Page restricted' });
+    renderDetail();
+    expect(await screen.findByText('Facebook Page Restricted')).toBeInTheDocument();
     expect(screen.queryByText(/reconnect/i)).toBeNull();
   });
 

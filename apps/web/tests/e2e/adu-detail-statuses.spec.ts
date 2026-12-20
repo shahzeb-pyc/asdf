@@ -40,7 +40,8 @@ const DISPLAY_STATUS: Record<string, string> = {
   fb_rate_limited: 'Rate limited',
   completed: 'All reels posted',
   fb_verification_required: 'Verification required',
-  account_suspended: 'Account suspended',
+  account_suspended: 'Page restricted',
+  page_restricted: 'Page restricted',
   check_developer_app: 'Check developer app',
   page_not_accessible: 'Page not accessible',
   invalid_username: 'Source disabled',
@@ -57,6 +58,7 @@ const MARK_KIND: Record<string, string> = {
   completed: 'operational',
   fb_verification_required: 'critical',
   account_suspended: 'critical',
+  page_restricted: 'critical',
   check_developer_app: 'critical',
   page_not_accessible: 'critical',
   invalid_username: 'critical',
@@ -130,8 +132,16 @@ const CASES: StatusCase[] = [
     // PATCH guards (§3.3) allow activation from here (direct activate),
     // so the toggle stays enabled: Meta clears the restriction, then toggle ON.
     status: 'account_suspended',
-    bannerTitle: 'Facebook Account Suspended',
-    bannerText: /Once Facebook clears the restriction/,
+    bannerTitle: 'Facebook Page Restricted',
+    bannerText: /temporarily limited this page's access for security reasons/,
+    toggleDisabled: false,
+  },
+  {
+    // Spec 356: page temporarily restricted; auto-resumes, toggle
+    // stays enabled like the other Facebook error statuses.
+    status: 'page_restricted',
+    bannerTitle: 'Facebook Page Restricted',
+    bannerText: /Automation resumes on its own once the restriction lifts/,
     toggleDisabled: false,
   },
   {

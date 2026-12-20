@@ -38,7 +38,9 @@ export const FB_PAGE_STATUS_LABELS: Record<FacebookPageStatus, string> = {
   missing_page_access: 'Missing page access',
   missing_permission: 'Missing permission',
   check_developer_app: 'Check developer app',
-  account_suspended: 'Account suspended',
+  page_restricted: 'Page restricted',
+  // Legacy rows render with the corrected label (spec 356).
+  account_suspended: 'Page restricted',
   '2fa_required_on_BM': 'BM 2FA required',
   disconnected: 'Disconnected',
 };
@@ -52,6 +54,7 @@ export const FB_ERROR_PAGE_STATUSES: FacebookPageStatus[] = [
   'missing_page_access',
   'missing_permission',
   'check_developer_app',
+  'page_restricted',
   'account_suspended',
   '2fa_required_on_BM',
 ];
@@ -73,7 +76,7 @@ export const FB_PAGE_STATUS_FILTER_OPTIONS = [
   'Invalid Token',
   '2FA Req. on BM',
   'Check Dev App',
-  'Account Suspended',
+  'Page Restricted',
   'Missing Page Access',
   'Missing Permission',
 ] as const;
@@ -95,7 +98,7 @@ export const FB_PAGE_STATUS_FILTER_TO_WIRE: Record<
   'Invalid Token': 'invalid_token',
   '2FA Req. on BM': '2fa_required_on_BM',
   'Check Dev App': 'check_developer_app',
-  'Account Suspended': 'account_suspended',
+  'Page Restricted': 'page_restricted',
   'Missing Page Access': 'missing_page_access',
   'Missing Permission': 'missing_permission',
 };
@@ -117,7 +120,7 @@ export const MIRROR_FB_STATUS_FILTER_OPTIONS = [
   'Invalid Token',
   '2FA Req. on BM',
   'Check Dev App',
-  'Account Suspended',
+  'Page Restricted',
   'Missing Page Access',
   'Missing Permission',
 ] as const;
@@ -140,7 +143,7 @@ export const MIRROR_FB_STATUS_FILTER_TO_VALUE: Record<
   'Invalid Token': 'invalid_token',
   '2FA Req. on BM': '2fa_required_on_BM',
   'Check Dev App': 'check_developer_app',
-  'Account Suspended': 'account_suspended',
+  'Page Restricted': 'page_restricted',
   'Missing Page Access': 'missing_page_access',
   'Missing Permission': 'missing_permission',
 };
@@ -242,11 +245,13 @@ function getFacebookPageStatusAlertForPages(
         variant: 'critical',
         action: null,
       };
+    // Legacy account_suspended rows carry the same meaning (spec 356).
+    case 'page_restricted':
     case 'account_suspended':
       return {
-        title: 'Facebook Account Suspended',
+        title: 'Facebook Page Restricted',
         description:
-          'The connected Facebook account is suspended. Once Facebook clears the restriction, turn posting back on.',
+          "Facebook has temporarily limited this page's access for security reasons. Posting resumes on its own once the restriction lifts, usually within a few days.",
         variant: 'critical',
         action: null,
       };
@@ -279,6 +284,7 @@ export const DESTINATION_FB_STATUS_MARKERS = [
   'missing_page_access',
   'missing_permission',
   'check_developer_app',
+  'page_restricted',
   'account_suspended',
   '2fa_required_on_BM',
 ] as const;
@@ -306,6 +312,7 @@ export function destinationFbStatusMarker(
     case 'missing_page_access':
     case 'missing_permission':
     case 'check_developer_app':
+    case 'page_restricted':
     case 'account_suspended':
     case '2fa_required_on_BM':
       return pageStatus;
@@ -330,6 +337,7 @@ export const MIRROR_FB_STATUSES = [
   'missing_page_access',
   'missing_permission',
   'check_developer_app',
+  'page_restricted',
   'account_suspended',
   '2fa_required_on_BM',
 ] as const;
@@ -344,7 +352,8 @@ export const MIRROR_FB_STATUS_LABELS: Record<MirrorFbStatus, string> = {
   missing_page_access: 'Missing page access',
   missing_permission: 'Missing permission',
   check_developer_app: 'Check developer app',
-  account_suspended: 'Account suspended',
+  page_restricted: 'Page restricted',
+  account_suspended: 'Page restricted',
   '2fa_required_on_BM': 'BM 2FA required',
 };
 
@@ -366,6 +375,7 @@ export function mirrorFbStatusFromPageStatus(
     case 'missing_page_access':
     case 'missing_permission':
     case 'check_developer_app':
+    case 'page_restricted':
     case 'account_suspended':
     case '2fa_required_on_BM':
       return pageStatus;
@@ -387,6 +397,7 @@ export function pageStatusFromMirrorFbStatus(
     case 'missing_page_access':
     case 'missing_permission':
     case 'check_developer_app':
+    case 'page_restricted':
     case 'account_suspended':
     case '2fa_required_on_BM':
       return fbStatus;
@@ -429,13 +440,13 @@ export function resolveMirrorDisplayStatus(input: {
   const own = pageStatusFromMirrorFbStatus(
     typeof input.fbStatus === 'string' ? input.fbStatus : null
   );
-  if (own === 'fb_rate_limited') {
+  if (own === 'fb_rate_limited' || own === 'page_restricted') {
     const anchor = input.fbRateLimitedAt ? Date.parse(input.fbRateLimitedAt) : Number.NaN;
     const nowMs = input.now ? input.now.getTime() : Date.now();
     if (!Number.isNaN(anchor) && nowMs - anchor >= FB_RATE_LIMITED_COOLDOWN_MS) {
       return 'active';
     }
-    return 'fb_rate_limited';
+    return own;
   }
   if (own !== null) return mirrorFbStatusFromPageStatus(own) ?? 'error';
   const target = pageStatusFromMirrorFbStatus(

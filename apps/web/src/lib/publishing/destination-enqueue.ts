@@ -173,12 +173,13 @@ export function isAccountExpiredForEnqueue(
  */
 export function destinationWireStatus(
   destination: DestinationForEnqueue
-): 'active' | 'paused' | 'fb_rate_limited' | 'page_checkpoint' | 'invalid_token' | 'disconnected' {
+): 'active' | 'paused' | 'fb_rate_limited' | 'page_restricted' | 'page_checkpoint' | 'invalid_token' | 'disconnected' {
   const fbStatus = destination.metadata?.fb_status;
   if (destination.status === 'disconnected' && fbStatus === 'paused') return 'paused';
   if (destination.status === 'error' && fbStatus === 'checkpoint') return 'page_checkpoint';
   if (destination.status === 'active') return 'active';
-  if (destination.status === 'rate_limited') return 'fb_rate_limited';
+  if (destination.status === 'rate_limited')
+    return fbStatus === 'page_restricted' ? 'page_restricted' : 'fb_rate_limited';
   if (destination.status === 'error') return 'invalid_token';
   return 'disconnected';
 }
