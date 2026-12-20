@@ -370,7 +370,7 @@ function PostingSettingsForm({
               <div
                 role="group"
                 aria-labelledby="posting-comment-images-label"
-                className="mt-3 grid grid-cols-3 gap-2.5 sm:grid-cols-[repeat(auto-fill,minmax(96px,1fr))]"
+                className="mt-3 grid grid-cols-3 gap-2.5 sm:grid-cols-4 md:grid-cols-6"
               >
                 {firstCommentImages.map((image, index) => (
                   <div
