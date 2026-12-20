@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Scratch verification for spec 357 (per-workspace posting settings):
-#   supabase/migrations/20261220170000_spec357_workspace_posting_settings.sql
+#   supabase/migrations/20261220180000_spec357_workspace_posting_settings.sql
 #
 # On a throwaway PostgreSQL cluster (pgserver binaries, run as
 # `nobody`) with minimal fixture tables. Nothing touches the live DB.
@@ -21,7 +21,7 @@ BASE=/home/hatch/workspace/tmpdir/pg357
 SOCK="$BASE/sock"
 PORT=54357
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
-MIGRATION="$ROOT/supabase/migrations/20261220170000_spec357_workspace_posting_settings.sql"
+MIGRATION="$ROOT/supabase/migrations/20261220180000_spec357_workspace_posting_settings.sql"
 
 USER_ID=11111111-1111-4111-8111-111111111111
 WS_A=22222222-2222-4222-8222-222222222222
