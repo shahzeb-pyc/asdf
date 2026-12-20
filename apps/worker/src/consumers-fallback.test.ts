@@ -159,6 +159,8 @@ function makeDb(rows: Awaited<ReturnType<typeof makeRows>>) {
     from: chain,
     rpc: vi.fn(async (fn: string, args: Record<string, unknown>) => {
       if (fn === 'settle_queue_item_outcome') settles.push(args);
+      // Spec 354: attempt ownership is always granted in these fakes.
+      if (fn === 'begin_publish_attempt') return { data: 'acquired', error: null };
       return { data: null, error: null };
     }),
   };

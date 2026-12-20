@@ -349,6 +349,20 @@ export const DatabaseUnifiedQueueItemRowSchema = z
     error_message: z.string().nullable(),
     external_post_id: z.string().max(255).nullable(),
     external_comment_id: z.string().max(255).nullable(),
+    // Spec 354: durable publish-attempt ownership. The consumer stamps
+    // these via the `begin_publish_attempt` RPC immediately before the
+    // platform publish call; settle clears them in every outcome. A
+    // redelivery that finds a live marker from another attempt must
+    // never republish (the previous attempt may have reached the
+    // platform) — recovery terminally fails it loud instead. Optional
+    // because rows loaded before the migration / by narrow projections
+    // may omit the columns entirely.
+    publish_attempt_id: z.string().uuid().nullable().optional(),
+    publish_attempt_started_at: z
+      .string()
+      .datetime({ offset: true })
+      .nullable()
+      .optional(),
     created_at: z.string().datetime({ offset: true }),
     updated_at: z.string().datetime({ offset: true }),
     // Spec 323: the ordered photo list of a carousel item,

@@ -396,6 +396,8 @@ async function makeConsumerDb(opts: {
           ? { data: null, error: opts.settleError }
           : { data: null, error: null };
       }
+      // Spec 354: attempt ownership is always granted in this fake.
+      if (fn === 'begin_publish_attempt') return { data: 'acquired', error: null };
       return { data: null, error: null };
     }),
     from: vi.fn((table: string) => {
@@ -616,6 +618,7 @@ describe('Publish consumers (spec 121)', () => {
         if (fn === 'apply_destination_fb_status_marker') {
           return { data: null, error: new Error('marker boom') };
         }
+        if (fn === 'begin_publish_attempt') return { data: 'acquired', error: null };
         return { data: null, error: null };
       }
     );

@@ -8,7 +8,7 @@
  * Delivery semantics mirrored from wrangler.toml + Cloudflare Queues:
  *   - publish-fast:  max_batch_size 10, max_concurrency 20, max_retries 3,
  *     dead_letter_queue publish-fast-dlq
- *   - publish-heavy: max_batch_size 5,  max_concurrency 10, max_retries 3,
+ *   - publish-heavy: max_batch_size 5,  max_concurrency 40, max_retries 3,
  *     dead_letter_queue publish-heavy-dlq
  *   - DLQ consumers: max_batch_size 10, max_concurrency 5
  * A batch whose handler throws leaves its un-acked messages to be retried;
@@ -49,7 +49,8 @@ export interface ShimConfig {
 /** The production configuration from apps/worker/wrangler.toml. */
 export const WRANGLER_CONFIG: ShimConfig = {
   fast: { batchSize: 10, concurrency: 20, maxRetries: 3 },
-  heavy: { batchSize: 5, concurrency: 10, maxRetries: 3 },
+  // Spec 354: heavy concurrency 10 -> 40 (see wrangler.toml).
+  heavy: { batchSize: 5, concurrency: 40, maxRetries: 3 },
   dlqConcurrency: 5,
   dlqBatchSize: 10,
 };
