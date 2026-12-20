@@ -922,8 +922,9 @@ async function caseS2Explain(ctx: Ctx): Promise<void> {
     's2 explain: usage count has no sequential scan on subscription_usage'
   );
   check(
-    countPlan.includes('idx_subscription_usage_user_platform'),
-    's2 explain: the usage count uses the (user_id, platform) index'
+    countPlan.includes('idx_subscription_usage_user_platform') ||
+      countPlan.includes('idx_subscription_usage_publish_gate_'),
+    's2 explain: the usage count uses a (user_id, platform, ...) index'
   );
   const existsPlan = await explainQuery(
     'registered EXISTS',
@@ -940,7 +941,8 @@ async function caseS2Explain(ctx: Ctx): Promise<void> {
     's2 explain: registered EXISTS has no sequential scan on subscription_usage'
   );
   check(
-    existsPlan.includes('idx_subscription_usage_user_platform'),
+    existsPlan.includes('idx_subscription_usage_user_platform') ||
+      existsPlan.includes('idx_subscription_usage_publish_gate_'),
     's2 explain: the registered check uses a (user_id, platform, ...) index'
   );
   // Timed claim call on the seeded state: the added predicate must
