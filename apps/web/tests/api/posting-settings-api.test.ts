@@ -124,10 +124,12 @@ function makeSupabase(
       if (opts.upsertThrows) throw opts.upsertThrows;
       if (opts.upsertError) return { error: opts.upsertError };
       // DB defaults fill the timestamps the upsert omits.
-      store.set(values.workspace_id, {
-        created_at: '2026-12-20T00:00:00.000Z',
+      const row: SettingsRow = {
         ...values,
-      });
+        created_at:
+          values.created_at ?? '2026-12-20T00:00:00.000Z',
+      };
+      store.set(values.workspace_id, row);
       return { error: null };
     });
     return builder;

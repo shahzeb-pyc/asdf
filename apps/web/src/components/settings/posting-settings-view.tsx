@@ -60,6 +60,7 @@ import {
   type FirstCommentImage,
   type PostingDefaults,
 } from '@fbuploadpro/contracts';
+import Image from 'next/image';
 import { ImageIcon, UploadIcon, XIcon } from 'lucide-react';
 
 import { api, getErrorMessage, isApiError } from '@/lib/api';
@@ -376,13 +377,15 @@ function PostingSettingsForm({
                     key={image.mediaItemId}
                     className="relative aspect-square overflow-hidden rounded-md border border-line"
                   >
-                    {/* Library thumbnail snapshot; plain img matches the
-                        media grid tiles (no next/image for user media). */}
-                    <img
+                    {/* Library thumbnail snapshot, unoptimized like the
+                        media grid tiles. */}
+                    <Image
                       src={image.thumbnailUrl ?? image.url}
                       alt=""
+                      width={192}
+                      height={192}
+                      unoptimized
                       className="h-full w-full object-cover"
-                      loading="lazy"
                     />
                     <button
                       type="button"
