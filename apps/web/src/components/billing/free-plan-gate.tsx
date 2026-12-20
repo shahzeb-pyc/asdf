@@ -42,9 +42,17 @@
  *
  * Hard block: shared Dialog, controlled open, no close button, Esc
  * and outside-pointer dismissal explicitly prevented, onOpenChange
- * ignored. The only exits are Upgrade (Billing Purchase view) and
- * Back to Home — both buttons the user chooses; the gate never
- * redirects on its own.
+ * ignored. The gate never redirects on its own. Exits are the
+ * buttons the user chooses: Upgrade (Billing Purchase view) and
+ * Back to Home — plus, since the owner decision of 2026-12-20
+ * (spec 352), workspace switching: globals.css raises the sidebar
+ * (desktop), the sidebar trigger and sheet (phone), and the
+ * switcher dropdown above this dialog's overlay, scoped to exactly
+ * when this dialog is in the DOM (`data-free-plan-gate`), so a free
+ * user in an empty workspace is never trapped without a way to
+ * switch. The dialog stays modal, so keyboard focus remains
+ * trapped inside it with the two in-dialog exits; pointer/touch
+ * switching is what the stacking change opens up.
  */
 
 import * as React from 'react';
@@ -162,6 +170,7 @@ export function FreePlanGate({
     >
       <DialogContent
         data-testid="free-plan-upgrade-dialog"
+        data-free-plan-gate="open"
         showCloseButton={false}
         onEscapeKeyDown={(event) => event.preventDefault()}
         onPointerDownOutside={(event) => event.preventDefault()}
