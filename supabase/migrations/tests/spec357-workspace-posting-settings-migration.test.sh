@@ -56,6 +56,11 @@ trap 'runuser -u nobody -- env HOME="$BASE/home" "$BIN/pg_ctl" -D "$BASE/data" -
 psql_nb postgres -c "DROP DATABASE IF EXISTS spec357" >/dev/null
 psql_nb postgres -c "CREATE DATABASE spec357" >/dev/null
 psql_nb spec357 <<SQL >/dev/null
+DO \$\$ BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon; END IF;
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated; END IF;
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role; END IF;
+END \$\$;
 CREATE TABLE public.users (id uuid PRIMARY KEY);
 CREATE TABLE public.workspaces (id uuid PRIMARY KEY, owner_id uuid NOT NULL);
 CREATE TABLE public.user_posting_settings (
@@ -114,9 +119,9 @@ assert_eq "pools stored" \
 
 note "load_publish_context reads workspace pools"
 assert_eq "context caption pool" \
-  "$(scalar spec357 "SELECT public.load_publish_context('66666666-6666-4666-8666-666666666666')->'posting_defaults'->'caption_start_texts'->>1")" "Caption B"
+  "$(scalar spec357 "SELECT public.load_publish_context('66666666-6666-4666-8666-666666666666')->'posting_defaults'->'caption_start_texts'->>1")" "CaptionB"
 assert_eq "context comment pool" \
-  "$(scalar spec357 "SELECT public.load_publish_context('66666666-6666-4666-8666-666666666666')->'posting_defaults'->'first_comment_texts'->>0")" "Comment A"
+  "$(scalar spec357 "SELECT public.load_publish_context('66666666-6666-4666-8666-666666666666')->'posting_defaults'->'first_comment_texts'->>0")" "CommentA"
 assert_eq "context image pool" \
   "$(scalar spec357 "SELECT jsonb_array_length(public.load_publish_context('66666666-6666-4666-8666-666666666666')->'posting_defaults'->'first_comment_images')")" "1"
 assert_eq "context has no owner-missing flag" \
@@ -145,7 +150,7 @@ done
 note "isolation + cascade"
 psql_nb spec357 -c "INSERT INTO public.workspace_posting_settings (workspace_id, first_comment_enabled, first_comment_texts) VALUES ('$WS_B', true, '[\"B only\"]'::jsonb)" >/dev/null
 assert_eq "workspace A untouched by B" \
-  "$(scalar spec357 "SELECT first_comment_texts->>0 FROM public.workspace_posting_settings WHERE workspace_id='$WS_A'")" "Comment A"
+  "$(scalar spec357 "SELECT first_comment_texts->>0 FROM public.workspace_posting_settings WHERE workspace_id='$WS_A'")" "CommentA"
 psql_nb spec357 -c "DELETE FROM public.workspaces WHERE id='$WS_A'" >/dev/null
 assert_eq "cascade deletes settings row" \
   "$(scalar spec357 "SELECT count(*) FROM public.workspace_posting_settings WHERE workspace_id='$WS_A'")" "0"
