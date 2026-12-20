@@ -212,7 +212,7 @@ const ADU_ERROR_STATUS_LABELS: readonly string[] = [
   'Creator Suspended',
   '2FA Req. on BM',
   'Check Dev App',
-  'Account Suspended',
+  'Page Restricted',
   'Missing Page Access',
   'Missing Permission',
 ];

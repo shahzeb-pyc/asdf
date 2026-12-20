@@ -241,7 +241,10 @@ async function applyAduPublishErrorDecision(
       status: decision.aduStatus,
       updated_at: opts.now.toISOString(),
     };
-    if (decision.aduStatus === 'fb_rate_limited') {
+    if (
+      decision.aduStatus === 'fb_rate_limited' ||
+      decision.aduStatus === 'page_restricted'
+    ) {
       configUpdate.rate_limited_at = opts.now.toISOString();
     }
     const { error } = await supabase
@@ -617,7 +620,7 @@ export async function runAduTick(options: {
       let recoveryQuery = supabase
         .from('adu_configs')
         .select('id')
-        .eq('status', 'fb_rate_limited')
+        .in('status', ['fb_rate_limited', 'page_restricted'])
         .lt('rate_limited_at', recoverBefore)
         .order('id', { ascending: true })
         .limit(ADU_TICK_PAGE_SIZE);
@@ -639,7 +642,7 @@ export async function runAduTick(options: {
             updated_at: now.toISOString(),
           })
           .eq('id', row.id)
-          .eq('status', 'fb_rate_limited');
+          .in('status', ['fb_rate_limited', 'page_restricted']);
         if (recoverError) {
           console.error(
             `ADU rate-limit recovery failed: config=${row.id} code=${recoverError.code ?? 'unknown'}`,

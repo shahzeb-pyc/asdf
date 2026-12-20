@@ -36,7 +36,7 @@ export function statusFilterToValue(filter: string): string | null {
     Completed: 'completed',
     '2FA Req. on BM': '2fa_required_on_BM',
     'Check Dev App': 'check_developer_app',
-    'Account Suspended': 'account_suspended',
+    'Page Restricted': 'page_restricted',
     'Missing Page Access': 'missing_page_access',
     'Missing Permission': 'missing_permission',
   };
@@ -60,7 +60,7 @@ export type AduStatusMarkKind = 'operational' | 'queued' | 'critical';
  * - critical: everything else — 'Source not found' (sync error),
  *   'Verification required', 'Invalid token', 'Rate limited',
  *   'Page not accessible', 'Source disabled', 'Creator suspended',
- *   'BM 2FA required', 'Check developer app', 'Account suspended',
+ *   'BM 2FA required', 'Check developer app', 'Page restricted',
  *   'Missing page access', 'Missing permission'.
  */
 export function getAduStatusMarkKind(displayStatus: string): AduStatusMarkKind {

@@ -100,6 +100,7 @@ function markerForAduStatus(
     case 'missing_page_access':
     case 'check_developer_app':
     case 'account_suspended':
+    case 'page_restricted':
     case 'page_not_accessible':
     case 'missing_permission':
       return aduStatus;
@@ -184,6 +185,23 @@ function rateLimited(): AduPublishErrorDecision {
   };
 }
 
+/**
+ * Spec 356: 368/1404112 — Facebook temporarily limited the PAGE's
+ * access for a few days (page-token identity), not the account
+ * suspended. Same parking shape as rateLimited (destination
+ * `rate_limited`, 3-day anchor, auto-recovery), but the marker is
+ * retained so read-back shows "Page restricted", not "Rate limited".
+ */
+function pageRestricted(): AduPublishErrorDecision {
+  return {
+    aduStatus: 'page_restricted',
+    destinationStatus: 'rate_limited',
+    destinationFbStatus: markerForAduStatus('page_restricted'),
+    accountStatus: null,
+    userMessage: 'real',
+  };
+}
+
 export function evaluateAduPublishError(
   input: AduPublishErrorInput,
 ): AduPublishErrorDecision {
@@ -211,9 +229,9 @@ export function evaluateAduPublishError(
       if (subcode === 4854002 || subcode === 1404078) return verificationRequired();
       if (subcode === 1390008) return rateLimited();
       if (subcode === 1404102 || subcode === 1404082) return noFlip();
-      if (subcode === 1404112) return statusOnly('account_suspended');
+      if (subcode === 1404112) return pageRestricted();
       if (message.includes('suspended') || message.includes('disabled')) {
-        return statusOnly('account_suspended');
+        return pageRestricted();
       }
       if (message.includes('developer app') || message.includes('app is restricted')) {
         return statusOnly('check_developer_app');

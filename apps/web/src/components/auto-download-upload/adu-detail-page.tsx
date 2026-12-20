@@ -282,11 +282,12 @@ function getAduDetailStatusAlert(status: string, syncStatus: string): AduDetailS
           'Access is blocked for this page. Fix the problem in your developer app, then turn automation back on. Posting stays paused until then.',
         variant: 'critical',
       };
+    case 'page_restricted':
     case 'account_suspended':
       return {
-        title: 'Facebook Account Suspended',
+        title: 'Facebook Page Restricted',
         description:
-          'The connected Facebook account is suspended. Once Facebook clears the restriction, turn automation back on.',
+          "Facebook has temporarily limited this page's access for security reasons. Automation resumes on its own once the restriction lifts, usually within a few days.",
         variant: 'critical',
       };
     case 'creator_suspended':
@@ -755,7 +756,9 @@ function AduDetailPageInner({ subdomain, configId }: { subdomain: string; config
     config.destinationStatus === 'error'
       ? (destinationFbStatusToAduStatus(config.destinationFbStatus) ?? config.status)
       : config.destinationStatus === 'rate_limited'
-        ? 'fb_rate_limited'
+        ? config.destinationFbStatus === 'page_restricted'
+          ? 'page_restricted'
+          : 'fb_rate_limited'
         : config.status;
   const statusAlert = getAduDetailStatusAlert(alertStatus, config.syncStatus);
   const hubHref = `/tenant/${subdomain}/auto-download-upload${hubQuery ? `?${hubQuery}` : ''}`;

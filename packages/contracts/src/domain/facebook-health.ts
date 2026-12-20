@@ -57,7 +57,7 @@ const CHECK_DEVELOPER_APP_SUBCODES = new Set([2069030, 2069031, 2069033]);
  *   - Subcode 1404078: Page Publishing Authorization incomplete -> page_checkpoint + manual verification (was misrouted to fb_rate_limited with a wrong 3-day auto-recovery).
  *   - Subcode 1404082: "You've already posted this. Posting the same content repeatedly..." -> keeps pageStatus 'active', marks post as failed (isTransient: false) with reason.
  *   - Subcode 1404102: link against Community Standards -> keeps pageStatus 'active', marks post as failed (isTransient: false) with reason. It used to fall to the default-368 branch (fb_rate_limited with a wrong 3-day auto-recovery).
- *   - Subcode 1404112, or a message naming suspension / disablement -> account_suspended (spec 155, ADU table).
+ *   - Subcode 1404112, or a message naming suspension / disablement -> page_restricted (spec 356: the page-token identity is temporarily restricted for a few days, not the account suspended; 3-day auto-recovery like fb_rate_limited).
  *   - A message naming the developer app / a restricted app -> check_developer_app (spec 155, ADU table).
  * - Error 400 with subcode 4854002: the same identity checkpoint arriving with
  *   top-level code 400, not 368 — page_checkpoint + manual verification (branch on
@@ -304,8 +304,12 @@ export function evaluateGraphApiError(
     }
 
     // Subcode 1404112, or a message naming suspension / disablement:
-    // the account itself is suspended, not the page's token (spec
-    // 155, ADU table). Terminal — no retry, no reauth.
+    // spec 356 — publishing acts as the page, so Facebook's "your
+    // account has limited access to the site for a few days" is the
+    // PAGE temporarily restricted, not the connected account
+    // suspended (sibling pages on the same accounts kept posting).
+    // Temporary like fb_rate_limited: same 3-day auto-recovery, no
+    // reauth; a still-live restriction re-parks on the next attempt.
     if (
       errorSubcode === 1404112 ||
       lowerMessage.includes('suspended') ||
@@ -313,11 +317,11 @@ export function evaluateGraphApiError(
     ) {
       return {
         accountStatus: 'active',
-        pageStatus: 'account_suspended',
-        isTransient: false,
+        pageStatus: 'page_restricted',
+        isTransient: true,
         requiresReauth: false,
         message:
-          'The connected Facebook account is suspended. Once Facebook clears the restriction, turn posting back on.',
+          "Facebook has temporarily limited this page's access for security reasons. Posting resumes on its own once the restriction lifts, usually within a few days.",
       };
     }
 
@@ -438,6 +442,7 @@ export function evaluateAccountHealth(
  * Dynamically computes Page health status:
  * - 'paused': user explicitly paused publishing on this Page; remains 'paused' until manually resumed.
  * - 'fb_rate_limited' (Error 368 / Subcode 1390008) automatically turns back to 'active' after 3 days.
+ * - 'page_restricted' (Error 368 / Subcode 1404112, spec 356) likewise turns back to 'active' after 3 days.
  * - 'page_checkpoint' (Error 368 / Subcode 4854002) remains 'page_checkpoint' until manually turned to 'active'.
  */
 export function evaluatePageHealth(
@@ -453,7 +458,10 @@ export function evaluatePageHealth(
   }
 
   const effectiveTimestamp = page.rateLimitedAt ?? page.updatedAt;
-  if (page.status === 'fb_rate_limited' && effectiveTimestamp) {
+  if (
+    (page.status === 'fb_rate_limited' || page.status === 'page_restricted') &&
+    effectiveTimestamp
+  ) {
     const rateLimitedDate = new Date(effectiveTimestamp);
     const elapsedMs = now.getTime() - rateLimitedDate.getTime();
     if (elapsedMs >= FB_RATE_LIMITED_COOLDOWN_MS) {
