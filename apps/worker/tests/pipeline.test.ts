@@ -390,11 +390,62 @@ async function makeConsumerDb(opts: {
   const updates: Array<{ table: string; id: unknown; values: Record<string, unknown> }> = [];
   const db = {
     rpc: vi.fn(async (fn: string, args?: Record<string, unknown>) => {
-      if (fn === 'settle_queue_item_outcome') {
+      // Spec 355: one context round trip + settle wrapper.
+      if (fn === 'load_publish_context') {
+        const item = tables.queue_items?.get(
+          args?.p_queue_item_id as string
+        ) as Record<string, unknown> | undefined;
+        if (!item) {
+          return {
+            data: {
+              item: null,
+              destination: null,
+              account: null,
+              carousel_media: [],
+              posting_defaults: null,
+              posting_defaults_owner_missing: false,
+              posting_defaults_error: null,
+            },
+            error: null,
+          };
+        }
+        const reachable =
+          item.status === 'publishing' && !item.external_post_id;
+        const dest = reachable
+          ? (tables.destinations?.get(item.destination_id as string) as
+              | Record<string, unknown>
+              | undefined)
+          : undefined;
+        const acct = dest
+          ? (tables.social_accounts?.get(dest.account_id as string) as
+              | Record<string, unknown>
+              | undefined)
+          : undefined;
+        return {
+          data: {
+            item,
+            destination: dest ?? null,
+            account: acct ?? null,
+            carousel_media: [],
+            posting_defaults: null,
+            posting_defaults_owner_missing: false,
+            posting_defaults_error: null,
+          },
+          error: null,
+        };
+      }
+      if (fn === 'settle_publish_outcome') {
         settleCalls.push(args ?? {});
         return opts.settleError
           ? { data: null, error: opts.settleError }
-          : { data: null, error: null };
+          : {
+              data: {
+                result: 'settled',
+                refresh_error: null,
+                marker_error: null,
+              },
+              error: null,
+            };
       }
       // Spec 354: attempt ownership is always granted in this fake.
       if (fn === 'begin_publish_attempt') return { data: 'acquired', error: null };
@@ -608,18 +659,28 @@ describe('Publish consumers (spec 121)', () => {
     const message = fakeMessage({ itemId: item.id, platform: 'facebook', lane: 'publish-fast' });
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    // The marker RPC fails; the settle RPC still succeeds.
+    // Spec 355: the marker rides the settle wrapper; its failure
+    // returns in the envelope while the settle itself succeeds.
+    const originalRpc = (
+      db.rpc as unknown as ReturnType<typeof vi.fn>
+    ).getMockImplementation() as (
+      fn: string,
+      args?: Record<string, unknown>
+    ) => Promise<{ data: unknown; error: unknown }>;
     (db.rpc as unknown as ReturnType<typeof vi.fn>).mockImplementation(
       async (fn: string, args?: Record<string, unknown>) => {
-        if (fn === 'settle_queue_item_outcome') {
-          settleCalls.push(args ?? {});
-          return { data: null, error: null };
+        const result = await originalRpc(fn, args);
+        if (fn === 'settle_publish_outcome') {
+          return {
+            data: {
+              result: 'settled',
+              refresh_error: null,
+              marker_error: 'marker boom',
+            },
+            error: null,
+          };
         }
-        if (fn === 'apply_destination_fb_status_marker') {
-          return { data: null, error: new Error('marker boom') };
-        }
-        if (fn === 'begin_publish_attempt') return { data: 'acquired', error: null };
-        return { data: null, error: null };
+        return result;
       }
     );
 

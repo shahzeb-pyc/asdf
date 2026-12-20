@@ -17,9 +17,11 @@
  * publish_logs.duration_ms is written NULL): Graph image 2.0 s,
  * carousel 5.0 s (parallel uploads ~3 s + feed ~2 s), reel 18.0 s
  * (start 1 + upload 15 + finish 2); one sequential DB round trip
- * 50 ms. Service times incl. DB calls (image/carousel/reel =
- * 9/10/9 calls incl. spec 354 attempt acquire): 2.45 s / 5.50 s /
- * 18.45 s. First comment / AI label excluded; sensitivity in spec.
+ * 50 ms. Spec 355 collapsed the publish path to 4 DB calls for
+ * every type (context + attempt acquire + persist post id + settle
+ * wrapper; heartbeat amortised), from 9/10/9. Service times incl.
+ * DB calls: 2.20 s / 5.20 s / 18.20 s. First comment / AI label
+ * excluded; sensitivity in spec.
  *
  * Time is compressed 50:1 uniformly (every latency /50), so the
  * equivalent publishes/minute = measured rate / 50. Lane rates are
@@ -216,6 +218,10 @@ describe('spec 354 publish consumer throughput', () => {
           `mix rate=${ratePerMinute.toFixed(0)}/min fast=${fastRatePerMinute.toFixed(0)}/min ` +
           `heavy=${heavyRatePerMinute.toFixed(0)}/min dbCalls/item=${dbCallsPerItem.toFixed(1)}`
       );
+      // Spec 355: collapsed publish path — 4 DB calls/item plus
+      // amortised heartbeat (was 9.5). Reverting the collapse fails
+      // this assertion (negative control).
+      expect(dbCallsPerItem).toBeLessThanOrEqual(4.2);
       expect(fixture.publishCalls).toHaveLength(700);
       // Exactly one publish per item at the raised concurrency.
       expect(new Set(fixture.publishCalls.map((c) => c.itemId)).size).toBe(700);

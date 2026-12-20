@@ -168,7 +168,37 @@ function makeDb(
   const db = {
     from: chain,
     rpc: vi.fn(async (fn: string, args: Record<string, unknown>) => {
-      if (fn === 'settle_queue_item_outcome') settles.push(args);
+      // Spec 355: one context round trip (posting-defaults inputs
+      // ride it; a settings failure arrives as posting_defaults_error,
+      // mirroring the RPC's caught read) + settle wrapper.
+      if (fn === 'load_publish_context') {
+        const item = rows.queue_items;
+        const reachable =
+          item.status === 'publishing' && !item.external_post_id;
+        return {
+          data: {
+            item,
+            destination: reachable ? rows.destinations : null,
+            account: reachable ? rows.social_accounts : null,
+            carousel_media: [],
+            posting_defaults:
+              reachable && !settingsError ? settingsRow : null,
+            posting_defaults_owner_missing:
+              reachable && !settingsError && !workspaceRow?.owner_id,
+            posting_defaults_error: settingsError
+              ? settingsError.message
+              : null,
+          },
+          error: null,
+        };
+      }
+      if (fn === 'settle_publish_outcome') {
+        settles.push(args);
+        return {
+          data: { result: 'settled', refresh_error: null, marker_error: null },
+          error: null,
+        };
+      }
       // Spec 354: attempt ownership is always granted in these fakes.
       if (fn === 'begin_publish_attempt') return { data: 'acquired', error: null };
       return { data: null, error: null };

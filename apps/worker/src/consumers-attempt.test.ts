@@ -246,3 +246,127 @@ describe('spec 354 publish queue backlog visibility', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
+
+describe('spec 355 collapsed publish path', () => {
+  it('readiness deferral never clears a live attempt marker', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fixture = await makeFixture();
+    const item = fixture.addItem('image');
+    const claimedAt = new Date(Date.now() - 5_000).toISOString();
+    item.claimed_at = claimedAt;
+    item.publish_attempt_id = '11111111-1111-4111-a111-111111111111';
+    item.publish_attempt_started_at = new Date().toISOString();
+    const message = fixture.makeMessage(item, 'publish-fast');
+    // Duplicate delivery sees the destination newly disconnected
+    // while the owner attempt is live.
+    const db = {
+      ...fixture.db,
+      rpc: async (fn: string, args?: Record<string, unknown>) => {
+        const result = await fixture.db.rpc(fn, args);
+        const data = result.data as
+          | { destination?: Record<string, unknown> | null }
+          | null
+          | undefined;
+        if (fn === 'load_publish_context' && data?.destination) {
+          data.destination = { ...data.destination, status: 'disconnected' };
+        }
+        return result;
+      },
+    };
+
+    await handlePublishBatch(
+      { queue: 'publish-fast', messages: [message] } as never,
+      { ...deps(fixture), db: db as never }
+    );
+
+    // Skipped loud, never defer-settled under the owner: no settle,
+    // marker intact, item still publishing for owner/recovery.
+    expect(message.acked).toBe(true);
+    expect(fixture.publishCalls).toHaveLength(0);
+    expect(fixture.settles).toHaveLength(0);
+    expect(item.status).toBe('publishing');
+    expect(item.publish_attempt_id).toBe(
+      '11111111-1111-4111-a111-111111111111'
+    );
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining('attempt is live')
+    );
+  });
+
+  it('context RPC failure leaves the message un-acked (fail loud)', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fixture = await makeFixture();
+    const item = fixture.addItem('image');
+    const message = fixture.makeMessage(item, 'publish-fast');
+    const db = {
+      ...fixture.db,
+      rpc: async (fn: string, args?: Record<string, unknown>) => {
+        if (fn === 'load_publish_context') {
+          return { data: null, error: new Error('context rpc unavailable') };
+        }
+        return fixture.db.rpc(fn, args);
+      },
+    };
+
+    await expect(
+      handlePublishBatch(
+        { queue: 'publish-fast', messages: [message] } as never,
+        { ...deps(fixture), db: db as never }
+      )
+    ).rejects.toThrow('context rpc unavailable');
+    expect(message.acked).toBe(false);
+    expect(fixture.publishCalls).toHaveLength(0);
+  });
+
+  it('settle envelope follower failures log loud and never reopen the settle', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fixture = await makeFixture(async (item) => ({
+      status: 'published',
+      externalPostId: `fb_${item.id as string}`,
+      externalCommentId: null,
+      targetDestinationFbStatus: 'missing_permission',
+    }));
+    const item = fixture.addItem('image');
+    const message = fixture.makeMessage(item, 'publish-fast');
+    const db = {
+      ...fixture.db,
+      rpc: async (fn: string, args?: Record<string, unknown>) => {
+        const result = await fixture.db.rpc(fn, args);
+        if (fn === 'settle_publish_outcome') {
+          return {
+            data: {
+              result: 'settled',
+              refresh_error: 'refresh exploded',
+              marker_error: 'marker exploded',
+            },
+            error: null,
+          };
+        }
+        return result;
+      },
+    };
+
+    await handlePublishBatch(
+      { queue: 'publish-fast', messages: [message] } as never,
+      { ...deps(fixture), db: db as never }
+    );
+
+    expect(message.acked).toBe(true);
+    expect(item.status).toBe('published');
+    // Marker instruction rode the settle wrapper call.
+    expect(fixture.settles).toHaveLength(1);
+    expect(fixture.settles[0]?.p_apply_fb_status_marker).toBe(true);
+    expect(fixture.settles[0]?.p_fb_status_marker).toBe('missing_permission');
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining('unmatched-flag refresh failed'),
+      'refresh exploded'
+    );
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining('failed to apply fb_status marker'),
+      'marker exploded'
+    );
+  });
+});

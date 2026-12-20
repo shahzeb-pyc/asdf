@@ -3,17 +3,20 @@
  * drive the REAL `handlePublishBatch` consumer code
  * (apps/worker/src/consumers.ts) without touching Graph or Postgres.
  *
- * The fake DB mirrors the semantics the consumer depends on:
- *   - row loads by id (queue_items / destinations / social_accounts),
- *     carousel media list, posting-defaults reads (workspace owner +
- *     settings row absent = defaults off), heartbeat upsert;
+ * The fake DB mirrors the semantics the consumer depends on
+ * (spec 355 collapsed call shape):
+ *   - `load_publish_context` returning item + destination + account
+ *     + carousel media + posting-defaults inputs (settings row
+ *     absent = defaults off) in one call, populated only for a
+ *     publishing item with no stored external post id;
  *   - `begin_publish_attempt` with the migration's row-locked
  *     semantics (check-and-set is synchronous after the simulated
  *     latency, modelling the RPC's FOR UPDATE serialization);
- *   - `settle_queue_item_outcome` applying the outcome status and
- *     clearing the attempt marker, only from `publishing`;
- *   - `refresh_destination_unmatched_flag` as a no-op success;
- *   - queue_items updates (persist published post id).
+ *   - `settle_publish_outcome` applying the outcome status and
+ *     clearing the attempt marker, only from `publishing`, and
+ *     returning the settle envelope;
+ *   - queue_items updates (persist published post id), heartbeat
+ *     upsert.
  * Every DB operation waits `dbLatencyMs` and increments `dbCalls`, so
  * sequential round trips cost what they cost in production shape.
  *
@@ -239,6 +242,40 @@ export async function makePublishFixture(
     },
     rpc(fn: string, args: Record<string, unknown> = {}) {
       return dbOp(() => {
+        if (fn === 'load_publish_context') {
+          const row = items.get(args.p_queue_item_id as string);
+          if (!row) {
+            return {
+              data: {
+                item: null,
+                destination: null,
+                account: null,
+                carousel_media: [],
+                posting_defaults: null,
+                posting_defaults_owner_missing: false,
+                posting_defaults_error: null,
+              },
+              error: null,
+            };
+          }
+          const reachable =
+            row.status === 'publishing' && !row.external_post_id;
+          return {
+            data: {
+              item: { ...row },
+              destination: reachable ? { ...destination } : null,
+              account: reachable ? { ...account } : null,
+              carousel_media:
+                reachable && row.kind === 'carousel'
+                  ? carouselMedia(row.id as string)
+                  : [],
+              posting_defaults: null,
+              posting_defaults_owner_missing: false,
+              posting_defaults_error: null,
+            },
+            error: null,
+          };
+        }
         if (fn === 'begin_publish_attempt') {
           // Synchronous check-and-set: models the RPC's row lock.
           const row = items.get(args.p_queue_item_id as string);
@@ -265,11 +302,18 @@ export async function makePublishFixture(
           row.claimed_at = stamp;
           return { data: 'acquired', error: null };
         }
-        if (fn === 'settle_queue_item_outcome') {
+        if (fn === 'settle_publish_outcome') {
           settles.push({ ...args });
           const row = items.get(args.p_queue_item_id as string);
           if (!row || row.status !== 'publishing') {
-            return { data: 'already_settled', error: null };
+            return {
+              data: {
+                result: 'already_settled',
+                refresh_error: null,
+                marker_error: null,
+              },
+              error: null,
+            };
           }
           const outcome = args.p_outcome_status as string;
           row.publish_attempt_id = null;
@@ -287,7 +331,10 @@ export async function makePublishFixture(
             row.retry_count = args.p_retry_count;
           }
           row.error_code = args.p_error_code ?? null;
-          return { data: 'settled', error: null };
+          return {
+            data: { result: 'settled', refresh_error: null, marker_error: null },
+            error: null,
+          };
         }
         return { data: null, error: null };
       });

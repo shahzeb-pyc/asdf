@@ -381,6 +381,58 @@ export const DatabaseUnifiedQueueItemRowSchema = z
 
 export type DatabaseUnifiedQueueItemRow = z.infer<typeof DatabaseUnifiedQueueItemRowSchema>;
 
+/**
+ * Spec 355: envelope returned by the `load_publish_context` RPC —
+ * one round trip carrying every row the publish consumer used to
+ * load sequentially (queue item, destination, social account,
+ * carousel media, Facebook posting-defaults inputs).
+ *
+ * Rows travel RAW (records, not the row schemas above) on purpose:
+ * the consumer boundary-validates each row with its row schema in
+ * the original order (item → status/external-id guards →
+ * destination → account → readiness → media), so a malformed
+ * destination can never block the stored-external-id settle guard
+ * or a skipped item. This schema validates the envelope shape
+ * only; a malformed envelope fails loud at the consumer boundary.
+ *
+ * `destination` / `account` / `carousel_media` / posting-defaults
+ * fields are only populated for a `publishing` item with no stored
+ * external post id — the only shape that can reach them.
+ * `posting_defaults_error` carries a settings-read failure caught
+ * inside the RPC (spec 301: a defaults failure never blocks a
+ * post; the consumer logs it loudly and publishes stored copy).
+ */
+const PublishContextRawRowSchema = z.record(z.unknown());
+
+export const PublishContextSchema = z.object({
+  item: PublishContextRawRowSchema.nullable(),
+  destination: PublishContextRawRowSchema.nullable(),
+  account: PublishContextRawRowSchema.nullable(),
+  carousel_media: z.array(PublishContextRawRowSchema),
+  posting_defaults: PublishContextRawRowSchema.nullable(),
+  posting_defaults_owner_missing: z.boolean(),
+  posting_defaults_error: z.string().nullable(),
+});
+
+export type PublishContext = z.infer<typeof PublishContextSchema>;
+
+/**
+ * Spec 355: envelope returned by the `settle_publish_outcome`
+ * wrapper RPC — the settle result plus the best-effort follower
+ * failures (unmatched-flag refresh, fb_status marker), which never
+ * reopen the settle and are returned so the consumer logs them
+ * loudly exactly as the separate calls did.
+ */
+export const SettlePublishOutcomeResultSchema = z.object({
+  result: z.string(),
+  refresh_error: z.string().nullable(),
+  marker_error: z.string().nullable(),
+});
+
+export type SettlePublishOutcomeResult = z.infer<
+  typeof SettlePublishOutcomeResultSchema
+>;
+
 export interface DatabaseUnifiedPublishLogRow {
   id: string;
   queue_item_id: string;

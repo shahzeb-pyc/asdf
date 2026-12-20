@@ -211,8 +211,56 @@ async function makeConsumerDb(opts: {
   const settleCalls: Record<string, unknown>[] = [];
   const db = {
     rpc: vi.fn(async (fn: string, args?: Record<string, unknown>) => {
-      if (fn === 'settle_queue_item_outcome') {
+      // Spec 355: one context round trip + settle wrapper.
+      if (fn === 'load_publish_context') {
+        const item = tables.queue_items?.get(
+          args?.p_queue_item_id as string
+        ) as Record<string, unknown> | undefined;
+        if (!item) {
+          return {
+            data: {
+              item: null,
+              destination: null,
+              account: null,
+              carousel_media: [],
+              posting_defaults: null,
+              posting_defaults_owner_missing: false,
+              posting_defaults_error: null,
+            },
+            error: null,
+          };
+        }
+        const reachable =
+          item.status === 'publishing' && !item.external_post_id;
+        const dest = reachable
+          ? (tables.destinations?.get(item.destination_id as string) as
+              | Record<string, unknown>
+              | undefined)
+          : undefined;
+        const acct = dest
+          ? (tables.social_accounts?.get(dest.account_id as string) as
+              | Record<string, unknown>
+              | undefined)
+          : undefined;
+        return {
+          data: {
+            item,
+            destination: dest ?? null,
+            account: acct ?? null,
+            carousel_media: [],
+            posting_defaults: null,
+            posting_defaults_owner_missing: false,
+            posting_defaults_error: null,
+          },
+          error: null,
+        };
+      }
+      if (fn === 'settle_publish_outcome') {
         settleCalls.push(args ?? {});
+        return {
+          data: { result: 'settled', refresh_error: null, marker_error: null },
+          error: null,
+        };
       }
       // Spec 354: attempt ownership is always granted in this fake.
       if (fn === 'begin_publish_attempt') return { data: 'acquired', error: null };

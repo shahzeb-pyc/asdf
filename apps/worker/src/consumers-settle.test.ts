@@ -62,8 +62,41 @@ function makeDb(refresh: () => Promise<unknown>) {
   return {
     from: chain,
     rpc: vi.fn(async (fn: string) => {
-      if (fn === 'settle_queue_item_outcome') return { error: null };
-      if (fn === 'refresh_destination_unmatched_flag') return refresh();
+      // Spec 355: context load (item carries a stored post id, so
+      // destination/account stay null) + settle wrapper, whose
+      // envelope carries the best-effort refresh failure.
+      if (fn === 'load_publish_context') {
+        return {
+          data: {
+            item: ITEM_ROW,
+            destination: null,
+            account: null,
+            carousel_media: [],
+            posting_defaults: null,
+            posting_defaults_owner_missing: false,
+            posting_defaults_error: null,
+          },
+          error: null,
+        };
+      }
+      if (fn === 'settle_publish_outcome') {
+        let refreshError: string | null = null;
+        try {
+          const result = (await refresh()) as { error?: unknown };
+          if (result?.error) {
+            refreshError =
+              result.error instanceof Error
+                ? result.error.message
+                : String(result.error);
+          }
+        } catch (err) {
+          refreshError = err instanceof Error ? err.message : String(err);
+        }
+        return {
+          data: { result: 'settled', refresh_error: refreshError, marker_error: null },
+          error: null,
+        };
+      }
       return { data: null, error: null };
     }),
   };
@@ -116,7 +149,7 @@ describe('settle unmatched-flag refresh failures', () => {
 
     expect(ack).toHaveBeenCalled();
     expect(errSpy).toHaveBeenCalledWith(
-      expect.stringContaining('unmatched-flag refresh threw'),
+      expect.stringContaining('unmatched-flag refresh failed'),
       expect.anything()
     );
   });

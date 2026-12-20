@@ -176,3 +176,44 @@ export async function withPostingDefaults(
     return item;
   }
 }
+
+/**
+ * Spec 355: apply posting defaults already loaded by the
+ * `load_publish_context` RPC (one round trip for the whole publish
+ * context). Same never-block rule as `withPostingDefaults`: an
+ * owner-missing or settings-read failure carried in the context is
+ * logged loudly and the stored item publishes as-is.
+ */
+export function withPostingDefaultsFromContext(
+  item: DatabaseUnifiedQueueItemRow,
+  context: {
+    posting_defaults: Record<string, unknown> | null;
+    posting_defaults_owner_missing: boolean;
+    posting_defaults_error: string | null;
+  },
+  workspaceId: string,
+): DatabaseUnifiedQueueItemRow {
+  try {
+    if (context.posting_defaults_error) {
+      console.error(
+        `[posting-defaults] item=${item.id} settings read failed for workspace ${workspaceId} (${context.posting_defaults_error}) — publishing with stored caption/comment.`,
+      );
+      return item;
+    }
+    if (context.posting_defaults_owner_missing) {
+      console.error(
+        `[posting-defaults] item=${item.id} cannot resolve the workspace owner for workspace ${workspaceId} (owner row missing) — publishing with stored caption/comment.`,
+      );
+      return item;
+    }
+    const settings = context.posting_defaults
+      ? postingDefaultsFromRow(context.posting_defaults)
+      : POSTING_DEFAULTS_OFF;
+    return applyPostingDefaults(item, settings);
+  } catch (err) {
+    console.error(
+      `[posting-defaults] item=${item.id} posting-defaults transform threw (${errorText(err)}) — publishing with stored caption/comment.`,
+    );
+    return item;
+  }
+}
