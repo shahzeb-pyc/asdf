@@ -31,7 +31,7 @@ describe('statusFilterToValue', () => {
     ['Completed', 'completed'],
     ['2FA Req. on BM', '2fa_required_on_BM'],
     ['Check Dev App', 'check_developer_app'],
-    ['Account Suspended', 'account_suspended'],
+    ['Page Restricted', 'page_restricted'],
     ['Missing Page Access', 'missing_page_access'],
     ['Missing Permission', 'missing_permission'],
   ] as const)('maps %s to %s', (label, value) => {
@@ -70,7 +70,7 @@ describe('getAduStatusMarkKind', () => {
     'Creator suspended',
     'BM 2FA required',
     'Check developer app',
-    'Account suspended',
+    'Page restricted',
     'Missing page access',
     'Missing permission',
   ] as const)('maps %s to critical', (label) => {

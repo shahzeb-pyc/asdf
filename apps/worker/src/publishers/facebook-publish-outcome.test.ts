@@ -310,26 +310,37 @@ describe('FacebookPublisher spec-155 outcome fb_status marker', () => {
     ['Permissions error.', 10, 200, 'error', 'missing_permission'],
     ['API access blocked for this app.', 200, undefined, 'error', 'check_developer_app'],
     ['Permissions error.', 200, 299, 'error', 'missing_permission'],
-    ['Account suspended.', 368, 1404112, 'error', 'account_suspended'],
-    ['This account has been suspended.', 368, undefined, 'error', 'account_suspended'],
+    // Spec 356: the real recorded 1404112 message — the PAGE is
+    // temporarily restricted; coarse rate_limited + marker retained.
+    ['For security reasons, your account has limited access to the site for a few days. If you have any questions, please contact our Help Centre.', 368, 1404112, 'rate_limited', 'page_restricted'],
+    ['This account has been suspended.', 368, undefined, 'rate_limited', 'page_restricted'],
     ['Identity verification required.', 190, 459, 'error', 'checkpoint'],
     ['Invalid token.', 190, undefined, 'error', 'invalid_token'],
-  ] as Array<[string, number, number | undefined, 'error', string]>)(
+  ] as Array<
+    [string, number, number | undefined, 'error' | 'rate_limited', string]
+  >)(
     '%s (%s/%s) → %s + fb_status %s',
     async (message, code, subcode, expectedStatus, expectedMarker) => {
       const outcome = await publishOutcome(graphError(message, code, subcode));
-      expect(outcome.status).toBe('failed');
+      // Page-restricted is temporary like rate-limited: the job
+      // retries (readiness defers it while the restriction is
+      // fresh); the definitive errors fail terminally.
+      expect(outcome.status).toBe(
+        expectedMarker === 'page_restricted' ? 'retry' : 'failed'
+      );
       expect(outcome.targetDestinationStatus).toBe(expectedStatus);
       expect(outcome.targetDestinationFbStatus).toBe(expectedMarker);
     },
   );
 
-  it('368/1404112 fails fast as account_suspended instead of retrying as rate-limited', async () => {
+  it('368/1404112 parks as page_restricted and retries after recovery (spec 356)', async () => {
     const outcome = await publishOutcome(
-      graphError('Account suspended.', 368, 1404112),
+      graphError('For security reasons, your account has limited access to the site for a few days. If you have any questions, please contact our Help Centre.', 368, 1404112),
     );
-    expect(outcome.status).toBe('failed');
-    expect(outcome.error?.kind).toBe('permanent');
+    expect(outcome.status).toBe('retry');
+    expect(outcome.targetDestinationStatus).toBe('rate_limited');
+    expect(outcome.targetDestinationFbStatus).toBe('page_restricted');
+    expect(outcome.targetAccountStatus).toBeUndefined();
   });
 
   it('rate-limited clears any stale detail marker (explicit null)', async () => {

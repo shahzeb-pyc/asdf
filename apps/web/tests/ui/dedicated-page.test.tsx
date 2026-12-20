@@ -1151,7 +1151,8 @@ describe('Dedicated Facebook Page Workspace (Spec 036)', () => {
       ['missing_page_access', 'Missing page access'],
       ['missing_permission', 'Missing permission'],
       ['check_developer_app', 'Check developer app'],
-      ['account_suspended', 'Account suspended'],
+      ['page_restricted', 'Page restricted'],
+      ['account_suspended', 'Page restricted'],
       ['2fa_required_on_BM', 'BM 2FA required'],
     ] as const)(
       'shows the specific %s label in the status line, not the generic Needs Attention',
@@ -1201,7 +1202,8 @@ describe('Dedicated Facebook Page Workspace (Spec 036)', () => {
       ['missing_page_access', 'Missing Page Access'],
       ['missing_permission', 'Missing Permission'],
       ['check_developer_app', 'Developer App Access Blocked'],
-      ['account_suspended', 'Facebook Account Suspended'],
+      ['page_restricted', 'Facebook Page Restricted'],
+      ['account_suspended', 'Facebook Page Restricted'],
       ['2fa_required_on_BM', 'Business 2FA Required'],
     ] as const)(
       'renders the shared ADU banner for %s with no action',

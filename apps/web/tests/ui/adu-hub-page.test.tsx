@@ -850,7 +850,7 @@ describe('AduHubPage list cards (Pages-section structure)', () => {
     expect(getAduStatusMarkKind('Creator suspended')).toBe('critical');
     expect(getAduStatusMarkKind('BM 2FA required')).toBe('critical');
     expect(getAduStatusMarkKind('Check developer app')).toBe('critical');
-    expect(getAduStatusMarkKind('Account suspended')).toBe('critical');
+    expect(getAduStatusMarkKind('Page restricted')).toBe('critical');
     expect(getAduStatusMarkKind('Something unexpected')).toBe('critical');
   });
 });

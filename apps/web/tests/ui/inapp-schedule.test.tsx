@@ -533,7 +533,8 @@ describe('Facebook Pages UI Suite (Spec 032)', () => {
         { status: 'missing_page_access', expectedLabel: 'Missing page access' },
         { status: 'missing_permission', expectedLabel: 'Missing permission' },
         { status: 'check_developer_app', expectedLabel: 'Check developer app' },
-        { status: 'account_suspended', expectedLabel: 'Account suspended' },
+        { status: 'page_restricted', expectedLabel: 'Page restricted' },
+        { status: 'account_suspended', expectedLabel: 'Page restricted' },
         { status: '2fa_required_on_BM', expectedLabel: 'BM 2FA required' },
       ];
 
