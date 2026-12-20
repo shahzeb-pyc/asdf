@@ -564,7 +564,8 @@ async function callSettleRpc(
  */
 export function mapPublishOutcomeToSettleArgs(
   item: DatabaseUnifiedQueueItemRow,
-  outcome: PublishOutcome
+  outcome: PublishOutcome,
+  durationMs?: number | null
 ): SettleArgsWithDetail {
   const base: SettleArgsWithDetail = {
     p_queue_item_id: item.id,
@@ -583,6 +584,10 @@ export function mapPublishOutcomeToSettleArgs(
     p_target_account_status: outcome.targetAccountStatus ?? null,
     p_rate_usage_pct:
       outcome.rateUsagePct !== undefined ? Math.round(outcome.rateUsagePct) : null,
+    // Spec 358: consumer-measured publish duration for
+    // publish_logs.duration_ms. Null when the caller measured no
+    // publish (stored-id guard) — honest unknown, never zero.
+    p_duration_ms: durationMs ?? null,
     ...(outcome.detail !== undefined ? { p_detail: outcome.detail } : {}),
   };
 
@@ -651,6 +656,8 @@ export function buildDlqSettleArgs(
     p_target_destination_status: null,
     p_target_account_status: null,
     p_rate_usage_pct: null,
+    // Spec 358: no publish ran on a DLQ arrival — duration unknown.
+    p_duration_ms: null,
   };
 }
 
@@ -784,6 +791,8 @@ export function buildDeferSettleArgs(
     p_target_destination_status: null,
     p_target_account_status: null,
     p_rate_usage_pct: null,
+    // Spec 358: no publish ran on a deferral — duration unknown.
+    p_duration_ms: null,
   };
 }
 
@@ -1093,6 +1102,11 @@ async function processPublishMessage(
     return 'skipped';
   }
 
+  // Spec 358: publish duration for publish_logs.duration_ms,
+  // measured from attempt ownership to the settled outcome (BG5
+  // retry included). This is the live per-type service time the
+  // 1M/day sizing arithmetic needs; it was hardcoded NULL before.
+  const publishStartedAt = Date.now();
   let outcome = await publisher.publish(publishItem, destination, tokens);
 
   // Audit BG5: a 190 against the stored page token is retried
@@ -1158,6 +1172,11 @@ async function processPublishMessage(
     }
   }
 
+  // Spec 358: outcome is final (BG5 included); the persist + settle
+  // round trips below are consumer bookkeeping, not publish service
+  // time, so the clock stops here.
+  const publishDurationMs = Date.now() - publishStartedAt;
+
   if (outcome.status === 'published' && outcome.externalPostId) {
     await persistPublishedPostId(
       deps.db,
@@ -1172,7 +1191,7 @@ async function processPublishMessage(
   // lands after the settle inside the RPC, best-effort.
   await callSettleRpc(
     deps.db,
-    mapPublishOutcomeToSettleArgs(item, outcome),
+    mapPublishOutcomeToSettleArgs(item, outcome, publishDurationMs),
     outcome.targetDestinationFbStatus
   );
   return 'settled';

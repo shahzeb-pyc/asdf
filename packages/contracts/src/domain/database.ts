@@ -542,6 +542,15 @@ export interface SettleQueueItemOutcomeUnifiedArgs {
    * against both the current and the extended RPC.
    */
   p_detail?: Record<string, unknown> | null;
+  /**
+   * Spec 358: consumer-measured publish duration in milliseconds
+   * (attempt acquire -> publish outcome), written to
+   * `publish_logs.duration_ms` by the settle RPC. Null/omitted when
+   * no publish ran (defer, DLQ, stored-id guard) — honest unknown,
+   * never a fabricated zero. The RPC parameter defaults NULL, so
+   * omitting it is safe against both signatures.
+   */
+  p_duration_ms?: number | null;
 }
 
 export interface RecoverStuckPublishingItemsUnifiedArgs {
