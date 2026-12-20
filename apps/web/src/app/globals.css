@@ -442,6 +442,38 @@
  * spec 129 T13, see PR-F2.)
  * ========================================================================== */
 @layer overrides {
+  /* Free-plan gate trap (spec 352, owner decision 2026-12-20): while
+     the hard-block upgrade dialog is open, the sidebar stays
+     reachable above its overlay so a free user can open the user
+     section and switch workspace — the third exit beside Upgrade /
+     Back to Home. Scoped by :has() to exactly when the gate dialog
+     is in the DOM, so no other dialog is affected. This lives in
+     the overrides layer because it must outrank the utilities layer
+     carrying z-sticky (sidebar container) and z-popover (switcher
+     dropdown on desktop); nothing weaker wins across cascade
+     layers. Values are the design system's existing overlay-top
+     layer token — no new z-index literals. pointer-events is
+     restored because Radix modal disables it on body; without it
+     the raised surfaces would paint above the overlay but still
+     swallow no clicks. The whole desktop sidebar rises, not just
+     the footer: the fixed container is its own stacking context,
+     so the footer inside it cannot escape it. On phones the
+     topbar trigger (which opens the sidebar sheet) and the opened
+     sheet rise the same way. */
+  body:has([data-free-plan-gate="open"]) [data-slot="sidebar-container"],
+  body:has([data-free-plan-gate="open"])
+    [data-slot="sidebar"][data-mobile="true"],
+  body:has([data-free-plan-gate="open"])
+    [data-testid="workspace-switcher-dropdown"] {
+    z-index: var(--z-index-overlay-top);
+    pointer-events: auto;
+  }
+  body:has([data-free-plan-gate="open"]) [data-slot="sidebar-trigger"] {
+    position: relative;
+    z-index: var(--z-index-overlay-top);
+    pointer-events: auto;
+  }
+
   /* Reduced motion: CSS-driven motion collapses. This block lives in the
      overrides layer (spec 142, F12) — NOT in base — because Tailwind
      animations/transitions are emitted as utilities, and a later cascade
