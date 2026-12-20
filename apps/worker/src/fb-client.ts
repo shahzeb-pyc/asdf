@@ -958,9 +958,15 @@ export class FacebookPublishClient implements IFacebookPublishClient {
   async postComment(params: {
     postId: string;
     accessToken: string;
-    message: string;
+    message?: string | undefined;
+    attachmentUrl?: string | undefined;
   }): Promise<{ commentId: string; telemetry?: GraphRateLimitTelemetry | undefined }> {
-    const { postId, accessToken, message } = params;
+    const { postId, accessToken, message, attachmentUrl } = params;
+    if (!message && !attachmentUrl) {
+      throw new FacebookGraphError(
+        'postComment requires a message, an attachmentUrl, or both'
+      );
+    }
     const url = `${this.baseUrl}/${encodeURIComponent(postId)}/comments`;
 
     const res = await this.fetchWithRetry(url, {
@@ -970,7 +976,10 @@ export class FacebookPublishClient implements IFacebookPublishClient {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        message,
+        ...(message ? { message } : {}),
+        // Spec 357: Graph fetches the image itself; one attachment
+        // per comment is the Graph limit.
+        ...(attachmentUrl ? { attachment_url: attachmentUrl } : {}),
       }),
     }, this.graphPublish());
 

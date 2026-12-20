@@ -44,13 +44,19 @@ export interface DatabaseConnectLinkCodeRow {
   updated_at: string;
 }
 
-/** Spec 301: one account-level posting-defaults row per user. */
-export interface DatabaseUserPostingSettingsRow {
-  user_id: string;
+/** Spec 357: one posting-defaults row per workspace. The image pool
+ *  is a jsonb array of {media_item_id, url, thumbnail_url} snapshots. */
+export interface DatabaseWorkspacePostingSettingsRow {
+  workspace_id: string;
   caption_start_enabled: boolean;
   caption_start_text: string;
-  global_first_comment_enabled: boolean;
-  global_first_comment_text: string;
+  first_comment_enabled: boolean;
+  first_comment_text: string;
+  first_comment_images: Array<{
+    media_item_id: string;
+    url: string;
+    thumbnail_url: string | null;
+  }>;
   created_at: string;
   updated_at: string;
 }
@@ -374,6 +380,11 @@ export const DatabaseUnifiedQueueItemRowSchema = z
     // publisher without it fails loud, never degrades to the
     // primary photo.
     carousel_media: z.array(DatabaseQueueItemMediaRowSchema).optional(),
+    // Spec 357: the first-comment image picked at random from the
+    // workspace pool, attached in-memory by the posting-defaults
+    // transform before publishing. Never a DB column; absent/null
+    // means the first comment is text-only (or absent).
+    first_comment_image_url: z.string().url().nullable().optional(),
   })
   // Boundary correction (spec 139 B15): `.passthrough()` — see the
   // social_accounts schema above.
@@ -605,10 +616,12 @@ export interface Database {
         Insert: Partial<DatabaseWorkspaceRow> & { owner_id: string; name: string; subdomain: string };
         Update: Partial<DatabaseWorkspaceRow>;
       };
-      user_posting_settings: {
-        Row: DatabaseUserPostingSettingsRow;
-        Insert: Partial<DatabaseUserPostingSettingsRow> & { user_id: string };
-        Update: Partial<DatabaseUserPostingSettingsRow>;
+      workspace_posting_settings: {
+        Row: DatabaseWorkspacePostingSettingsRow;
+        Insert: Partial<DatabaseWorkspacePostingSettingsRow> & {
+          workspace_id: string;
+        };
+        Update: Partial<DatabaseWorkspacePostingSettingsRow>;
       };
       connect_link_codes: {
         Row: DatabaseConnectLinkCodeRow;

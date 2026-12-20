@@ -221,7 +221,7 @@ export async function makePublishFixture(
           if (table === 'workspaces') {
             return { data: { owner_id: USER_ID }, error: null };
           }
-          if (table === 'user_posting_settings') return { data: null, error: null };
+          if (table === 'workspace_posting_settings') return { data: null, error: null };
           return { data: null, error: null };
         });
       builder.then = (

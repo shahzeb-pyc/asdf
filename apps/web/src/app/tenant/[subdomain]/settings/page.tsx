@@ -15,12 +15,12 @@
  *   general          → workspace list only
  *   facebook / `byoc` → workspace list + `queryKeys.settings.byoc`
  *   instagram/threads → workspace list + `queryKeys.settings.platformCredentials(platform)`
- *   posting          → workspace list + `queryKeys.settings.posting` (spec 301)
+ *   posting          → workspace list + `queryKeys.settings.posting` (spec 357)
  *
  * Data source: preference (1) of spec 137 §3.2.4 — the `lib/server`
  * data functions (`listWorkspaces`, `getByocSettings`,
  * `getPlatformCredentials`, `getPostingSettings`, spec 286 slices 1–3
- * + spec 301), the same code the API routes call; no HTTP round-trip
+ * + spec 357), the same code the API routes call; no HTTP round-trip
  * at all, so the loopback self-fetch `serverApiFetch` performed
  * (Cloudflare 522) is gone from this page.
  *

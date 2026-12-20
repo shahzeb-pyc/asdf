@@ -1,23 +1,24 @@
 'use client';
 
 /**
- * Posting tab — global caption start + global first comment
- * (spec 301).
+ * Posting tab — per-workspace caption start + first comment with
+ * image pool (spec 357, replacing the account-level spec 301).
  *
- * Two account-level settings, the same across ALL the user's
- * workspaces (not per workspace, not global for every app user):
+ * Two settings for THIS workspace only (the heading names it):
  * a caption start prepended to every reel caption, and one first
- * comment posted on every Facebook post. Each has its own toggle;
- * both start OFF. The surface reproduces the approved mockup
- * exactly — two cards, each with its heading, toggle at top right,
- * labelled textarea and right-aligned character counter, plus a
- * single Save changes button — and no helper or explanatory text.
+ * comment posted on every Facebook post — text, one image picked
+ * at random from the selected pool, or both. Each has its own
+ * toggle; every workspace starts OFF/blank. The surface reproduces
+ * the approved mockup exactly — workspace heading, two cards each
+ * with heading, toggle at top right, labelled textarea and
+ * right-aligned character counter, the comment-images pool inside
+ * the first-comment card, plus a single Save changes button.
  *
  * Built on the shared/ui primitives and the form standard
  * (spec 137 §3.8): react-hook-form + zod, `onTouched` validation,
  * the FormErrorSummary on submit failure, input never cleared by a
  * failed save, and the submit button loading + disabled while
- * pending. The caption start caps at 500 characters and the global
+ * pending. The caption start caps at 500 characters and the first
  * comment at 8,000 (the contracts schema); the mockup shows 8,000
  * on the caption field too, but the build follows the spec's 500.
  *
@@ -31,13 +32,13 @@
  * Save invalidation: on success the mutation (1) writes the saved
  * values into the cached posting key (`setQueryData`, so this tab
  * re-renders with the new values at once) and (2) invalidates the
- * posting key so every other consumer refetches. The setting is
- * account-level, so no workspace-list invalidation is needed.
+ * posting key so every other consumer refetches. The query key is
+ * tenant-scoped, so other workspaces' caches are untouched.
  *
  * Outcomes follow the interruption ladder: validation and save
  * failures stay at form scope (summary + inline, text intact);
- * success is confirmed by the single shared/ui Toast system
- * ("Posting settings saved.").
+ * success is confirmed by the single shared/ui Toast system,
+ * naming the workspace.
  */
 
 import * as React from 'react';
@@ -51,14 +52,21 @@ import {
 } from '@tanstack/react-query';
 import {
   CAPTION_START_MAX_LENGTH,
-  GLOBAL_FIRST_COMMENT_MAX_LENGTH,
+  FIRST_COMMENT_IMAGE_POOL_MAX,
+  FIRST_COMMENT_MAX_LENGTH,
   POSTING_DEFAULTS_OFF,
   SavePostingSettingsRequestSchema,
+  type ComposerMedia,
+  type FirstCommentImage,
   type PostingDefaults,
 } from '@fbuploadpro/contracts';
+import { ImageIcon, UploadIcon, XIcon } from 'lucide-react';
 
 import { api, getErrorMessage, isApiError } from '@/lib/api';
-import { PostingSettingsResponseSchema } from '@/lib/api/schemas/settings';
+import {
+  PostingSettingsResponseSchema,
+  type PostingSettingsResponse,
+} from '@/lib/api/schemas/settings';
 import { queryKeys } from '@/lib/data/query-keys';
 import { Button } from '@/components/shared/ui/button';
 import {
@@ -76,9 +84,17 @@ import { Switch } from '@/components/shared/ui/switch';
 import { Textarea } from '@/components/shared/ui/textarea';
 import { toast } from '@/components/shared/ui/toast';
 
+// The Media Library picker is heavy (the whole library surface);
+// load it only when the user opens it from this tab.
+const MediaLibraryPicker = React.lazy(() =>
+  import(
+    '@/components/pages/dedicated/create-posts/media-library-picker'
+  ).then((m) => ({ default: m.MediaLibraryPicker }))
+);
+
 const SAVE_FAILURE_MESSAGE = "Couldn't save the posting settings. Please try again.";
 const CAPTION_START_FIELD_ID = 'posting-caption-start-field';
-const GLOBAL_COMMENT_FIELD_ID = 'posting-global-comment-field';
+const FIRST_COMMENT_FIELD_ID = 'posting-first-comment-field';
 
 /** The message a failed save presents: the server's own error text
  *  when the server returned one (HTTP failure), otherwise the fixed
@@ -95,6 +111,8 @@ function saveFailureMessage(error: unknown): string {
 /* ------------------------------------------------------------------ */
 
 interface PostingSettingsFormProps {
+  subdomain: string;
+  workspaceName: string;
   initialSettings: PostingDefaults;
   isSaving: boolean;
   serverError: string | null;
@@ -106,6 +124,8 @@ interface PostingSettingsFormProps {
 }
 
 function PostingSettingsForm({
+  subdomain,
+  workspaceName,
   initialSettings,
   isSaving,
   serverError,
@@ -122,9 +142,54 @@ function PostingSettingsForm({
   });
 
   const captionStartEnabled = form.watch('captionStartEnabled');
-  const globalFirstCommentEnabled = form.watch('globalFirstCommentEnabled');
+  const firstCommentEnabled = form.watch('firstCommentEnabled');
   const captionStartText = form.watch('captionStartText');
-  const globalFirstCommentText = form.watch('globalFirstCommentText');
+  const firstCommentText = form.watch('firstCommentText');
+  const firstCommentImages = form.watch('firstCommentImages');
+  const [pickerTab, setPickerTab] = React.useState<'library' | 'device' | null>(
+    null
+  );
+
+  const poolFull = firstCommentImages.length >= FIRST_COMMENT_IMAGE_POOL_MAX;
+  const poolDisabled = !firstCommentEnabled || isSaving;
+
+  const addImages = (media: ComposerMedia[]) => {
+    const images = media.filter((item) => item.mediaType === 'image');
+    if (images.length < media.length) {
+      toast.error('Only images can be added to the comment images.');
+    }
+    const current = form.getValues('firstCommentImages');
+    const known = new Set(current.map((image) => image.mediaItemId));
+    const additions: FirstCommentImage[] = images
+      .filter((item) => !known.has(item.id))
+      .map((item) => ({
+        mediaItemId: item.id,
+        url: item.url,
+        thumbnailUrl: item.thumbnailUrl,
+      }));
+    const next = [...current, ...additions].slice(
+      0,
+      FIRST_COMMENT_IMAGE_POOL_MAX
+    );
+    if (current.length + additions.length > FIRST_COMMENT_IMAGE_POOL_MAX) {
+      toast.error(
+        `The comment images pool holds at most ${FIRST_COMMENT_IMAGE_POOL_MAX} images.`
+      );
+    }
+    form.setValue('firstCommentImages', next, { shouldDirty: true });
+    onClearServerError();
+  };
+
+  const removeImage = (mediaItemId: string) => {
+    form.setValue(
+      'firstCommentImages',
+      form
+        .getValues('firstCommentImages')
+        .filter((image) => image.mediaItemId !== mediaItemId),
+      { shouldDirty: true }
+    );
+    onClearServerError();
+  };
 
   const handleValidSubmit = async (values: PostingDefaults) => {
     const saved = await onSave(values);
@@ -136,14 +201,14 @@ function PostingSettingsForm({
   };
 
   const captionStartError = form.formState.errors.captionStartText?.message;
-  const globalCommentError =
-    form.formState.errors.globalFirstCommentText?.message;
+  const firstCommentError =
+    form.formState.errors.firstCommentText?.message;
   const summaryEntries: FormErrorSummaryEntry[] = [];
   if (submitAttempted && captionStartError) {
     summaryEntries.push({ fieldId: CAPTION_START_FIELD_ID, message: captionStartError });
   }
-  if (submitAttempted && globalCommentError) {
-    summaryEntries.push({ fieldId: GLOBAL_COMMENT_FIELD_ID, message: globalCommentError });
+  if (submitAttempted && firstCommentError) {
+    summaryEntries.push({ fieldId: FIRST_COMMENT_FIELD_ID, message: firstCommentError });
   }
   if (serverError) {
     summaryEntries.push({ message: serverError });
@@ -160,6 +225,15 @@ function PostingSettingsForm({
         className="flex w-full max-w-2xl flex-col gap-4"
       >
         <FormErrorSummary errors={summaryEntries} />
+
+        <div>
+          <h2 className="text-lg font-bold text-ink">Posting settings</h2>
+          <p className="mt-0.5 text-body text-ink-sub">
+            These settings apply to the{' '}
+            <span className="font-bold text-link">{workspaceName}</span>{' '}
+            workspace only.
+          </p>
+        </div>
 
         <section
           data-testid="posting-caption-start-card"
@@ -217,20 +291,20 @@ function PostingSettingsForm({
         </section>
 
         <section
-          data-testid="posting-global-comment-card"
-          aria-labelledby="posting-global-comment-heading"
+          data-testid="posting-first-comment-card"
+          aria-labelledby="posting-first-comment-heading"
           className="flex flex-col gap-4 rounded-md border border-line bg-panel p-6 shadow-card"
         >
           <div className="flex items-center justify-between gap-4">
             <h2
-              id="posting-global-comment-heading"
+              id="posting-first-comment-heading"
               className="text-lg font-semibold text-ink"
             >
               First comment — all posts
             </h2>
             <FormField
               control={form.control}
-              name="globalFirstCommentEnabled"
+              name="firstCommentEnabled"
               render={({ field }) => (
                 <Switch
                   checked={field.value}
@@ -239,7 +313,7 @@ function PostingSettingsForm({
                     onClearServerError();
                   }}
                   aria-label="First comment"
-                  data-testid="posting-global-comment-toggle"
+                  data-testid="posting-first-comment-toggle"
                   disabled={isSaving}
                 />
               )}
@@ -247,28 +321,113 @@ function PostingSettingsForm({
           </div>
           <FormField
             control={form.control}
-            name="globalFirstCommentText"
+            name="firstCommentText"
             render={({ field }) => (
-              <FormItem id={GLOBAL_COMMENT_FIELD_ID}>
+              <FormItem id={FIRST_COMMENT_FIELD_ID}>
                 <FormLabel>Comment text</FormLabel>
                 <FormControl>
                   <Textarea
                     {...field}
                     rows={4}
-                    maxLength={GLOBAL_FIRST_COMMENT_MAX_LENGTH}
-                    data-testid="posting-global-comment-input"
-                    disabled={!globalFirstCommentEnabled || isSaving}
+                    maxLength={FIRST_COMMENT_MAX_LENGTH}
+                    data-testid="posting-first-comment-input"
+                    disabled={!firstCommentEnabled || isSaving}
                   />
                 </FormControl>
                 <div className="flex justify-end">
                   <span className="text-metadata text-ink-sub">
-                    {`${globalFirstCommentText.length}/${GLOBAL_FIRST_COMMENT_MAX_LENGTH}`}
+                    {`${firstCommentText.length}/${FIRST_COMMENT_MAX_LENGTH}`}
                   </span>
                 </div>
-                <FormMessage data-testid="posting-global-comment-error" />
+                <FormMessage data-testid="posting-first-comment-error" />
               </FormItem>
             )}
           />
+
+          <div
+            data-testid="posting-comment-images"
+            className={poolDisabled ? 'opacity-50' : undefined}
+          >
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <span id="posting-comment-images-label" className="font-semibold text-ink">
+                Comment images
+              </span>
+              <span className="text-metadata text-ink-sub">
+                {firstCommentImages.length === 1
+                  ? '1 image selected'
+                  : `${firstCommentImages.length} images selected`}
+              </span>
+            </div>
+            <p className="mt-1 text-body text-ink-sub">
+              One image is picked at random for each post.
+            </p>
+            {firstCommentImages.length === 0 ? (
+              <div className="mt-3 rounded-md border border-dashed border-line px-4 py-6 text-center text-body text-ink-sub">
+                No images selected. The comment posts as text only.
+              </div>
+            ) : (
+              <div
+                role="group"
+                aria-labelledby="posting-comment-images-label"
+                className="mt-3 grid grid-cols-3 gap-2.5 sm:grid-cols-[repeat(auto-fill,minmax(96px,1fr))]"
+              >
+                {firstCommentImages.map((image, index) => (
+                  <div
+                    key={image.mediaItemId}
+                    className="relative aspect-square overflow-hidden rounded-md border border-line"
+                  >
+                    {/* Library thumbnail snapshot; plain img matches the
+                        media grid tiles (no next/image for user media). */}
+                    <img
+                      src={image.thumbnailUrl ?? image.url}
+                      alt=""
+                      className="h-full w-full object-cover"
+                      loading="lazy"
+                    />
+                    <button
+                      type="button"
+                      aria-label={`Remove image ${index + 1}`}
+                      data-testid="posting-comment-image-remove"
+                      disabled={poolDisabled}
+                      onClick={() => removeImage(image.mediaItemId)}
+                      className="absolute right-1.5 top-1.5 grid size-6 place-items-center rounded-full bg-black/65 text-white hover:bg-black/85 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-link disabled:pointer-events-none"
+                    >
+                      <XIcon className="size-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="mt-3 flex flex-wrap gap-2.5">
+              <Button
+                type="button"
+                variant="outline"
+                data-testid="posting-comment-images-library"
+                disabled={poolDisabled || poolFull}
+                onClick={() => setPickerTab('library')}
+                className="max-sm:flex-1"
+              >
+                <ImageIcon aria-hidden="true" />
+                Add from Media Library
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                data-testid="posting-comment-images-upload"
+                disabled={poolDisabled || poolFull}
+                onClick={() => setPickerTab('device')}
+                className="max-sm:flex-1"
+              >
+                <UploadIcon aria-hidden="true" />
+                Upload
+              </Button>
+            </div>
+            {poolFull ? (
+              <p className="mt-2 text-metadata text-ink-sub">
+                {`The pool is full (${FIRST_COMMENT_IMAGE_POOL_MAX} images). Remove one to add another.`}
+              </p>
+            ) : null}
+          </div>
         </section>
 
         <div className="flex justify-end">
@@ -282,6 +441,23 @@ function PostingSettingsForm({
           </Button>
         </div>
       </form>
+
+      {pickerTab !== null ? (
+        <React.Suspense fallback={null}>
+          <MediaLibraryPicker
+            open
+            onOpenChange={(open) => {
+              if (!open) setPickerTab(null);
+            }}
+            subdomain={subdomain}
+            pageName={workspaceName}
+            mode="multi"
+            initialTab={pickerTab}
+            onSingleAttach={(media) => addImages([media])}
+            onMultiAttach={(media) => addImages(media)}
+          />
+        </React.Suspense>
+      ) : null}
     </Form>
   );
 }
@@ -296,9 +472,9 @@ export interface PostingSettingsViewProps {
    * Settings to show before/without query data (e.g. a caller that
    * already resolved them). Inside the app the values come from the
    * posting query, hydrated server-first by the settings route.
-   * Defaults to all-off — the fresh-user value.
+   * Defaults to all-off — the blank-start value.
    */
-  initialSettings?: PostingDefaults | undefined;
+  initialSettings?: PostingSettingsResponse | undefined;
 }
 
 function PostingSettingsWithQuery({
@@ -327,7 +503,7 @@ function PostingSettingsWithQuery({
     onSuccess: (data) => {
       queryClient.setQueryData(tenant.settings.posting, data);
       void queryClient.invalidateQueries({ queryKey: tenant.settings.posting });
-      toast.success('Posting settings saved.');
+      toast.success(`Posting settings saved for ${data.workspaceName}.`);
     },
   });
 
@@ -362,6 +538,8 @@ function PostingSettingsWithQuery({
 
   return (
     <PostingSettingsForm
+      subdomain={subdomain}
+      workspaceName={postingQuery.data.workspaceName}
       initialSettings={postingQuery.data}
       isSaving={saveMutation.isPending}
       serverError={serverError}
@@ -389,14 +567,18 @@ function PostingSettingsWithQuery({
  */
 function PostingSettingsStandalone({
   subdomain,
-  initialSettings = POSTING_DEFAULTS_OFF,
+  initialSettings,
 }: Readonly<PostingSettingsViewProps>) {
-  const [settings, setSettings] = React.useState<PostingDefaults>(initialSettings);
+  const [settings, setSettings] = React.useState<PostingSettingsResponse>(
+    initialSettings ?? { ...POSTING_DEFAULTS_OFF, workspaceName: subdomain }
+  );
   const [isSaving, setIsSaving] = React.useState(false);
   const [serverError, setServerError] = React.useState<string | null>(null);
 
   return (
     <PostingSettingsForm
+      subdomain={subdomain}
+      workspaceName={settings.workspaceName}
       initialSettings={settings}
       isSaving={isSaving}
       serverError={serverError}
@@ -411,7 +593,7 @@ function PostingSettingsStandalone({
             { schema: PostingSettingsResponseSchema }
           );
           setSettings(data);
-          toast.success('Posting settings saved.');
+          toast.success(`Posting settings saved for ${data.workspaceName}.`);
           return true;
         } catch (error) {
           setServerError(saveFailureMessage(error));

@@ -8,15 +8,16 @@ import {
 import { resolveFacebookFormat } from './publishers/facebook.js';
 
 /**
- * Global posting defaults (spec 301) — the account-level caption
- * start and global first comment, applied at PUBLISH time.
+ * Per-workspace posting defaults (spec 357) — the workspace's
+ * caption start and first comment (text and/or one image picked at
+ * random from the workspace pool), applied at PUBLISH time.
  *
  * The transform runs in-memory on the stored item at the two publish
  * call sites (Schedule consumer, ADU tick) and NEVER writes back to
  * the stored caption/comment — so a post queued BEFORE the toggles
- * were turned on still picks the setting up, and a setting turned off
- * later stops applying to posts still sitting in the queue. Nothing
- * here touches enqueue, the publisher, or Publish Now.
+ * were turned on still picks the setting up, and a setting turned
+ * off later stops applying to posts still sitting in the queue.
+ * Nothing here touches enqueue, the publisher, or Publish Now.
  */
 
 /** Minimal Supabase read surface this loader needs (test-friendly). */
@@ -49,16 +50,8 @@ function effectiveCaptionStart(settings: PostingDefaults): string {
   return /\s$/.test(text) ? text : `${text} `;
 }
 
-/** Global comment with its toggle and whitespace rules applied:
- *  empty or whitespace-only text behaves as OFF; surrounding
- *  whitespace is trimmed. */
-function effectiveGlobalComment(settings: PostingDefaults): string {
-  if (!settings.globalFirstCommentEnabled) return '';
-  return settings.globalFirstCommentText.trim();
-}
-
 /**
- * Pure transform: the stored item plus the account's current
+ * Pure transform: the stored item plus the workspace's current
  * settings in, the item to publish out. The stored item is never
  * mutated — a new row object is returned only when something
  * changed; the input row is returned untouched otherwise.
@@ -67,14 +60,20 @@ function effectiveGlobalComment(settings: PostingDefaults): string {
  *   caption and the combined caption is trimmed to the 2,200-char
  *   reel cap (JS length). Feed videos, images, text and stories are
  *   never touched — the caption start is a reel feature.
- * - Global first comment: every post type except stories (the
- *   publisher already never posts a first comment on a story). When
- *   on, it takes priority over the per-post comment — the stored
+ * - First comment: every post type except stories (the publisher
+ *   already never posts a first comment on a story). When the
+ *   toggle is on and there is text and/or a non-empty image pool,
+ *   it takes priority over the per-post comment — the stored
  *   per-post comment survives on the row, it is only not published.
+ *   One pool image is picked at random (`random` is injectable for
+ *   tests) and attached as `first_comment_image_url`; text may be
+ *   empty for an image-only comment. Toggle on with neither text
+ *   nor images behaves as OFF (per-post comment stands).
  */
 export function applyPostingDefaults(
   item: DatabaseUnifiedQueueItemRow,
   settings: PostingDefaults,
+  random: () => number = Math.random,
 ): DatabaseUnifiedQueueItemRow {
   const format = resolveFacebookFormat(item);
   let caption = item.caption;
@@ -89,26 +88,45 @@ export function applyPostingDefaults(
     }
   }
   let firstComment = item.first_comment;
-  if (format !== 'story') {
-    const globalComment = effectiveGlobalComment(settings);
-    if (globalComment.length > 0) firstComment = globalComment;
+  let firstCommentImageUrl = item.first_comment_image_url ?? null;
+  if (format !== 'story' && settings.firstCommentEnabled) {
+    const text = settings.firstCommentText.trim();
+    const pool = settings.firstCommentImages;
+    if (text.length > 0 || pool.length > 0) {
+      firstComment = text.length > 0 ? text : null;
+      if (pool.length > 0) {
+        const index = Math.min(
+          pool.length - 1,
+          Math.floor(random() * pool.length),
+        );
+        firstCommentImageUrl = pool[index]?.url ?? null;
+      } else {
+        firstCommentImageUrl = null;
+      }
+    }
   }
-  if (caption === item.caption && firstComment === item.first_comment) {
+  if (
+    caption === item.caption &&
+    firstComment === item.first_comment &&
+    firstCommentImageUrl === (item.first_comment_image_url ?? null)
+  ) {
     return item;
   }
-  return { ...item, caption, first_comment: firstComment };
+  return {
+    ...item,
+    caption,
+    first_comment: firstComment,
+    first_comment_image_url: firstCommentImageUrl,
+  };
 }
 
 /**
- * Load the account's current posting defaults for a workspace.
- * The user is resolved through the workspace owner
- * (`workspaces.owner_id`) — a setting is per account, not per
- * workspace, and the publish path only ever has a workspace id.
+ * Load the workspace's current posting defaults — one read by
+ * workspace_id (spec 357; the old owner-resolution hop is gone).
  *
  * A settings-read failure NEVER blocks a post: it is logged loudly
- * and the caller publishes with the stored caption/comment. The
- * same applies to an orphan workspace (no owner row) and to a
- * missing or unparseable settings row — those are all-off.
+ * and the caller publishes with the stored caption/comment. A
+ * missing or unparseable settings row is all-off (blank start).
  */
 export async function loadPostingDefaults(
   db: PostingDefaultsDb,
@@ -116,32 +134,16 @@ export async function loadPostingDefaults(
   itemId: string,
 ): Promise<PostingDefaults> {
   try {
-    const { data: workspace, error: workspaceError } = await db
-      .from('workspaces')
-      .select('owner_id')
-      .eq('id', workspaceId)
-      .maybeSingle();
-    const ownerId = (workspace as { owner_id?: unknown } | null)?.owner_id;
-    if (
-      workspaceError ||
-      typeof ownerId !== 'string' ||
-      ownerId.length === 0
-    ) {
-      console.error(
-        `[posting-defaults] item=${itemId} cannot resolve the workspace owner for workspace ${workspaceId} (${workspaceError ? errorText(workspaceError) : 'owner row missing'}) — publishing with stored caption/comment.`,
-      );
-      return POSTING_DEFAULTS_OFF;
-    }
     const { data: row, error } = await db
-      .from('user_posting_settings')
+      .from('workspace_posting_settings')
       .select(
-        'user_id, caption_start_enabled, caption_start_text, global_first_comment_enabled, global_first_comment_text, created_at, updated_at',
+        'workspace_id, caption_start_enabled, caption_start_text, first_comment_enabled, first_comment_text, first_comment_images, created_at, updated_at',
       )
-      .eq('user_id', ownerId)
+      .eq('workspace_id', workspaceId)
       .maybeSingle();
     if (error) {
       console.error(
-        `[posting-defaults] item=${itemId} settings read failed for user ${ownerId} (${errorText(error)}) — publishing with stored caption/comment.`,
+        `[posting-defaults] item=${itemId} settings read failed for workspace ${workspaceId} (${errorText(error)}) — publishing with stored caption/comment.`,
       );
       return POSTING_DEFAULTS_OFF;
     }
@@ -156,7 +158,7 @@ export async function loadPostingDefaults(
 }
 
 /**
- * The one call the publish sites make: load the account's current
+ * The one call the publish sites make: load the workspace's current
  * settings, apply them in-memory to the item, return the item to
  * publish. A transform failure of any kind never blocks the post —
  * it is logged loudly and the stored item is published as-is.
@@ -165,10 +167,11 @@ export async function withPostingDefaults(
   db: PostingDefaultsDb,
   item: DatabaseUnifiedQueueItemRow,
   workspaceId: string,
+  random: () => number = Math.random,
 ): Promise<DatabaseUnifiedQueueItemRow> {
   try {
     const settings = await loadPostingDefaults(db, workspaceId, item.id);
-    return applyPostingDefaults(item, settings);
+    return applyPostingDefaults(item, settings, random);
   } catch (err) {
     console.error(
       `[posting-defaults] item=${item.id} posting-defaults transform threw (${errorText(err)}) — publishing with stored caption/comment.`,

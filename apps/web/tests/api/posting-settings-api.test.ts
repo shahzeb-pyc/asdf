@@ -9,16 +9,32 @@ const TEST_SECRET = 'test-secret-that-is-at-least-32-chars-long!!';
 const TEST_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
 type SettingsRow = {
-  user_id: string;
+  workspace_id: string;
   caption_start_enabled: boolean;
   caption_start_text: string;
-  global_first_comment_enabled: boolean;
-  global_first_comment_text: string;
+  first_comment_enabled: boolean;
+  first_comment_text: string;
+  first_comment_images: Array<{
+    media_item_id: string;
+    url: string;
+    thumbnail_url: string | null;
+  }>;
   created_at: string;
   updated_at: string;
 };
 
-/** In-memory `user_posting_settings` table behind the supabase stub. */
+const WORKSPACE_A = '22222222-2222-4222-a222-222222222222';
+const WORKSPACE_B = '33333333-3333-4333-a333-333333333333';
+const OWNER_ID = '11111111-1111-4111-a111-111111111111';
+const IMAGE_ID = '44444444-4444-4444-a444-444444444444';
+const VIDEO_ID = '55555555-5555-4555-a555-555555555555';
+const FOREIGN_IMAGE_ID = '66666666-6666-4666-a666-666666666666';
+
+/**
+ * In-memory tables behind the supabase stub: two workspaces owned by
+ * the same user (acme, other-brand), the per-workspace settings
+ * store, and Media Library rows for pool validation.
+ */
 function makeSupabase(
   store: Map<string, SettingsRow>,
   opts: {
@@ -27,30 +43,100 @@ function makeSupabase(
     upsertThrows?: Error | null;
   } = {},
 ) {
-  return {
-    from: vi.fn((table: string) => {
-      if (table !== 'user_posting_settings') return {};
-      return {
-        select: () => ({
-          eq: (_column: string, userId: string) => ({
-            maybeSingle: vi.fn(async () => ({
-              data: opts.fetchError ? null : (store.get(userId) ?? null),
-              error: opts.fetchError ?? null,
-            })),
-          }),
-        }),
-        upsert: vi.fn(async (values: SettingsRow) => {
-          if (opts.upsertThrows) throw opts.upsertThrows;
-          if (opts.upsertError) return { error: opts.upsertError };
-          store.set(values.user_id, { ...values });
-          return { error: null };
-        }),
-      };
-    }),
-  };
+  const workspaces = [
+    { id: WORKSPACE_A, name: 'Acme Media', subdomain: 'acme', owner_id: OWNER_ID },
+    {
+      id: WORKSPACE_B,
+      name: 'Other Brand',
+      subdomain: 'other-brand',
+      owner_id: OWNER_ID,
+    },
+  ];
+  const mediaItems = [
+    {
+      id: IMAGE_ID,
+      workspace_id: WORKSPACE_A,
+      media_type: 'image',
+      url: 'https://media.example.com/real.jpg',
+      thumbnail_url: 'https://media.example.com/real-thumb.jpg',
+    },
+    {
+      id: VIDEO_ID,
+      workspace_id: WORKSPACE_A,
+      media_type: 'video',
+      url: 'https://media.example.com/clip.mp4',
+      thumbnail_url: null,
+    },
+    {
+      id: FOREIGN_IMAGE_ID,
+      workspace_id: WORKSPACE_B,
+      media_type: 'image',
+      url: 'https://media.example.com/foreign.jpg',
+      thumbnail_url: null,
+    },
+  ];
+
+  function chain(table: string) {
+    const filters: Array<[string, unknown]> = [];
+    let inFilter: [string, unknown[]] | null = null;
+    const builder: Record<string, unknown> = {};
+    builder.select = () => builder;
+    builder.eq = (column: string, value: unknown) => {
+      filters.push([column, value]);
+      return builder;
+    };
+    builder.in = (column: string, values: unknown[]) => {
+      inFilter = [column, values];
+      return builder;
+    };
+    const matches = (row: Record<string, unknown>) =>
+      filters.every(([column, value]) => row[column] === value) &&
+      (inFilter === null || inFilter[1].includes(row[inFilter[0]]));
+    builder.maybeSingle = vi.fn(async () => {
+      if (table === 'workspaces') {
+        return {
+          data: workspaces.find((row) => matches(row)) ?? null,
+          error: null,
+        };
+      }
+      if (table === 'workspace_posting_settings') {
+        if (opts.fetchError) return { data: null, error: opts.fetchError };
+        const workspaceId = filters.find(
+          ([column]) => column === 'workspace_id'
+        )?.[1] as string;
+        return { data: store.get(workspaceId) ?? null, error: null };
+      }
+      return { data: null, error: null };
+    });
+    builder.then = (
+      resolve: (value: { data: unknown; error: null }) => void
+    ) => {
+      if (table === 'media_items') {
+        resolve({
+          data: mediaItems.filter((row) => matches(row)),
+          error: null,
+        });
+        return;
+      }
+      resolve({ data: null, error: null });
+    };
+    builder.upsert = vi.fn(async (values: SettingsRow) => {
+      if (opts.upsertThrows) throw opts.upsertThrows;
+      if (opts.upsertError) return { error: opts.upsertError };
+      // DB defaults fill the timestamps the upsert omits.
+      store.set(values.workspace_id, {
+        created_at: '2026-12-20T00:00:00.000Z',
+        ...values,
+      });
+      return { error: null };
+    });
+    return builder;
+  }
+
+  return { from: vi.fn((table: string) => chain(table)) };
 }
 
-describe('Posting Settings API Routes (spec 301)', () => {
+describe('Posting Settings API Routes (spec 357)', () => {
   const userId = '11111111-1111-4111-a111-111111111111';
   const otherUserId = '99999999-9999-4999-a999-999999999999';
   const subdomain = 'acme';
@@ -139,7 +225,7 @@ describe('Posting Settings API Routes (spec 301)', () => {
       expect(res.status).toBe(403);
     });
 
-    it('returns all-off for a fresh user with no row', async () => {
+    it('returns all-off for a workspace with no row (blank start)', async () => {
       const res = await getPosting(request('GET', subdomain, validSessionCookie), {
         params: Promise.resolve({ subdomain }),
       });
@@ -147,18 +233,21 @@ describe('Posting Settings API Routes (spec 301)', () => {
       expect(await res.json()).toEqual({
         captionStartEnabled: false,
         captionStartText: '',
-        globalFirstCommentEnabled: false,
-        globalFirstCommentText: '',
+        firstCommentEnabled: false,
+        firstCommentText: '',
+        firstCommentImages: [],
+        workspaceName: 'Acme Media',
       });
     });
 
-    it('never returns a second user’s settings', async () => {
-      store.set(otherUserId, {
-        user_id: otherUserId,
+    it('never returns another workspace’s settings', async () => {
+      store.set(WORKSPACE_B, {
+        workspace_id: WORKSPACE_B,
         caption_start_enabled: true,
         caption_start_text: 'Follow for more',
-        global_first_comment_enabled: true,
-        global_first_comment_text: 'Nice one!',
+        first_comment_enabled: true,
+        first_comment_text: 'Nice one!',
+        first_comment_images: [],
         created_at: '2026-12-08T00:00:00.000Z',
         updated_at: '2026-12-08T00:00:00.000Z',
       });
@@ -169,8 +258,10 @@ describe('Posting Settings API Routes (spec 301)', () => {
       expect(await res.json()).toEqual({
         captionStartEnabled: false,
         captionStartText: '',
-        globalFirstCommentEnabled: false,
-        globalFirstCommentText: '',
+        firstCommentEnabled: false,
+        firstCommentText: '',
+        firstCommentImages: [],
+        workspaceName: 'Acme Media',
       });
     });
 
@@ -201,13 +292,14 @@ describe('Posting Settings API Routes (spec 301)', () => {
     });
 
     it('returns 500 when the stored row is corrupt (fails validation)', async () => {
-      store.set(userId, {
-        user_id: userId,
+      store.set(WORKSPACE_A, {
+        workspace_id: WORKSPACE_A,
         caption_start_enabled: true,
         // Corrupt: a number where the schema requires text.
         caption_start_text: 123 as unknown as string,
-        global_first_comment_enabled: false,
-        global_first_comment_text: '',
+        first_comment_enabled: false,
+        first_comment_text: '',
+        first_comment_images: [],
         created_at: '2026-12-08T00:00:00.000Z',
         updated_at: '2026-12-08T00:00:00.000Z',
       });
@@ -222,9 +314,11 @@ describe('Posting Settings API Routes (spec 301)', () => {
     const values = {
       captionStartEnabled: true,
       captionStartText: 'Follow for more',
-      globalFirstCommentEnabled: true,
-      globalFirstCommentText: 'Nice one!',
+      firstCommentEnabled: true,
+      firstCommentText: 'Nice one!',
+      firstCommentImages: [],
     };
+    const savedValues = { ...values, workspaceName: 'Acme Media' };
 
     it('returns 401 when request lacks authentication session', async () => {
       const res = await savePosting(request('PUT', subdomain, undefined, values), {
@@ -309,45 +403,61 @@ describe('Posting Settings API Routes (spec 301)', () => {
       expect(res.status).toBe(400);
     });
 
-    it('saves and returns the values, and a second workspace of the same user reads the same values', async () => {
+    it('saves in one workspace; a second workspace of the same user stays blank (isolation)', async () => {
       const putRes = await savePosting(
         request('PUT', subdomain, validSessionCookie, values),
         { params: Promise.resolve({ subdomain }) },
       );
       expect(putRes.status).toBe(200);
-      expect(await putRes.json()).toEqual(values);
+      expect(await putRes.json()).toEqual(savedValues);
 
-      // The setting is account-level: the same user on a second
-      // workspace reads the same row.
+      // Per-workspace model: the same user's second workspace has
+      // its own row — still blank. (On the old account-level model
+      // this read returned the saved values.)
       const secondWorkspaceCookie = await mintSession(userId, otherSubdomain);
       const getRes = await getPosting(
         request('GET', otherSubdomain, secondWorkspaceCookie),
         { params: Promise.resolve({ subdomain: otherSubdomain }) },
       );
       expect(getRes.status).toBe(200);
-      expect(await getRes.json()).toEqual(values);
+      expect(await getRes.json()).toEqual({
+        captionStartEnabled: false,
+        captionStartText: '',
+        firstCommentEnabled: false,
+        firstCommentText: '',
+        firstCommentImages: [],
+        workspaceName: 'Other Brand',
+      });
+
+      // And the first workspace reads its saved values back.
+      const firstGet = await getPosting(
+        request('GET', subdomain, validSessionCookie),
+        { params: Promise.resolve({ subdomain }) },
+      );
+      expect(await firstGet.json()).toEqual(savedValues);
     });
 
-    it('a second user’s save never overwrites the first user’s row', async () => {
+    it('a second user cannot save into the first user’s workspace', async () => {
       await savePosting(request('PUT', subdomain, validSessionCookie, values), {
         params: Promise.resolve({ subdomain }),
       });
       const otherValues = {
         captionStartEnabled: false,
         captionStartText: '',
-        globalFirstCommentEnabled: true,
-        globalFirstCommentText: 'Other comment',
+        firstCommentEnabled: true,
+        firstCommentText: 'Other comment',
+        firstCommentImages: [],
       };
       const putRes = await savePosting(
         request('PUT', subdomain, otherUserSessionCookie, otherValues),
         { params: Promise.resolve({ subdomain }) },
       );
-      expect(putRes.status).toBe(200);
+      expect(putRes.status).toBe(404);
 
       const getRes = await getPosting(request('GET', subdomain, validSessionCookie), {
         params: Promise.resolve({ subdomain }),
       });
-      expect(await getRes.json()).toEqual(values);
+      expect(await getRes.json()).toEqual(savedValues);
     });
 
     it('saving with a toggle OFF keeps the stored text (byte-identical round-trip)', async () => {
@@ -357,15 +467,105 @@ describe('Posting Settings API Routes (spec 301)', () => {
       const offValues = {
         captionStartEnabled: false,
         captionStartText: 'Follow for more',
-        globalFirstCommentEnabled: false,
-        globalFirstCommentText: 'Nice one!',
+        firstCommentEnabled: false,
+        firstCommentText: 'Nice one!',
+        firstCommentImages: [],
       };
       const putRes = await savePosting(
         request('PUT', subdomain, validSessionCookie, offValues),
         { params: Promise.resolve({ subdomain }) },
       );
       expect(putRes.status).toBe(200);
-      expect(await putRes.json()).toEqual(offValues);
+      expect(await putRes.json()).toEqual({
+        ...offValues,
+        workspaceName: 'Acme Media',
+      });
+    });
+
+    it('saves a pool image with the library URL snapshot, ignoring client-sent URLs', async () => {
+      const putRes = await savePosting(
+        request('PUT', subdomain, validSessionCookie, {
+          ...values,
+          firstCommentImages: [
+            {
+              mediaItemId: IMAGE_ID,
+              url: 'https://evil.example.com/fake.jpg',
+              thumbnailUrl: null,
+            },
+          ],
+        }),
+        { params: Promise.resolve({ subdomain }) },
+      );
+      expect(putRes.status).toBe(200);
+      expect(await putRes.json()).toEqual({
+        ...values,
+        firstCommentImages: [
+          {
+            mediaItemId: IMAGE_ID,
+            url: 'https://media.example.com/real.jpg',
+            thumbnailUrl: 'https://media.example.com/real-thumb.jpg',
+          },
+        ],
+        workspaceName: 'Acme Media',
+      });
+      expect(store.get(WORKSPACE_A)?.first_comment_images).toEqual([
+        {
+          media_item_id: IMAGE_ID,
+          url: 'https://media.example.com/real.jpg',
+          thumbnail_url: 'https://media.example.com/real-thumb.jpg',
+        },
+      ]);
+    });
+
+    it('rejects a pool image from another workspace (400, nothing saved)', async () => {
+      const putRes = await savePosting(
+        request('PUT', subdomain, validSessionCookie, {
+          ...values,
+          firstCommentImages: [
+            {
+              mediaItemId: FOREIGN_IMAGE_ID,
+              url: 'https://media.example.com/foreign.jpg',
+              thumbnailUrl: null,
+            },
+          ],
+        }),
+        { params: Promise.resolve({ subdomain }) },
+      );
+      expect(putRes.status).toBe(400);
+      expect(store.has(WORKSPACE_A)).toBe(false);
+    });
+
+    it('rejects a video in the pool (400)', async () => {
+      const putRes = await savePosting(
+        request('PUT', subdomain, validSessionCookie, {
+          ...values,
+          firstCommentImages: [
+            {
+              mediaItemId: VIDEO_ID,
+              url: 'https://media.example.com/clip.mp4',
+              thumbnailUrl: null,
+            },
+          ],
+        }),
+        { params: Promise.resolve({ subdomain }) },
+      );
+      expect(putRes.status).toBe(400);
+    });
+
+    it('rejects duplicate pool images (400)', async () => {
+      const image = {
+        mediaItemId: IMAGE_ID,
+        url: 'https://media.example.com/real.jpg',
+        thumbnailUrl: null,
+      };
+      const putRes = await savePosting(
+        request('PUT', subdomain, validSessionCookie, {
+          ...values,
+          firstCommentImages: [image, image],
+        }),
+        { params: Promise.resolve({ subdomain }) },
+      );
+      expect(putRes.status).toBe(400);
     });
   });
 });

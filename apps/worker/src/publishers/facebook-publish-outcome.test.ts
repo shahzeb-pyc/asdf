@@ -500,3 +500,120 @@ describe('FacebookPublisher AI content label (spec 293)', () => {
     expect(outcome.targetAccountStatus).toBeUndefined();
   });
 });
+
+describe('FacebookPublisher first-comment image (spec 357)', () => {
+  type CommentCall = {
+    postId: string;
+    message?: string | undefined;
+    attachmentUrl?: string | undefined;
+  };
+
+  function commentClient(
+    behaviour: (call: CommentCall, index: number) => Promise<{ commentId: string }>
+  ): { client: IFacebookPublishClient; commentCalls: CommentCall[] } {
+    const commentCalls: CommentCall[] = [];
+    const client = {
+      publishPhoto: async () => ({ postId: 'post-1' }),
+      postComment: async (params: CommentCall & { accessToken: string }) => {
+        const call: CommentCall = {
+          postId: params.postId,
+          message: params.message,
+          attachmentUrl: params.attachmentUrl,
+        };
+        commentCalls.push(call);
+        return behaviour(call, commentCalls.length - 1);
+      },
+    } as unknown as IFacebookPublishClient;
+    return { client, commentCalls };
+  }
+
+  const imageItem = (overrides: Partial<DatabaseUnifiedQueueItemRow> = {}) =>
+    queueItem({
+      kind: 'image',
+      platform_format: null,
+      media_url: 'https://media.test/photo.jpg',
+      first_comment: 'Link: https://example.com/offer',
+      first_comment_image_url: 'https://media.test/comment.jpg',
+      ...overrides,
+    });
+
+  it('sends text and image together in one comment', async () => {
+    const { client, commentCalls } = commentClient(async () => ({
+      commentId: 'comment-1',
+    }));
+    const outcome = await new FacebookPublisher(client).publish(
+      imageItem(),
+      destination(),
+      { accessToken: 'user-token', destinationToken: 'page-token' }
+    );
+    expect(outcome.status).toBe('published');
+    expect(outcome.externalCommentId).toBe('comment-1');
+    expect(commentCalls).toEqual([
+      {
+        postId: 'post-1',
+        message: 'Link: https://example.com/offer',
+        attachmentUrl: 'https://media.test/comment.jpg',
+      },
+    ]);
+    expect(outcome.commentWarning).toBeUndefined();
+  });
+
+  it('posts an image-only comment when there is no text', async () => {
+    const { client, commentCalls } = commentClient(async () => ({
+      commentId: 'comment-1',
+    }));
+    const outcome = await new FacebookPublisher(client).publish(
+      imageItem({ first_comment: null }),
+      destination(),
+      { accessToken: 'user-token', destinationToken: 'page-token' }
+    );
+    expect(outcome.status).toBe('published');
+    expect(commentCalls).toEqual([
+      {
+        postId: 'post-1',
+        message: undefined,
+        attachmentUrl: 'https://media.test/comment.jpg',
+      },
+    ]);
+  });
+
+  it('image failure after retries falls back to one text-only comment, with warning', async () => {
+    const { client, commentCalls } = commentClient(async (call) => {
+      if (call.attachmentUrl) {
+        throw new FacebookGraphError('attachment fetch failed');
+      }
+      return { commentId: 'comment-text' };
+    });
+    const outcome = await new FacebookPublisher(client).publish(
+      imageItem(),
+      destination(),
+      { accessToken: 'user-token', destinationToken: 'page-token' }
+    );
+    expect(outcome.status).toBe('published');
+    expect(outcome.externalCommentId).toBe('comment-text');
+    // 3 image attempts, then exactly one text-only fallback.
+    expect(commentCalls).toHaveLength(4);
+    expect(commentCalls.slice(0, 3).every((c) => c.attachmentUrl)).toBe(true);
+    expect(commentCalls[3]).toEqual({
+      postId: 'post-1',
+      message: 'Link: https://example.com/offer',
+      attachmentUrl: undefined,
+    });
+    expect(outcome.commentWarning).toContain('comment image failed');
+  });
+
+  it('image-only failure settles published-with-warning, no fallback without text', async () => {
+    const { client, commentCalls } = commentClient(async () => {
+      throw new FacebookGraphError('attachment fetch failed');
+    });
+    const outcome = await new FacebookPublisher(client).publish(
+      imageItem({ first_comment: null }),
+      destination(),
+      { accessToken: 'user-token', destinationToken: 'page-token' }
+    );
+    expect(outcome.status).toBe('published');
+    expect(outcome.externalCommentId).toBeUndefined();
+    expect(commentCalls).toHaveLength(3);
+    expect(outcome.commentWarning).toContain('first comment failed');
+  });
+});

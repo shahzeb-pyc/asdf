@@ -3,14 +3,19 @@ import { PostingDefaultsSchema, type PostingDefaults } from '@fbuploadpro/contra
 import { CredentialsStatusSchema } from './common';
 
 /**
- * Spec 301: the global posting-defaults payload is the contracts
- * `PostingDefaults` shape itself — the route returns the four values
- * directly (no wrapper), and the save request is the same shape.
- * The all-off value (`POSTING_DEFAULTS_OFF`, from contracts) is the
- * fresh-user / no-row default.
+ * Spec 357: the per-workspace posting-defaults payload is the
+ * contracts `PostingDefaults` shape plus the name of the workspace
+ * being edited (the Posting tab heading names it). The save request
+ * is the `PostingDefaults` shape alone. The all-off value
+ * (`POSTING_DEFAULTS_OFF`, from contracts) is the no-row default —
+ * every workspace starts blank.
  */
-export const PostingSettingsResponseSchema = PostingDefaultsSchema;
-export type PostingSettingsResponse = PostingDefaults;
+export const PostingSettingsResponseSchema = PostingDefaultsSchema.extend({
+  workspaceName: z.string(),
+});
+export type PostingSettingsResponse = PostingDefaults & {
+  workspaceName: string;
+};
 
 /**
  * Settings resources (BYOC / per-platform app details).

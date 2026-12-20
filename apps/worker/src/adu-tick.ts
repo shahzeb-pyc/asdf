@@ -1317,7 +1317,7 @@ export async function runAduTick(options: {
     } as unknown as DatabaseUnifiedQueueItemRow;
     // Spec 301: the same publish-time posting defaults as Schedule —
     // ADU items are built fresh each tick with first_comment null, so
-    // the global comment and the reel caption start land here. The
+    // the first comment (text/image pool) and reel caption start land here. The
     // transform is in-memory only; nothing is written back to the job
     // or the reel row. A settings-read failure never blocks the post.
     const effectiveItem =

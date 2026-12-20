@@ -3,21 +3,23 @@ import { encryptToken } from '@fbuploadpro/contracts';
 import { handlePublishBatch } from './consumers.js';
 
 /**
- * Spec 301 — the publish-time wiring in the Schedule consumer.
+ * Spec 357 — the publish-time wiring in the Schedule consumer.
  *
  * 6. Queued-before-change: the item was stored while the settings
- *    were OFF, the settings row now says ON — the publisher must
- *    receive the transformed item (caption start + global comment),
- *    and the stored queue row must NOT be rewritten (the transform
- *    is in-memory only; it must fail if it ever moves to enqueue).
+ *    were OFF, the workspace settings row now says ON — the
+ *    publisher must receive the transformed item (caption start +
+ *    first comment + pool image), and the stored queue row must NOT
+ *    be rewritten (the transform is in-memory only; it must fail if
+ *    it ever moves to enqueue).
  * 7. Settings-read failure: the post still publishes with its stored
  *    caption/comment, and the failure is logged loudly.
- * 8. Orphan workspace (no owner row): the post still publishes with
- *    its stored values, and the failure is logged loudly.
+ * 8. Isolation: another workspace's settings row never applies to
+ *    this workspace's post (per-workspace model; fails on the old
+ *    account-level read).
  *
  * Modelled on consumers-fallback.test.ts (same row factory, same
  * chain/rpc stubs), with a column-aware maybeSingle so the
- * `user_posting_settings` read matches on `user_id`, not `id`.
+ * `workspace_posting_settings` read matches on `workspace_id`.
  */
 
 const MASTER_KEY = 'a'.repeat(64);
@@ -125,7 +127,7 @@ function makeDb(
     destinations: rows.destinations,
     social_accounts: rows.social_accounts,
     workspaces: workspaceRow,
-    user_posting_settings: settingsRow,
+    workspace_posting_settings: settingsRow,
   };
   const chain = (table: string) => {
     // Plain record, as in consumers-fallback.test.ts: the builder's
@@ -143,11 +145,11 @@ function makeDb(
     };
     b.neq = () => b;
     b.maybeSingle = async () => {
-      if (table === 'user_posting_settings' && settingsError) {
+      if (table === 'workspace_posting_settings' && settingsError) {
         return { data: null, error: settingsError };
       }
       const row = byTable[table];
-      const wanted = eqColumn === 'user_id' ? (row as { user_id?: unknown } | null)?.user_id : (row as { id?: unknown } | null)?.id;
+      const wanted = eqColumn === 'workspace_id' ? (row as { workspace_id?: unknown } | null)?.workspace_id : (row as { id?: unknown } | null)?.id;
       return { data: row && wanted === eqValue ? row : null, error: null };
     };
     b.upsert = async () => ({ error: null });
@@ -225,16 +227,23 @@ function makeBatch() {
 }
 
 const SETTINGS_ON: Row = {
-  user_id: USER_ID,
+  workspace_id: WORKSPACE_ID,
   caption_start_enabled: true,
   caption_start_text: 'Follow for more',
-  global_first_comment_enabled: true,
-  global_first_comment_text: 'Nice one!',
+  first_comment_enabled: true,
+  first_comment_text: 'Nice one!',
+  first_comment_images: [
+    {
+      media_item_id: '66666666-6666-4666-8666-666666666666',
+      url: 'https://media.example.com/comment.jpg',
+      thumbnail_url: null,
+    },
+  ],
   created_at: '2026-12-08T00:00:00.000Z',
   updated_at: '2026-12-08T00:00:00.000Z',
 };
 
-describe('spec 301 posting defaults in handlePublishBatch', () => {
+describe('spec 357 posting defaults in handlePublishBatch', () => {
   it('6. queued-before-change: publisher receives the transformed item; the stored row is never rewritten', async () => {
     const rows = await makeRows();
     const { db, updates, settles } = makeDb(rows, { settingsRow: SETTINGS_ON });
@@ -255,6 +264,9 @@ describe('spec 301 posting defaults in handlePublishBatch', () => {
     const publishedItem = publish.mock.calls[0][0] as Row;
     expect(publishedItem.caption).toBe('Follow for more Original caption');
     expect(publishedItem.first_comment).toBe('Nice one!');
+    expect(publishedItem.first_comment_image_url).toBe(
+      'https://media.example.com/comment.jpg'
+    );
     // The transform is in-memory only: no update ever writes the
     // transformed caption/comment back to the stored queue row (or
     // the settings row). The consumer's own persist step still
@@ -265,7 +277,7 @@ describe('spec 301 posting defaults in handlePublishBatch', () => {
         'caption' in u.values || 'first_comment' in u.values,
     );
     expect(captionTouching).toEqual([]);
-    expect(updates.filter((u) => u.table === 'user_posting_settings')).toEqual([]);
+    expect(updates.filter((u) => u.table === 'workspace_posting_settings')).toEqual([]);
     expect(settles.length).toBe(1);
     expect(ack).toHaveBeenCalled();
   });
@@ -306,11 +318,16 @@ describe('spec 301 posting defaults in handlePublishBatch', () => {
     }
   });
 
-  it('8. orphan workspace (no owner row): the post still publishes with stored values, and the failure is logged loudly', async () => {
+  it('8. isolation: another workspace\'s settings row never applies to this post', async () => {
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       const rows = await makeRows();
-      const { db, settles } = makeDb(rows, { workspaceRow: null });
+      const { db, settles } = makeDb(rows, {
+        settingsRow: {
+          ...SETTINGS_ON,
+          workspace_id: '99999999-9999-4999-8999-999999999999',
+        },
+      });
       const publish = vi
         .fn()
         .mockResolvedValue({ status: 'published', externalPostId: 'fb_123' });
@@ -328,13 +345,14 @@ describe('spec 301 posting defaults in handlePublishBatch', () => {
       const publishedItem = publish.mock.calls[0][0] as Row;
       expect(publishedItem.caption).toBe('Original caption');
       expect(publishedItem.first_comment).toBe('per-post comment');
+      expect(publishedItem.first_comment_image_url ?? null).toBeNull();
       expect(settles.length).toBe(1);
       expect(ack).toHaveBeenCalled();
       expect(
         consoleSpy.mock.calls.some((call) =>
           String(call[0]).includes('[posting-defaults]'),
         ),
-      ).toBe(true);
+      ).toBe(false);
     } finally {
       consoleSpy.mockRestore();
     }

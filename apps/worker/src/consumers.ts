@@ -1049,8 +1049,8 @@ async function processPublishMessage(
     tokenExpiresAt: account.token_expires_at ?? null,
   };
 
-  // Spec 301: account-level posting defaults (caption start + global
-  // first comment) apply at publish time, so posts already queued pick
+  // Spec 357: per-workspace posting defaults (caption start + first
+  // comment with image pool) apply at publish time, so posts already queued pick
   // up a setting changed after queueing. Facebook only; other
   // platforms publish their stored item unchanged. The transform runs
   // once, on the stored item, before the first publish call — the BG5
