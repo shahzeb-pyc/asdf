@@ -154,7 +154,7 @@ test.describe('Settings Posting tab (spec 357)', () => {
 
     await page.getByRole('button', { name: 'Remove caption text 1' }).click();
     await page.getByRole('button', { name: 'Add another' }).nth(1).click();
-    await page.getByLabel('Comment text 3').fill('Questions below');
+    await page.getByTestId('posting-comment-texts-input-2').fill('Questions below');
     await page.getByRole('button', { name: 'Remove image 1' }).click();
     await expect(page.getByText('1 image selected')).toBeVisible();
 
