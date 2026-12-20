@@ -31,7 +31,9 @@ describe('FB_PAGE_STATUS_LABELS — spec 155', () => {
     expect(FB_PAGE_STATUS_LABELS.missing_page_access).toBe('Missing page access');
     expect(FB_PAGE_STATUS_LABELS.missing_permission).toBe('Missing permission');
     expect(FB_PAGE_STATUS_LABELS.check_developer_app).toBe('Check developer app');
-    expect(FB_PAGE_STATUS_LABELS.account_suspended).toBe('Account suspended');
+    expect(FB_PAGE_STATUS_LABELS.page_restricted).toBe('Page restricted');
+    // Legacy rows render with the corrected label (spec 356).
+    expect(FB_PAGE_STATUS_LABELS.account_suspended).toBe('Page restricted');
     expect(FB_PAGE_STATUS_LABELS['2fa_required_on_BM']).toBe('BM 2FA required');
   });
 
@@ -44,6 +46,7 @@ describe('FB_PAGE_STATUS_LABELS — spec 155', () => {
       'missing_page_access',
       'missing_permission',
       'check_developer_app',
+      'page_restricted',
       'account_suspended',
       '2fa_required_on_BM',
     ] as const) {
@@ -211,7 +214,6 @@ describe('getFacebookPageStatusAlert mirrors wording — spec 155', () => {
       'missing_page_access',
       'missing_permission',
       'check_developer_app',
-      'account_suspended',
       '2fa_required_on_BM',
     ] as const) {
       const alert = getFacebookPageStatusAlert(status, 'mirrors');
@@ -319,5 +321,50 @@ describe('MIRROR_FB_STATUS_FILTER_TO_VALUE — spec 155', () => {
     expect(MIRROR_FB_STATUS_FILTER_TO_VALUE['Missing Permission']).toBe(
       'missing_permission'
     );
+  });
+});
+
+describe('page restricted — spec 356', () => {
+  it('banner carries the approved exact copy; legacy account_suspended renders the same', () => {
+    for (const status of ['page_restricted', 'account_suspended'] as const) {
+      const alert = getFacebookPageStatusAlert(status);
+      expect(alert?.title).toBe('Facebook Page Restricted');
+      expect(alert?.description).toBe(
+        "Facebook has temporarily limited this page's access for security reasons. Posting resumes on its own once the restriction lifts, usually within a few days."
+      );
+      expect(alert?.action).toBeNull();
+    }
+  });
+
+  it('filter label maps to page_restricted on both surfaces', () => {
+    expect(FB_PAGE_STATUS_FILTER_TO_WIRE['Page Restricted']).toBe('page_restricted');
+    expect(MIRROR_FB_STATUS_FILTER_TO_VALUE['Page Restricted']).toBe('page_restricted');
+  });
+
+  it('marker round-trips page_restricted', () => {
+    expect(destinationFbStatusMarker('page_restricted')).toBe('page_restricted');
+    expect(mirrorFbStatusFromPageStatus('page_restricted')).toBe('page_restricted');
+    expect(pageStatusFromMirrorFbStatus('page_restricted')).toBe('page_restricted');
+    expect(MIRROR_FB_STATUS_LABELS.page_restricted).toBe('Page restricted');
+  });
+
+  it('a page-restricted mirror auto-recovers in display after the 3-day window', () => {
+    const now = new Date('2026-12-20T12:00:00Z');
+    expect(
+      resolveMirrorDisplayStatus({
+        status: 'error',
+        fbStatus: 'page_restricted',
+        fbRateLimitedAt: '2026-12-19T12:00:00Z',
+        now,
+      })
+    ).toBe('page_restricted');
+    expect(
+      resolveMirrorDisplayStatus({
+        status: 'error',
+        fbStatus: 'page_restricted',
+        fbRateLimitedAt: '2026-12-16T12:00:00Z',
+        now,
+      })
+    ).toBe('active');
   });
 });
