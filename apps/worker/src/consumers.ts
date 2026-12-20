@@ -21,7 +21,11 @@ import {
   type PublisherRegistry,
   type SettleQueueItemOutcomeUnifiedArgs,
 } from '@fbuploadpro/contracts';
-import { captureWorkerError, type PostHogEnv } from './analytics.js';
+import {
+  captureWorkerError,
+  captureWorkerEvent,
+  type PostHogEnv,
+} from './analytics.js';
 import { recordHeartbeat } from './heartbeat.js';
 import type { PublishQueueMessage } from './claimer.js';
 import {
@@ -73,6 +77,9 @@ import { withPostingDefaults } from './posting-defaults.js';
 // Spec 139 publish-safety defences layered on top of that contract:
 //   - Idempotency: an item already carrying `external_post_id` is
 //     settled `published` from the stored ids, never re-published.
+//     Spec 354 adds durable attempt ownership (`begin_publish_attempt`)
+//     so concurrent duplicates and unknown-outcome redeliveries can
+//     never publish a second post at the raised heavy concurrency.
 //   - Readiness: destination/account state is re-read before every
 //     publish; a destination no longer claimable, or a non-active
 //     account, defers the item back to `queued`.
@@ -90,6 +97,18 @@ export const DEFAULT_RETRY_DELAY_SECONDS = 300;
 
 /** Error code settled onto items that exhaust queue retries into a DLQ. */
 export const DLQ_ERROR_CODE = 'queue_dlq_exhausted';
+
+/**
+ * Spec 354: oldest-message age (ms) above which a publish batch is a
+ * backlog, not normal flow. At the sized rate (700/min) a 60 s wait
+ * means roughly 700+ items are queued ahead of this batch — the queue
+ * is backing up beyond the sized rate and must be loud (console.error
+ * + PostHog `publish_queue_backlog`), never silent.
+ */
+export const PUBLISH_BACKLOG_AGE_MS = 60_000;
+
+/** PostHog event fired when a publish batch waited past the backlog age. */
+export const PUBLISH_BACKLOG_EVENT = 'publish_queue_backlog';
 
 /**
  * Deferral error codes (spec 139): a claimed item whose destination or
@@ -829,6 +848,65 @@ export async function mapWithBoundedConcurrency<T, R>(
 
 type ProcessResult = 'settled' | 'skipped';
 
+/** Result of the spec 354 `begin_publish_attempt` RPC. */
+export type BeginPublishAttemptResult =
+  | 'acquired'
+  | 'attempt_unknown'
+  | 'already_published'
+  | 'not_publishing';
+
+/**
+ * Spec 354 — durable publish-attempt ownership, acquired immediately
+ * before the platform publish call. The pre-354 guards were sequential
+ * only (status check, stored external_post_id, conditional settle):
+ * two consumers delivered the same item concurrently could both load
+ * `publishing` with no post id and both publish, and a consumer dying
+ * after Graph success but before persist/settle left an unknown
+ * outcome that recovery blindly requeued. At the spec 354 heavy
+ * concurrency (40 invocations) both windows are materially more
+ * likely, so ownership is now a row-locked RPC stamp
+ * (`publish_attempt_id` / `publish_attempt_started_at`):
+ *   - `acquired`: this consumer owns the attempt; publish.
+ *   - `attempt_unknown`: another attempt already started and may have
+ *     reached the platform — NEVER republish. The item stays
+ *     `publishing`; recovery terminally fails it loud
+ *     (`publish_outcome_unknown`) or the DLQ settles it. Exactly one
+ *     post, or a loud recoverable failure — never two posts. (Graph
+ *     offers no idempotency key; a consumer dying after acquire but
+ *     before Graph loses that post to the loud failure instead of
+ *     risking a duplicate.)
+ *   - `already_published` / `not_publishing`: a concurrent winner
+ *     settled or is settling; skip.
+ * Settle clears the marker in every outcome, so classified
+ * retry/deferred outcomes re-claim and publish normally. An RPC error
+ * throws: the message stays un-acked for queue retry (fail loud).
+ */
+export async function beginPublishAttempt(
+  db: ConsumerDbClient,
+  item: DatabaseUnifiedQueueItemRow,
+  attemptId: string = crypto.randomUUID()
+): Promise<BeginPublishAttemptResult> {
+  const { data, error } = await db.rpc('begin_publish_attempt', {
+    p_queue_item_id: item.id,
+    p_workspace_id: item.workspace_id,
+    p_attempt_id: attemptId,
+  });
+  if (error) {
+    throw error instanceof Error ? error : new Error(String(error));
+  }
+  if (
+    data === 'acquired' ||
+    data === 'attempt_unknown' ||
+    data === 'already_published' ||
+    data === 'not_publishing'
+  ) {
+    return data;
+  }
+  throw new InternalError(
+    `begin_publish_attempt returned an unexpected result for queue item ${item.id}: ${String(data)}`
+  );
+}
+
 async function processPublishMessage(
   message: Message<PublishQueueMessage>,
   deps: ConsumerDeps
@@ -941,6 +1019,36 @@ async function processPublishMessage(
       destination.workspace_id
     );
   }
+
+  // Spec 354: acquire durable attempt ownership immediately before the
+  // platform call — after every readiness/token/media/defaults step,
+  // so a pre-publish throw never burns an attempt, and no concurrent
+  // duplicate or unknown-outcome redelivery can publish a second post
+  // (see beginPublishAttempt). The BG5 retry below stays inside this
+  // same attempt: it only runs after a classified 190 failure.
+  const attempt = await beginPublishAttempt(deps.db, item);
+  if (attempt !== 'acquired') {
+    if (attempt === 'attempt_unknown') {
+      const unknownError = new InternalError(
+        `Publish attempt for queue item ${item.id} has an unknown outcome ` +
+          '(a previous attempt may have reached the platform); refusing to ' +
+          'republish — recovery will fail it loud as publish_outcome_unknown'
+      );
+      captureWorkerError(deps.env ?? {}, unknownError, {
+        site: 'processPublishMessage',
+        kind: 'publish_attempt_unknown',
+        queueItemId: item.id,
+        platform: item.platform,
+      });
+      console.error(`[consumer] ${unknownError.message}`);
+    } else {
+      console.warn(
+        `[consumer] queue item ${item.id} publish attempt not acquired (${attempt}); skipping`
+      );
+    }
+    return 'skipped';
+  }
+
   let outcome = await publisher.publish(publishItem, destination, tokens);
 
   // Audit BG5: a 190 against the stored page token is retried
@@ -1050,6 +1158,7 @@ export async function handlePublishBatch(
   batch: MessageBatch<PublishQueueMessage>,
   deps: ConsumerDeps
 ): Promise<void> {
+  const batchStartedAt = Date.now();
   const results = await mapWithBoundedConcurrency(
     batch.messages,
     batch.messages.length,
@@ -1079,10 +1188,12 @@ export async function handlePublishBatch(
   );
 
   let settled = 0;
+  let skipped = 0;
   const failures: unknown[] = [];
   for (const result of results) {
     if (result.status === 'fulfilled') {
       if (result.value.settled) settled++;
+      else if (!result.value.failed) skipped++;
       if (result.value.failed) failures.push(result.value.error);
     } else {
       // Defensive: the per-message task above captures its own errors,
@@ -1090,6 +1201,42 @@ export async function handlePublishBatch(
       // vanish: it counts as a failure and is rethrown below.
       failures.push(result.reason);
     }
+  }
+
+  // Spec 354 backlog visibility: every batch logs its shape and the
+  // oldest message's queue wait (Cloudflare stamps `message.timestamp`
+  // at enqueue). A wait past PUBLISH_BACKLOG_AGE_MS means the queue is
+  // backing up beyond the sized rate — loud log + PostHog event, never
+  // silent. Messages without a usable timestamp (test doubles) report
+  // age -1 and cannot fire the signal.
+  const durationMs = Date.now() - batchStartedAt;
+  let oldestAgeMs = -1;
+  for (const message of batch.messages) {
+    const ts = message.timestamp;
+    if (ts instanceof Date && !Number.isNaN(ts.getTime())) {
+      oldestAgeMs = Math.max(oldestAgeMs, batchStartedAt - ts.getTime());
+    }
+  }
+  console.info(
+    `[consumer] publish batch queue=${batch.queue} size=${batch.messages.length} ` +
+      `settled=${settled} skipped=${skipped} failed=${failures.length} ` +
+      `durationMs=${durationMs} oldestAgeMs=${oldestAgeMs}`
+  );
+  if (oldestAgeMs > PUBLISH_BACKLOG_AGE_MS) {
+    console.error(
+      `[consumer] publish queue backlog queue=${batch.queue} oldestAgeMs=${oldestAgeMs} ` +
+        `size=${batch.messages.length} settled=${settled} failed=${failures.length} ` +
+        `durationMs=${durationMs} — queue is backing up beyond the sized rate`
+    );
+    captureWorkerEvent(deps.env ?? {}, PUBLISH_BACKLOG_EVENT, {
+      queue: batch.queue,
+      oldestAgeMs,
+      batchSize: batch.messages.length,
+      settled,
+      skipped,
+      failed: failures.length,
+      durationMs,
+    });
   }
 
   if (settled > 0) {

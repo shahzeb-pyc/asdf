@@ -76,12 +76,23 @@ max_retries = 3
 max_concurrency = 20
 dead_letter_queue = "publish-fast-dlq"
 
+# Spec 354 (1M posts/day, publishing stage 1): heavy concurrency
+# 10 -> 40. Intra-batch is fully parallel, so in-flight ceilings are
+# fast 10x20=200 and heavy 5x40=200. At the Team X slot mix
+# (carousel 40.5% / reel 39.5% / image 20%) and assumed service times
+# (image 2.45s, carousel 5.5s, reel 18.45s incl. sequential DB calls),
+# 700 publishes/min needs ~32 fast + ~85 heavy in flight; the old
+# heavy ceiling of 50 capped the mix at ~412/min. Batch sizes are
+# unchanged so per-invocation blast radius / media fan-out per isolate
+# does not grow; 40 invocations is far under Cloudflare's 250/queue
+# ceiling. Proven by apps/worker/src/consumers-throughput.test.ts,
+# which parses this file — reverting the sizing fails that test.
 [[queues.consumers]]
 queue = "publish-heavy"
 max_batch_size = 5
 max_batch_timeout = 5
 max_retries = 3
-max_concurrency = 10
+max_concurrency = 40
 dead_letter_queue = "publish-heavy-dlq"
 
 [[queues.consumers]]

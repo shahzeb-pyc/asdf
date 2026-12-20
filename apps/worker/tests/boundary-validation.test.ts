@@ -214,6 +214,8 @@ async function makeConsumerDb(opts: {
       if (fn === 'settle_queue_item_outcome') {
         settleCalls.push(args ?? {});
       }
+      // Spec 354: attempt ownership is always granted in this fake.
+      if (fn === 'begin_publish_attempt') return { data: 'acquired', error: null };
       return { data: null, error: null };
     }),
     from: vi.fn((table: string) => {
