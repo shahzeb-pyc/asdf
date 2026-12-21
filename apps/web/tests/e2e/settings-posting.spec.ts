@@ -60,7 +60,10 @@ function json(route: Route, body: unknown, status = 200) {
   });
 }
 
-async function installPostingFixtures(page: Page): Promise<{
+async function installPostingFixtures(
+  page: Page,
+  initial: PostingFixture = INITIAL,
+): Promise<{
   puts: Array<Record<string, unknown>>;
 }> {
   const state = createFixtureState();
@@ -82,7 +85,7 @@ async function installPostingFixtures(page: Page): Promise<{
     });
   });
 
-  let posting: PostingFixture = structuredClone(INITIAL);
+  let posting: PostingFixture = structuredClone(initial);
   const puts: Array<Record<string, unknown>> = [];
   await page.route(
     `**/api/tenant/${TENANT.subdomain}/settings/posting`,
@@ -190,4 +193,40 @@ test.describe('Settings Posting tab (spec 357)', () => {
     await expect(page.getByText('2 images selected')).toBeVisible();
     await expectNoDocumentOverflow(page);
   });
+
+  test('3,000-entry comment pool renders windowed at desktop and phone widths (spec 359)', async ({
+    page,
+    context,
+  }) => {
+    const full: PostingFixture = {
+      ...structuredClone(INITIAL),
+      firstCommentTexts: Array.from(
+        { length: 3000 },
+        (_, i) => `First comment number ${i + 1} with realistic length`,
+      ),
+    };
+    await installPostingFixtures(page, full);
+    await context.addCookies([SESSION_COOKIE]);
+
+    const started = Date.now();
+    await page.goto(`/tenant/${TENANT.subdomain}/settings?tab=posting`);
+    await expect(page.getByText('3,000 texts', { exact: true })).toBeVisible();
+    // Windowed render: the page must not freeze building 3,000 rows.
+    expect(Date.now() - started).toBeLessThan(15_000);
+    await expect(page.getByText('Showing 50 of 3,000')).toBeVisible();
+    await expect(page.getByTestId('posting-comment-texts-input-49')).toBeVisible();
+    await expect(page.getByTestId('posting-comment-texts-input-50')).toHaveCount(0);
+    await expect(
+      page.getByText('The pool is full (3,000 texts). Remove one to add another.'),
+    ).toBeVisible();
+
+    await page.getByTestId('posting-comment-texts-show-more').click();
+    await expect(page.getByText('Showing 100 of 3,000')).toBeVisible();
+    await expect(page.getByTestId('posting-comment-texts-input-99')).toBeVisible();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.getByText('3,000 texts', { exact: true })).toBeVisible();
+    await expectNoDocumentOverflow(page);
+  });
 });
+

@@ -493,24 +493,31 @@ export async function savePostingSettings(
       thumbnail_url: string | null;
     }> = [];
     if (poolIds.length > 0) {
-      const { data: mediaRows, error: mediaError } = await supabase
-        .from('media_items')
-        .select('id, url, thumbnail_url, media_type')
-        .eq('workspace_id', workspace.id)
-        .in('id', poolIds);
-      if (mediaError) {
-        console.error(
-          '[Posting Settings API] Failed to validate comment images:',
-          mediaError
-        );
-        throw httpError(500, 'Failed to save posting settings');
+      // Spec 359: pools hold up to 3,000 images. One .in() with
+      // 3,000 UUIDs is a ~111 KB URL and the response would truncate
+      // at PostgREST's 1,000-row cap, failing valid saves. Validate
+      // in chunks; any chunk error fails the whole save loud.
+      const byId = new Map<string, Record<string, unknown>>();
+      const CHUNK = 200;
+      for (let start = 0; start < poolIds.length; start += CHUNK) {
+        const { data: mediaRows, error: mediaError } = await supabase
+          .from('media_items')
+          .select('id, url, thumbnail_url, media_type')
+          .eq('workspace_id', workspace.id)
+          .in('id', poolIds.slice(start, start + CHUNK));
+        if (mediaError) {
+          console.error(
+            '[Posting Settings API] Failed to validate comment images:',
+            mediaError
+          );
+          throw httpError(500, 'Failed to save posting settings');
+        }
+        for (const row of (mediaRows ?? []) as Array<
+          Record<string, unknown>
+        >) {
+          byId.set(row.id as string, row);
+        }
       }
-      const byId = new Map(
-        ((mediaRows ?? []) as Array<Record<string, unknown>>).map((row) => [
-          row.id as string,
-          row,
-        ])
-      );
       storedImages = poolIds.map((id) => {
         const row = byId.get(id);
         if (!row || row.media_type !== 'image') {

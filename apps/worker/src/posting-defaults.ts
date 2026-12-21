@@ -21,14 +21,14 @@ import { resolveFacebookFormat } from './publishers/facebook.js';
  * Nothing here touches enqueue, the publisher, or Publish Now.
  */
 
-/** Minimal Supabase read surface this loader needs (test-friendly). */
+/** Minimal Supabase read surface this loader needs (test-friendly):
+ *  the picked-defaults RPC only (spec 359) — the full pools never
+ *  leave the database on the publish path. */
 export interface PostingDefaultsDb {
-  from(table: string): PostingDefaultsQueryBuilder;
-}
-export interface PostingDefaultsQueryBuilder {
-  select(columns: string): PostingDefaultsQueryBuilder;
-  eq(column: string, value: unknown): PostingDefaultsQueryBuilder;
-  maybeSingle(): Promise<{ data: unknown; error: unknown }>;
+  rpc(
+    fn: string,
+    args: Record<string, unknown>,
+  ): Promise<{ data: unknown; error: unknown }>;
 }
 
 function errorText(err: unknown): string {
@@ -131,8 +131,11 @@ export function applyPostingDefaults(
 }
 
 /**
- * Load the workspace's current posting defaults — one read by
- * workspace_id (spec 357; the old owner-resolution hop is gone).
+ * Load the workspace's current posting defaults with each pool
+ * already reduced in SQL to its one randomly picked entry (spec
+ * 359 — pools hold up to 3,000 entries and must not ride every
+ * publish). The RPC returns the stored-row shape with singleton
+ * pools, or NULL for a workspace with no row (blank start).
  *
  * A settings-read failure NEVER blocks a post: it is logged loudly
  * and the caller publishes with the stored caption/comment. A
@@ -144,13 +147,10 @@ export async function loadPostingDefaults(
   itemId: string,
 ): Promise<PostingDefaults> {
   try {
-    const { data: row, error } = await db
-      .from('workspace_posting_settings')
-      .select(
-        'workspace_id, caption_start_enabled, caption_start_texts, first_comment_enabled, first_comment_texts, first_comment_images, created_at, updated_at',
-      )
-      .eq('workspace_id', workspaceId)
-      .maybeSingle();
+    const { data: row, error } = await db.rpc(
+      'load_workspace_posting_defaults',
+      { p_workspace_id: workspaceId },
+    );
     if (error) {
       console.error(
         `[posting-defaults] item=${itemId} settings read failed for workspace ${workspaceId} (${errorText(error)}) — publishing with stored caption/comment.`,

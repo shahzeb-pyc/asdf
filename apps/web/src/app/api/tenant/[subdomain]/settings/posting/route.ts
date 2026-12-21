@@ -5,6 +5,15 @@ import { getPostingSettings, savePostingSettings } from '@/lib/server/settings';
 import { tenantErrorResponse, verifySessionCookie } from '@/lib/server/tenant-session';
 
 /**
+ * Save body cap (spec 359): pools hold up to 3,000 entries per pool,
+ * so a legitimate save is hundreds of KB (a full 3,000-text pool is
+ * ~335 KB; three full pools ~1 MB) — far over the 64 KB default.
+ * 8 MB gives realistic pools wide headroom while still bounding
+ * abuse; an over-cap body fails loud with 413, never truncates.
+ */
+const POSTING_SETTINGS_BODY_LIMIT_BYTES = 8 * 1024 * 1024;
+
+/**
  * Per-workspace posting defaults (spec 357) — one setting row per
  * workspace, resolved from the subdomain. Thin transport wrapper:
  * the session is verified from the request cookie here, then the
@@ -37,7 +46,7 @@ export async function PUT(
   if (limited) return limited;
   const session = await verifySessionCookie(request.cookies.toString());
 
-  const bodyResult = await readJsonBody(request);
+  const bodyResult = await readJsonBody(request, POSTING_SETTINGS_BODY_LIMIT_BYTES);
   if (!bodyResult.ok) {
     if (bodyResult.reason === 'too-large') return bodyTooLargeResponse();
     return NextResponse.json({ error: 'Invalid JSON request body' }, { status: 400 });

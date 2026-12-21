@@ -2019,6 +2019,8 @@ describe('runAduTick', () => {
         p_at: NOW.toISOString(),
         p_section: 'adu',
       },
+      // Spec 359: posting defaults load via the picked-defaults RPC.
+      { fn: 'load_workspace_posting_defaults', p_workspace_id: 'ws-1' },
     ]);
   });
 
@@ -2099,11 +2101,6 @@ describe('runAduTick', () => {
     const encryptedDestination = await encryptToken('dest-token', MASTER_KEY);
     const db = makeDb((table, ops) => {
       if (table === 'workspaces') return { data: { owner_id: '55555555-5555-4555-8555-555555555555' }, error: null };
-      // Spec 357: the workspace's posting defaults, read at publish
-      // time. `undefined` (default) means no row — all off.
-      if (table === 'workspace_posting_settings') {
-        return { data: settingsRow ?? null, error: null };
-      }
       if (table === 'users') return { data: { role: 'user' }, error: null };
       if (table === 'subscription_periods') {
         return {
@@ -2199,6 +2196,17 @@ describe('runAduTick', () => {
       }
       return { data: [], error: null };
     });
+    // Spec 359: posting defaults arrive via the picked-defaults RPC
+    // (singleton pools), not a whole-row select. `undefined`
+    // settingsRow means no row — all off.
+    const baseRpc = db.rpc;
+    db.rpc = async (fn, args) => {
+      if (fn === 'load_workspace_posting_defaults') {
+        db.rpcCalls.push({ fn, args });
+        return { data: settingsRow ?? null, error: null };
+      }
+      return baseRpc(fn, args);
+    };
     const result = await runAduTick({
       db: db as never,
       registry: registryWith(publisher),

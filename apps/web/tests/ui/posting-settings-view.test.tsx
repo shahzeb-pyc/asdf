@@ -276,4 +276,58 @@ describe('PostingSettingsView (spec 357)', () => {
     },
     INTERACTION_TIMEOUT,
   );
+
+  it(
+    'renders a 3,000-entry pool as a window, not 3,000 textareas (spec 359)',
+    async () => {
+      const user = userEvent.setup();
+      render(
+        <PostingSettingsView
+          subdomain={SUBDOMAIN}
+          initialSettings={{
+            captionStartEnabled: false,
+            captionStartTexts: [],
+            firstCommentEnabled: true,
+            firstCommentTexts: Array.from(
+              { length: 3000 },
+              (_, i) => `Comment ${i + 1}`,
+            ),
+            firstCommentImages: [],
+            workspaceName: 'Acme Media',
+          }}
+        />,
+      );
+
+      expect(screen.getByText('3,000 texts')).toBeInTheDocument();
+      expect(screen.getByText('Showing 50 of 3,000')).toBeInTheDocument();
+      expect(
+        screen.getByTestId('posting-comment-texts-input-0'),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByTestId('posting-comment-texts-input-49'),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByTestId('posting-comment-texts-input-50'),
+      ).not.toBeInTheDocument();
+      // Pool full at the cap: Add another disabled, cap named.
+      expect(
+        screen.getByTestId('posting-comment-texts-add'),
+      ).toBeDisabled();
+      expect(
+        screen.getByText(
+          'The pool is full (3,000 texts). Remove one to add another.',
+        ),
+      ).toBeInTheDocument();
+
+      await user.click(screen.getByTestId('posting-comment-texts-show-more'));
+      expect(screen.getByText('Showing 100 of 3,000')).toBeInTheDocument();
+      expect(
+        screen.getByTestId('posting-comment-texts-input-99'),
+      ).toBeInTheDocument();
+
+      await user.click(screen.getByTestId('posting-comment-texts-remove-0'));
+      expect(screen.getByText('2,999 texts')).toBeInTheDocument();
+    },
+    INTERACTION_TIMEOUT,
+  );
 });

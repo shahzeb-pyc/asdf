@@ -30,11 +30,14 @@ export const CAPTION_START_MAX_LENGTH = 500;
 /** First-comment cap: the same cap as the per-post first comment
  *  (`FIRST_COMMENT_MAX_LENGTH`). */
 export const FIRST_COMMENT_MAX_LENGTH = 8000;
-/** Image-pool cap: generous for rotation, bounded so the settings
- *  row and the publish-time read stay small. */
-export const FIRST_COMMENT_IMAGE_POOL_MAX = 50;
-/** Text-pool cap for caption starts and first comments. */
-export const POSTING_TEXT_POOL_MAX = 50;
+/** Pool cap, PER POOL (spec 359, owner order 2026-12-21): caption
+ *  texts, comment texts, and comment images each hold at most 3,000
+ *  entries per workspace. The single source of truth — the DB CHECKs
+ *  mirror this number (migration 20261221190000) and the UI imports
+ *  it; nothing else hard-codes the cap. The publish path never loads
+ *  a full pool (SQL picks one entry), so a full pool costs the same
+ *  per post as a small one. */
+export const POSTING_POOL_MAX = 3000;
 
 /**
  * A pool of alternative texts. Entries are non-blank, unique, and
@@ -51,7 +54,9 @@ function postingTextPoolSchema(maxLength: number, label: string) {
           message: `${label} cannot be blank.`,
         }),
     )
-    .max(POSTING_TEXT_POOL_MAX)
+    .max(POSTING_POOL_MAX, {
+      message: `The ${label.toLowerCase()} pool holds at most ${POSTING_POOL_MAX.toLocaleString('en-US')} texts. Remove some before saving.`,
+    })
     .superRefine((pool, ctx) => {
       if (new Set(pool).size !== pool.length) {
         ctx.addIssue({
@@ -86,7 +91,9 @@ export type FirstCommentImage = z.infer<typeof FirstCommentImageSchema>;
 
 export const FirstCommentImagePoolSchema = z
   .array(FirstCommentImageSchema)
-  .max(FIRST_COMMENT_IMAGE_POOL_MAX)
+  .max(POSTING_POOL_MAX, {
+    message: `The comment images pool holds at most ${POSTING_POOL_MAX.toLocaleString('en-US')} images. Remove some before saving.`,
+  })
   .superRefine((pool, ctx) => {
     const seen = new Set<string>();
     for (const image of pool) {
@@ -140,7 +147,7 @@ export const WorkspacePostingSettingsSchema = z.object({
   first_comment_texts: FirstCommentTextPoolSchema,
   first_comment_images: z
     .array(StoredFirstCommentImageSchema)
-    .max(FIRST_COMMENT_IMAGE_POOL_MAX),
+    .max(POSTING_POOL_MAX),
   created_at: z.string().datetime({ offset: true }),
   updated_at: z.string().datetime({ offset: true }),
 });
