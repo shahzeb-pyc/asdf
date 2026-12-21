@@ -41,6 +41,8 @@ function makeSupabase(
     fetchError?: { message?: string } | null;
     upsertError?: { message?: string } | null;
     upsertThrows?: Error | null;
+    /** Extra generated library images in workspace A (spec 359). */
+    extraImages?: number;
   } = {},
 ) {
   const workspaces = [
@@ -67,6 +69,13 @@ function makeSupabase(
       url: 'https://media.example.com/clip.mp4',
       thumbnail_url: null,
     },
+    ...Array.from({ length: opts.extraImages ?? 0 }, (_, i) => ({
+      id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+      workspace_id: WORKSPACE_A,
+      media_type: 'image',
+      url: `https://media.example.com/pool-${i}.jpg`,
+      thumbnail_url: null,
+    })),
     {
       id: FOREIGN_IMAGE_ID,
       workspace_id: WORKSPACE_B,
@@ -412,10 +421,10 @@ describe('Posting Settings API Routes (spec 357)', () => {
       ['blank caption text', { captionStartTexts: ['   '] }],
       ['duplicate caption texts', { captionStartTexts: ['Same', 'Same'] }],
       [
-        '51 caption texts',
+        '3,001 caption texts (spec 359 cap)',
         {
           captionStartTexts: Array.from(
-            { length: 51 },
+            { length: 3001 },
             (_, i) => `Caption ${i}`,
           ),
         },
@@ -423,10 +432,10 @@ describe('Posting Settings API Routes (spec 357)', () => {
       ['blank comment text', { firstCommentTexts: [''] }],
       ['duplicate comment texts', { firstCommentTexts: ['Same', 'Same'] }],
       [
-        '51 comment texts',
+        '3,001 comment texts (spec 359 cap)',
         {
           firstCommentTexts: Array.from(
-            { length: 51 },
+            { length: 3001 },
             (_, i) => `Comment ${i}`,
           ),
         },
@@ -609,6 +618,65 @@ describe('Posting Settings API Routes (spec 357)', () => {
         { params: Promise.resolve({ subdomain }) },
       );
       expect(putRes.status).toBe(400);
+    });
+
+    it('saves exactly 3,000 comment texts (spec 359 cap, body over 64 KB)', async () => {
+      const texts = Array.from(
+        { length: 3000 },
+        (_, i) => `First comment number ${i + 1} with some realistic length to it`,
+      );
+      const putRes = await savePosting(
+        request('PUT', subdomain, validSessionCookie, {
+          ...values,
+          firstCommentTexts: texts,
+        }),
+        { params: Promise.resolve({ subdomain }) },
+      );
+      expect(putRes.status).toBe(200);
+      expect(store.get(WORKSPACE_A)?.first_comment_texts).toHaveLength(3000);
+    });
+
+    it('rejects 3,001 comment texts loud, naming the cap (400, nothing saved)', async () => {
+      const texts = Array.from(
+        { length: 3001 },
+        (_, i) => `First comment number ${i + 1}`,
+      );
+      const putRes = await savePosting(
+        request('PUT', subdomain, validSessionCookie, {
+          ...values,
+          firstCommentTexts: texts,
+        }),
+        { params: Promise.resolve({ subdomain }) },
+      );
+      expect(putRes.status).toBe(400);
+      const body = (await putRes.json()) as { error?: string };
+      expect(body.error).toContain('3,000');
+      expect(store.get(WORKSPACE_A)).toBeUndefined();
+    });
+
+    it('validates over 1,000 pool images across chunks (spec 359)', async () => {
+      vi.spyOn(authModule, 'getSupabaseAdminClient').mockReturnValue(
+        makeSupabase(store, { extraImages: 1500 }) as never,
+      );
+      const firstCommentImages = Array.from({ length: 1500 }, (_, i) => ({
+        mediaItemId: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+        url: 'https://client.example.com/ignored.jpg',
+        thumbnailUrl: null,
+      }));
+      const putRes = await savePosting(
+        request('PUT', subdomain, validSessionCookie, {
+          ...values,
+          firstCommentImages,
+        }),
+        { params: Promise.resolve({ subdomain }) },
+      );
+      expect(putRes.status).toBe(200);
+      const saved = store.get(WORKSPACE_A)?.first_comment_images ?? [];
+      expect(saved).toHaveLength(1500);
+      // Stored URLs are library snapshots, not client-sent values.
+      expect(saved[1499]?.url).toBe(
+        'https://media.example.com/pool-1499.jpg',
+      );
     });
   });
 });

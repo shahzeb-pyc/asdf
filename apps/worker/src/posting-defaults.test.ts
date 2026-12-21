@@ -4,7 +4,11 @@ import {
   type DatabaseUnifiedQueueItemRow,
   type PostingDefaults,
 } from '@fbuploadpro/contracts';
-import { applyPostingDefaults } from './posting-defaults.js';
+import {
+  applyPostingDefaults,
+  loadPostingDefaults,
+  type PostingDefaultsDb,
+} from './posting-defaults.js';
 
 /**
  * Spec 357 — the pure publish-time transform. These tests pin the
@@ -319,5 +323,65 @@ describe('applyPostingDefaults', () => {
     );
     expect(out).toBe(item);
     expect(draws).toBe(0);
+  });
+});
+
+describe('loadPostingDefaults picked-defaults RPC (spec 359)', () => {
+  const pickedRow = {
+    workspace_id: WORKSPACE_ID,
+    caption_start_enabled: true,
+    caption_start_texts: ['Picked caption'],
+    first_comment_enabled: true,
+    first_comment_texts: ['Picked comment'],
+    first_comment_images: [
+      {
+        media_item_id: '44444444-4444-4444-a444-444444444444',
+        url: 'https://media.example.com/picked.jpg',
+        thumbnail_url: null,
+      },
+    ],
+    created_at: '2026-12-21T00:00:00.000Z',
+    updated_at: '2026-12-21T00:00:00.000Z',
+  };
+
+  it('loads singleton pools via load_workspace_posting_defaults', async () => {
+    const calls: Array<{ fn: string; args: Record<string, unknown> }> = [];
+    const db: PostingDefaultsDb = {
+      rpc: async (fn, args) => {
+        calls.push({ fn, args });
+        return { data: pickedRow, error: null };
+      },
+    };
+    const settings = await loadPostingDefaults(db, WORKSPACE_ID, ITEM_ID);
+    expect(calls).toEqual([
+      {
+        fn: 'load_workspace_posting_defaults',
+        args: { p_workspace_id: WORKSPACE_ID },
+      },
+    ]);
+    expect(settings.captionStartTexts).toEqual(['Picked caption']);
+    expect(settings.firstCommentTexts).toEqual(['Picked comment']);
+    expect(settings.firstCommentImages).toHaveLength(1);
+  });
+
+  it('no row (blank start) is all-off', async () => {
+    const db: PostingDefaultsDb = {
+      rpc: async () => ({ data: null, error: null }),
+    };
+    expect(await loadPostingDefaults(db, WORKSPACE_ID, ITEM_ID)).toEqual(
+      POSTING_DEFAULTS_OFF,
+    );
+  });
+
+  it('RPC error never blocks: all-off, logged loud', async () => {
+    const db: PostingDefaultsDb = {
+      rpc: async () => ({
+        data: null,
+        error: { code: '42883', message: 'function missing' },
+      }),
+    };
+    expect(await loadPostingDefaults(db, WORKSPACE_ID, ITEM_ID)).toEqual(
+      POSTING_DEFAULTS_OFF,
+    );
   });
 });

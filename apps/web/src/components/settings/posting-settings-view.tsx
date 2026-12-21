@@ -54,10 +54,9 @@ import {
 } from '@tanstack/react-query';
 import {
   CAPTION_START_MAX_LENGTH,
-  FIRST_COMMENT_IMAGE_POOL_MAX,
   FIRST_COMMENT_MAX_LENGTH,
   POSTING_DEFAULTS_OFF,
-  POSTING_TEXT_POOL_MAX,
+  POSTING_POOL_MAX,
   SavePostingSettingsRequestSchema,
   type ComposerMedia,
   type FirstCommentImage,
@@ -137,6 +136,13 @@ interface TextPoolProps {
   onChange: (values: string[]) => void;
 }
 
+/** Entries rendered at once per pool (spec 359): pools hold up to
+ *  3,000 entries and rendering every textarea/tile would freeze the
+ *  page. The approved shape is unchanged — same entries, count, and
+ *  buttons — with a Show more button revealing the next window. */
+const POOL_RENDER_WINDOW = 50;
+const IMAGE_RENDER_WINDOW = 60;
+
 /** One random-text pool (caption starts or first comments), matching
  *  the image pool's count/helper/empty-state shape in the mockup. */
 function TextPool({
@@ -151,7 +157,9 @@ function TextPool({
   testIdPrefix,
   onChange,
 }: Readonly<TextPoolProps>) {
-  const full = values.length >= POSTING_TEXT_POOL_MAX;
+  const full = values.length >= POSTING_POOL_MAX;
+  const [visibleCount, setVisibleCount] = React.useState(POOL_RENDER_WINDOW);
+  const visibleValues = values.slice(0, visibleCount);
   return (
     <div data-testid={testIdPrefix} className={disabled ? 'opacity-50' : undefined}>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -159,7 +167,9 @@ function TextPool({
           {label}
         </span>
         <span className="text-metadata text-ink-sub">
-          {values.length === 1 ? '1 text' : `${values.length} texts`}
+          {values.length === 1
+            ? '1 text'
+            : `${values.length.toLocaleString('en-US')} texts`}
         </span>
       </div>
       <p className="mt-1 text-body text-ink-sub">{helper}</p>
@@ -173,7 +183,7 @@ function TextPool({
           aria-labelledby={`${id}-label`}
           className="mt-3 flex flex-col gap-3"
         >
-          {values.map((value, index) => (
+          {visibleValues.map((value, index) => (
             <div key={index} className="relative">
               <Textarea
                 value={value}
@@ -208,22 +218,45 @@ function TextPool({
           ))}
         </div>
       )}
-      <div className="mt-3 flex flex-wrap gap-2.5">
+      <div className="mt-3 flex flex-wrap items-center gap-2.5">
         <Button
           type="button"
           variant="outline"
           data-testid={`${testIdPrefix}-add`}
           disabled={disabled || full}
-          onClick={() => onChange([...values, ''])}
+          onClick={() => {
+            // The new entry lands at the end — reveal it.
+            setVisibleCount(values.length + 1);
+            onChange([...values, '']);
+          }}
           className="max-sm:flex-1"
         >
           <PlusIcon aria-hidden="true" />
           Add another
         </Button>
+        {visibleValues.length < values.length ? (
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              data-testid={`${testIdPrefix}-show-more`}
+              disabled={disabled}
+              onClick={() =>
+                setVisibleCount((count) => count + POOL_RENDER_WINDOW)
+              }
+              className="max-sm:flex-1"
+            >
+              Show more
+            </Button>
+            <span className="text-metadata text-ink-sub">
+              {`Showing ${visibleValues.length.toLocaleString('en-US')} of ${values.length.toLocaleString('en-US')}`}
+            </span>
+          </>
+        ) : null}
       </div>
       {full ? (
         <p className="mt-2 text-metadata text-ink-sub">
-          {`The pool is full (${POSTING_TEXT_POOL_MAX} texts). Remove one to add another.`}
+          {`The pool is full (${POSTING_POOL_MAX.toLocaleString('en-US')} texts). Remove one to add another.`}
         </p>
       ) : null}
     </div>
@@ -257,7 +290,9 @@ function PostingSettingsForm({
     null
   );
 
-  const poolFull = firstCommentImages.length >= FIRST_COMMENT_IMAGE_POOL_MAX;
+  const poolFull = firstCommentImages.length >= POSTING_POOL_MAX;
+  const [visibleImages, setVisibleImages] =
+    React.useState(IMAGE_RENDER_WINDOW);
   const poolDisabled = !firstCommentEnabled || isSaving;
 
   const addImages = (media: ComposerMedia[]) => {
@@ -274,13 +309,12 @@ function PostingSettingsForm({
         url: item.url,
         thumbnailUrl: item.thumbnailUrl,
       }));
-    const next = [...current, ...additions].slice(
-      0,
-      FIRST_COMMENT_IMAGE_POOL_MAX
-    );
-    if (current.length + additions.length > FIRST_COMMENT_IMAGE_POOL_MAX) {
+    const next = [...current, ...additions].slice(0, POSTING_POOL_MAX);
+    if (current.length + additions.length > POSTING_POOL_MAX) {
+      const notAdded =
+        current.length + additions.length - POSTING_POOL_MAX;
       toast.error(
-        `The comment images pool holds at most ${FIRST_COMMENT_IMAGE_POOL_MAX} images.`
+        `The comment images pool holds at most ${POSTING_POOL_MAX.toLocaleString('en-US')} images. ${notAdded.toLocaleString('en-US')} selected ${notAdded === 1 ? 'image was' : 'images were'} not added.`
       );
     }
     form.setValue('firstCommentImages', next, { shouldDirty: true });
@@ -481,7 +515,7 @@ function PostingSettingsForm({
               <span className="text-metadata text-ink-sub">
                 {firstCommentImages.length === 1
                   ? '1 image selected'
-                  : `${firstCommentImages.length} images selected`}
+                  : `${firstCommentImages.length.toLocaleString('en-US')} images selected`}
               </span>
             </div>
             <p className="mt-1 text-body text-ink-sub">
@@ -497,7 +531,9 @@ function PostingSettingsForm({
                 aria-labelledby="posting-comment-images-label"
                 className="mt-3 grid grid-cols-3 gap-2.5 sm:grid-cols-4 md:grid-cols-6"
               >
-                {firstCommentImages.map((image, index) => (
+                {firstCommentImages
+                  .slice(0, visibleImages)
+                  .map((image, index) => (
                   <div
                     key={image.mediaItemId}
                     className="relative aspect-square overflow-hidden rounded-md border border-line"
@@ -523,10 +559,10 @@ function PostingSettingsForm({
                       <XIcon className="size-3.5" aria-hidden="true" />
                     </button>
                   </div>
-                ))}
+                  ))}
               </div>
             )}
-            <div className="mt-3 flex flex-wrap gap-2.5">
+            <div className="mt-3 flex flex-wrap items-center gap-2.5">
               <Button
                 type="button"
                 variant="outline"
@@ -549,10 +585,31 @@ function PostingSettingsForm({
                 <UploadIcon aria-hidden="true" />
                 Upload
               </Button>
+              {visibleImages < firstCommentImages.length ? (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    data-testid="posting-comment-images-show-more"
+                    disabled={poolDisabled}
+                    onClick={() =>
+                      setVisibleImages(
+                        (count) => count + IMAGE_RENDER_WINDOW
+                      )
+                    }
+                    className="max-sm:flex-1"
+                  >
+                    Show more
+                  </Button>
+                  <span className="text-metadata text-ink-sub">
+                    {`Showing ${Math.min(visibleImages, firstCommentImages.length).toLocaleString('en-US')} of ${firstCommentImages.length.toLocaleString('en-US')}`}
+                  </span>
+                </>
+              ) : null}
             </div>
             {poolFull ? (
               <p className="mt-2 text-metadata text-ink-sub">
-                {`The pool is full (${FIRST_COMMENT_IMAGE_POOL_MAX} images). Remove one to add another.`}
+                {`The pool is full (${POSTING_POOL_MAX.toLocaleString('en-US')} images). Remove one to add another.`}
               </p>
             ) : null}
           </div>
