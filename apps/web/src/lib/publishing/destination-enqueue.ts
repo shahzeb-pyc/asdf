@@ -178,10 +178,11 @@ export function destinationWireStatus(
   if (destination.status === 'disconnected' && fbStatus === 'paused') return 'paused';
   if (destination.status === 'error' && fbStatus === 'checkpoint') return 'page_checkpoint';
   if (destination.status === 'active') return 'active';
-  if (destination.status === 'rate_limited')
+  if (destination.status === 'rate_limited') {
     if (fbStatus === 'page_restricted') return 'page_restricted';
     if (fbStatus === 'page_not_accessible') return 'page_not_accessible';
     return 'fb_rate_limited';
+  }
   if (destination.status === 'error') return 'invalid_token';
   return 'disconnected';
 }
