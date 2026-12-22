@@ -129,6 +129,7 @@ class FakeBuilder {
   patch: Row | null = null;
   rangeFrom = 0;
   rangeTo = Number.MAX_SAFE_INTEGER;
+  orderCol: string | null = null;
   constructor(table: string, tables: Record<string, Row[]>) {
     this.table = table;
     this.tables = tables;
@@ -153,7 +154,8 @@ class FakeBuilder {
     this.filters.push((r) => String(r[col] ?? '').toLowerCase().includes(needle));
     return this;
   }
-  order(): this {
+  order(col?: string): this {
+    this.orderCol = col ?? null;
     return this;
   }
   range(from: number, to: number): this {
@@ -166,19 +168,43 @@ class FakeBuilder {
     return this;
   }
   matched(): Row[] {
-    return this.tables[this.table].filter((r) => this.filters.every((f) => f(r)));
+    const rows = this.tables[this.table].filter((r) => this.filters.every((f) => f(r)));
+    if (this.orderCol) {
+      const col = this.orderCol;
+      rows.sort((a, b) => String(a[col]).localeCompare(String(b[col])));
+    }
+    return rows;
   }
   then(
-    resolve: (v: { data: Row[]; error: null }) => unknown,
+    resolve: (
+      v:
+        | { data: Row[]; error: null }
+        | { data: null; error: { message: string } }
+    ) => unknown,
     reject: (e: unknown) => unknown
   ): Promise<unknown> {
     try {
+      if (!this.patch && harness.failWhen) {
+        const message = harness.failWhen({
+          table: this.table,
+          rangeFrom: this.rangeFrom,
+          rangeTo: this.rangeTo,
+        });
+        if (message) {
+          return Promise.resolve(resolve({ data: null, error: { message } }));
+        }
+      }
       let rows = this.matched();
       if (this.patch) {
         for (const row of rows) Object.assign(row, this.patch);
         rows = rows.map((r) => ({ id: r.id }));
       } else {
-        rows = rows.slice(this.rangeFrom, this.rangeTo + 1).map((r) => ({ ...r }));
+        // Model PostgREST's 1,000-row cap: an unpaginated load of a
+        // larger population silently truncates, exactly the bug the
+        // pagination fix must prevent.
+        rows = rows
+          .slice(this.rangeFrom, Math.min(this.rangeTo + 1, this.rangeFrom + 1000))
+          .map((r) => ({ ...r }));
       }
       return Promise.resolve(resolve({ data: rows, error: null }));
     } catch (err) {
@@ -189,6 +215,9 @@ class FakeBuilder {
 
 const harness = vi.hoisted(() => ({
   tables: {} as Record<string, Array<Record<string, unknown>>>,
+  failWhen: undefined as
+    | ((info: { table: string; rangeFrom: number; rangeTo: number }) => string | null)
+    | undefined,
 }));
 
 vi.mock('@supabase/supabase-js', () => ({
@@ -219,6 +248,7 @@ describe('backfill-page-deactivated-360 main (spec 360)', () => {
     process.env.TOKEN_ENCRYPTION_KEY = KEY_HEX;
     delete process.env.TOKEN_ENCRYPTION_KEYS_PREVIOUS;
     harness.tables = makeTables(await encryptToken('account-token'));
+    harness.failWhen = undefined;
     globalThis.fetch = vi.fn(async () => ({
       ok: true,
       status: 200,
@@ -379,5 +409,115 @@ describe('backfill-page-deactivated-360 main (spec 360)', () => {
     expect(harness.tables.destinations.every((d) => d.status === 'error')).toBe(true);
     const r = report() as unknown as { unprovenAccounts: string[] };
     expect(r.unprovenAccounts).toEqual(['acc1']);
+  });
+
+  // Seed >1,000 destinations on the one account (so a single chunked
+  // destinations load exceeds PostgREST's cap) and >1,000 configs on
+  // one restored destination (same for the configs load).
+  function seedBulkPopulation(count = 1005) {
+    for (let i = 0; i < count; i++) {
+      harness.tables.destinations.push({
+        id: `dest-bulk-${String(i).padStart(4, '0')}`,
+        workspace_id: 'ws1',
+        account_id: 'acc1',
+        platform: 'facebook',
+        external_destination_id: String(10000 + i),
+        name: `Bulk ${i}`,
+        section: 'schedule',
+        status: 'error',
+        metadata: { fb_status: 'invalid_token' },
+      });
+      harness.tables.adu_configs.push({
+        id: `cfg-bulk-${String(i).padStart(4, '0')}`,
+        destination_id: 'dest-sib2',
+        status: 'invalid_token',
+        rate_limited_at: null,
+      });
+    }
+    globalThis.fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        data: [
+          { id: '201', access_token: 'page-token-1' },
+          { id: '202', access_token: 'page-token-2' },
+          ...Array.from({ length: count }, (_, i) => ({
+            id: String(10000 + i),
+            access_token: `page-token-bulk-${i}`,
+          })),
+        ],
+      }),
+    })) as never;
+  }
+
+  it('paginates destinations/configs loads past the 1,000-row cap — every row seen', async () => {
+    seedBulkPopulation();
+    const script = await loadScript(false);
+    await script.main();
+    const r = report() as unknown as {
+      before: Record<string, number>;
+      restoredDestinations: string[];
+      restoredConfigs: string[];
+      unprovenDestinations: string[];
+    };
+    expect(r.before.errorInvalidDestinations).toBe(1009);
+    expect(r.before.invalidConfigs).toBe(1007);
+    expect(r.restoredDestinations).toHaveLength(1007);
+    expect(new Set(r.restoredDestinations).size).toBe(1007);
+    expect(r.restoredConfigs).toHaveLength(1006);
+    expect(new Set(r.restoredConfigs).size).toBe(1006);
+    expect(r.unprovenDestinations).toEqual(['dest-gone']);
+  });
+
+  it('a load page failure fails the run loud before any write', async () => {
+    seedBulkPopulation();
+    harness.failWhen = ({ table, rangeFrom }) =>
+      table === 'destinations' && rangeFrom >= 1000 ? 'fetch failed' : null;
+    const script = await loadScript(true);
+    await expect(script.main()).rejects.toThrow(
+      'destinations load failed: fetch failed'
+    );
+    // Nothing was written: planning never started on a partial load.
+    expect(harness.tables.social_accounts[0].status).toBe('expired');
+    expect(harness.tables.destinations.every((d) => d.status === 'error')).toBe(true);
+    expect(
+      harness.tables.adu_configs.every((c) => c.status === 'invalid_token')
+    ).toBe(true);
+    expect(harness.tables.mirrors[0].fb_status).toBe('invalid_token');
+  });
+
+  it('loadInChunks: 50-ID chunks, each paginated until exhausted', async () => {
+    const script = await loadScript(false);
+    const ids = Array.from({ length: 120 }, (_, i) => `id-${i}`);
+    const chunkSizes: number[] = [];
+    const rows = await script.loadInChunks(
+      ids,
+      'test load',
+      (chunk: string[], from: number, to: number) => {
+        if (from === 0) chunkSizes.push(chunk.length);
+        // 30 rows per ID: a 50-ID chunk returns 1,500 rows, past the cap.
+        const all = chunk.flatMap((id) =>
+          Array.from({ length: 30 }, (_, i) => ({ id: `${id}-row-${i}` }))
+        );
+        return Promise.resolve({ data: all.slice(from, to + 1), error: null });
+      }
+    );
+    expect(chunkSizes).toEqual([50, 50, 20]);
+    expect(rows).toHaveLength(3600);
+    expect(new Set(rows.map((r: Row) => r.id)).size).toBe(3600);
+  });
+
+  it('loadInChunks: a chunk failure throws instead of returning partial rows', async () => {
+    const script = await loadScript(false);
+    const ids = Array.from({ length: 120 }, (_, i) => `id-${i}`);
+    await expect(
+      script.loadInChunks(ids, 'test load', (chunk: string[]) =>
+        Promise.resolve(
+          chunk[0] === 'id-50'
+            ? { data: null, error: { message: 'fetch failed' } }
+            : { data: chunk.map((id) => ({ id })), error: null }
+        )
+      )
+    ).rejects.toThrow('test load failed: fetch failed');
   });
 });

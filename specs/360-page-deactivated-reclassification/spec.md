@@ -154,6 +154,16 @@ default, `--apply` only on Shahzeb's word after merge+deploy:
   not reachable from the builder environment (Supabase/Doppler
   connector 401); the dry-run prints the exact population before
   any write — recount there, do not assume.
+- Load-mechanics fix (2026-12-22, post-merge dry-run): the real
+  population is 285 accounts / 842 dead destinations. The merged
+  script chunked IN lists by 500 IDs with no row pagination — one
+  destinations load returned 1,535 rows into PostgREST's 1,000-row
+  cap (silent truncation) and the 500-ID configs load died with
+  `fetch failed` (URL length). Fix: 50-ID chunks and range
+  pagination on every chunked load, failing loud before any write
+  if a load cannot complete. Population, proof, flips, counts and
+  idempotency unchanged; still dry-run by default, `--apply` only
+  on Shahzeb's word.
 
 ## Acceptance criteria
 
