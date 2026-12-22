@@ -114,3 +114,34 @@ describe('evaluatePublishReadiness (3-day rate_limited anchor, 20261102160000)',
     expect(evaluatePublishReadiness(dest, account, NOW)).not.toBeNull();
   });
 });
+
+describe('evaluatePublishReadiness (spec 360 parked page_not_accessible)', () => {
+  const NOW2 = new Date('2026-10-30T00:00:00.000Z');
+  const account = { ...BASE_ACCOUNT } as never;
+
+  it('defers a fresh parked deactivated page (cannot be claimed/published)', () => {
+    const dest = {
+      ...DEST,
+      status: 'rate_limited',
+      metadata: {
+        fb_status: 'page_not_accessible',
+        rate_limited_at: '2026-10-29T00:00:00.000Z',
+      },
+    } as never;
+    const result = evaluatePublishReadiness(dest, account, NOW2);
+    expect(result).not.toBeNull();
+    expect(result?.code).toBe('destination_not_active');
+  });
+
+  it('proceeds once the park is 3+ days old (the re-probe)', () => {
+    const dest = {
+      ...DEST,
+      status: 'rate_limited',
+      metadata: {
+        fb_status: 'page_not_accessible',
+        rate_limited_at: '2026-10-26T00:00:00.000Z',
+      },
+    } as never;
+    expect(evaluatePublishReadiness(dest, account, NOW2)).toBeNull();
+  });
+});

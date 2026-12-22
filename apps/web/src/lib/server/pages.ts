@@ -248,15 +248,18 @@ function escapeLikePattern(input: string): string {
  * rank below mirrors that with the same timestamp rule.
  */
 const PAGE_RANK_SQL = `CASE
-  WHEN (${DESTINATION_STATUS_TO_WIRE_SQL}) IN ('invalid_token', 'page_checkpoint', 'page_not_accessible', 'missing_page_access', 'missing_permission', 'check_developer_app', 'account_suspended', '2fa_required_on_BM') THEN 0
-  WHEN (${DESTINATION_STATUS_TO_WIRE_SQL}) IN ('fb_rate_limited', 'page_restricted')
+  WHEN (${DESTINATION_STATUS_TO_WIRE_SQL}) IN ('invalid_token', 'page_checkpoint', 'missing_page_access', 'missing_permission', 'check_developer_app', 'account_suspended', '2fa_required_on_BM') THEN 0
+  WHEN (${DESTINATION_STATUS_TO_WIRE_SQL}) = 'page_not_accessible' AND d.status = 'error' THEN 0
+  WHEN (${DESTINATION_STATUS_TO_WIRE_SQL}) IN ('fb_rate_limited', 'page_restricted', 'page_not_accessible')
+    AND d.status = 'rate_limited'
     AND COALESCE((d.metadata->>'rate_limited_at')::timestamptz, d.updated_at) > now() - interval '3 days' THEN 0
   WHEN (${DESTINATION_STATUS_TO_WIRE_SQL}) = 'paused' THEN 1
-  WHEN (${DESTINATION_STATUS_TO_WIRE_SQL}) IN ('active', 'fb_rate_limited', 'page_restricted') THEN 2
+  WHEN (${DESTINATION_STATUS_TO_WIRE_SQL}) IN ('active', 'fb_rate_limited', 'page_restricted', 'page_not_accessible') THEN 2
   ELSE 3
 END`;
 
-const PAGE_FRESH_RATE_LIMITED_SQL = `(${DESTINATION_STATUS_TO_WIRE_SQL}) IN ('fb_rate_limited', 'page_restricted')
+const PAGE_FRESH_RATE_LIMITED_SQL = `(${DESTINATION_STATUS_TO_WIRE_SQL}) IN ('fb_rate_limited', 'page_restricted', 'page_not_accessible')
+  AND d.status = 'rate_limited'
   AND COALESCE((d.metadata->>'rate_limited_at')::timestamptz, d.updated_at) > now() - interval '3 days'`;
 
 /**
@@ -266,7 +269,7 @@ const PAGE_FRESH_RATE_LIMITED_SQL = `(${DESTINATION_STATUS_TO_WIRE_SQL}) IN ('fb
  * the status filter and the full-set attention count so the two can
  * never disagree about what counts as attention.
  */
-const PAGE_NEEDS_ATTENTION_SQL = `((${DESTINATION_STATUS_TO_WIRE_SQL}) IN ('invalid_token', 'page_checkpoint', 'page_not_accessible', 'missing_page_access', 'missing_permission', 'check_developer_app', 'account_suspended', '2fa_required_on_BM') OR ${PAGE_FRESH_RATE_LIMITED_SQL})`;
+const PAGE_NEEDS_ATTENTION_SQL = `((${DESTINATION_STATUS_TO_WIRE_SQL}) IN ('invalid_token', 'page_checkpoint', 'missing_page_access', 'missing_permission', 'check_developer_app', 'account_suspended', '2fa_required_on_BM') OR ((${DESTINATION_STATUS_TO_WIRE_SQL}) = 'page_not_accessible' AND d.status = 'error') OR ${PAGE_FRESH_RATE_LIMITED_SQL})`;
 
 /**
  * Spec 321: the list ORDER BY for a hub sort. 'attention' is the
@@ -305,10 +308,15 @@ function buildStatusDetailCondition(
   params: unknown[]
 ): string {
   if (detail === 'active') {
-    return `((${DESTINATION_STATUS_TO_WIRE_SQL}) = 'active' OR ((${DESTINATION_STATUS_TO_WIRE_SQL}) IN ('fb_rate_limited', 'page_restricted') AND NOT (${PAGE_FRESH_RATE_LIMITED_SQL})))`;
+    return `((${DESTINATION_STATUS_TO_WIRE_SQL}) = 'active' OR ((${DESTINATION_STATUS_TO_WIRE_SQL}) IN ('fb_rate_limited', 'page_restricted', 'page_not_accessible') AND d.status = 'rate_limited' AND NOT (${PAGE_FRESH_RATE_LIMITED_SQL})))`;
   }
   if (detail === 'fb_rate_limited' || detail === 'page_restricted') {
     return `((${DESTINATION_STATUS_TO_WIRE_SQL}) = '${detail}' AND (${PAGE_FRESH_RATE_LIMITED_SQL}))`;
+  }
+  if (detail === 'page_not_accessible') {
+    // Legacy error rows plus fresh parked rows; a stale parked row
+    // reads active (spec 360 timed re-probe).
+    return `((${DESTINATION_STATUS_TO_WIRE_SQL}) = 'page_not_accessible' AND (d.status = 'error' OR (${PAGE_FRESH_RATE_LIMITED_SQL})))`;
   }
   const p = nextParam();
   params.push(detail);
@@ -343,7 +351,7 @@ function buildPageWhere(
     conditions.push(PAGE_NEEDS_ATTENTION_SQL);
   } else if (filters.status === 'active') {
     conditions.push(
-      `((${DESTINATION_STATUS_TO_WIRE_SQL}) = 'active' OR ((${DESTINATION_STATUS_TO_WIRE_SQL}) IN ('fb_rate_limited', 'page_restricted') AND NOT (${PAGE_FRESH_RATE_LIMITED_SQL})))`
+      `((${DESTINATION_STATUS_TO_WIRE_SQL}) = 'active' OR ((${DESTINATION_STATUS_TO_WIRE_SQL}) IN ('fb_rate_limited', 'page_restricted', 'page_not_accessible') AND d.status = 'rate_limited' AND NOT (${PAGE_FRESH_RATE_LIMITED_SQL})))`
     );
   } else if (filters.status === 'paused') {
     conditions.push(`(${DESTINATION_STATUS_TO_WIRE_SQL}) = 'paused'`);
@@ -586,7 +594,9 @@ function applySupabaseStatusDetail(
     case 'fb_rate_limited':
       return query
         .eq('status', 'rate_limited')
-        .or('metadata->>fb_status.is.null,metadata->>fb_status.neq.page_restricted')
+        .or(
+          'metadata->>fb_status.is.null,and(metadata->>fb_status.neq.page_restricted,metadata->>fb_status.neq.page_not_accessible)'
+        )
         .or(
           `metadata->>rate_limited_at.gt.${freshThresholdIso},and(metadata->>rate_limited_at.is.null,updated_at.gt.${freshThresholdIso}),and(metadata->>rate_limited_at.is.null,updated_at.is.null)`
         );
@@ -596,6 +606,13 @@ function applySupabaseStatusDetail(
         .eq('metadata->>fb_status', 'page_restricted')
         .or(
           `metadata->>rate_limited_at.gt.${freshThresholdIso},and(metadata->>rate_limited_at.is.null,updated_at.gt.${freshThresholdIso}),and(metadata->>rate_limited_at.is.null,updated_at.is.null)`
+        );
+    case 'page_not_accessible':
+      // Legacy error rows plus fresh parked rows (spec 360).
+      return query
+        .eq('metadata->>fb_status', 'page_not_accessible')
+        .or(
+          `status.eq.error,and(status.eq.rate_limited,or(metadata->>rate_limited_at.gt.${freshThresholdIso},and(metadata->>rate_limited_at.is.null,updated_at.gt.${freshThresholdIso}),and(metadata->>rate_limited_at.is.null,updated_at.is.null)))`
         );
     case 'paused':
       return query
@@ -1277,7 +1294,11 @@ function formatPageRow(row: PageDetailRow) {
 function applyRateLimitCooldown<
   T extends { status: FacebookPageStatus; updatedAt: string | Date },
 >(page: T, rateLimitedAt: string | null | undefined): T {
-  if (page.status !== 'fb_rate_limited' && page.status !== 'page_restricted')
+  if (
+    page.status !== 'fb_rate_limited' &&
+    page.status !== 'page_restricted' &&
+    page.status !== 'page_not_accessible'
+  )
     return page;
   return {
     ...page,
@@ -1766,7 +1787,7 @@ export async function getScheduleHubStats(
       Record<string, unknown>
     >(
       `SELECT COUNT(*)::int AS total_pages,
-        COUNT(*) FILTER (WHERE ((${DESTINATION_STATUS_TO_WIRE_SQL}) = 'active' OR ((${DESTINATION_STATUS_TO_WIRE_SQL}) IN ('fb_rate_limited', 'page_restricted') AND NOT (${PAGE_FRESH_RATE_LIMITED_SQL}))))::int AS active_pages,
+        COUNT(*) FILTER (WHERE ((${DESTINATION_STATUS_TO_WIRE_SQL}) = 'active' OR ((${DESTINATION_STATUS_TO_WIRE_SQL}) IN ('fb_rate_limited', 'page_restricted', 'page_not_accessible') AND d.status = 'rate_limited' AND NOT (${PAGE_FRESH_RATE_LIMITED_SQL}))))::int AS active_pages,
         COALESCE(SUM(GREATEST(COALESCE((d.metadata->>'current_followers')::int, 0) - COALESCE((d.metadata->>'starting_followers')::int, 0), 0)), 0)::bigint AS followers_gained,
         COALESCE(SUM(COALESCE((d.metadata->>'current_followers')::int, 0)), 0)::bigint AS total_followers
       FROM destinations d

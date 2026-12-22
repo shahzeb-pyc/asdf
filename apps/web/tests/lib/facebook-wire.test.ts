@@ -140,7 +140,6 @@ describe('facebook-wire checkpoint marker', () => {
         'check_developer_app',
         'account_suspended',
         '2fa_required_on_BM',
-        'page_not_accessible',
         'invalid_token',
       ] as const) {
         expect(wirePageStatusToUnified(status)).toEqual({
@@ -216,5 +215,35 @@ describe('facebook-wire page restricted — spec 356', () => {
     expect(restrictedAt).toBeGreaterThan(-1);
     expect(rateLimitedAt).toBeGreaterThan(-1);
     expect(restrictedAt).toBeLessThan(rateLimitedAt);
+  });
+});
+
+describe('facebook-wire page not accessible parked — spec 360', () => {
+  it('reads rate_limited + page_not_accessible marker as page_not_accessible', () => {
+    expect(
+      unifiedDestinationStatusToWire('rate_limited', {
+        fb_status: 'page_not_accessible',
+      })
+    ).toBe('page_not_accessible');
+    // Legacy error shape still reads the same label.
+    expect(
+      unifiedDestinationStatusToWire('error', {
+        fb_status: 'page_not_accessible',
+      })
+    ).toBe('page_not_accessible');
+  });
+
+  it('writes page_not_accessible as parked rate_limited + marker (timed re-probe)', () => {
+    expect(wirePageStatusToUnified('page_not_accessible')).toEqual({
+      status: 'rate_limited',
+      pausedMarker: null,
+      detailMarker: 'page_not_accessible',
+    });
+  });
+
+  it('SQL fragment carries the parked branch', () => {
+    expect(DESTINATION_STATUS_TO_WIRE_SQL).toContain(
+      "d.status = 'rate_limited' AND d.metadata->>'fb_status' = 'page_not_accessible'"
+    );
   });
 });

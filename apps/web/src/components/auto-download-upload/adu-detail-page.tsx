@@ -758,7 +758,9 @@ function AduDetailPageInner({ subdomain, configId }: { subdomain: string; config
       : config.destinationStatus === 'rate_limited'
         ? config.destinationFbStatus === 'page_restricted'
           ? 'page_restricted'
-          : 'fb_rate_limited'
+          : config.destinationFbStatus === 'page_not_accessible'
+            ? 'page_not_accessible'
+            : 'fb_rate_limited'
         : config.status;
   const statusAlert = getAduDetailStatusAlert(alertStatus, config.syncStatus);
   const hubHref = `/tenant/${subdomain}/auto-download-upload${hubQuery ? `?${hubQuery}` : ''}`;

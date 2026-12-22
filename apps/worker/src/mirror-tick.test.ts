@@ -1002,6 +1002,52 @@ describe('processMirrorCheck Facebook error detail — spec 155', () => {
     expect(state.postUpdates[0]?.patch.status).toBe('failed');
   });
 
+  it('190 deactivated-page message stamps page_not_accessible + anchor (spec 360)', async () => {
+    const state = newState();
+    state.publishFailsFor.add('https://example.com/v1.mp4');
+    state.publishError = graphError('This Page access token belongs to a Page that is not accessible.', 190);
+    const result = await processMirrorCheck(
+      fakeDeps(state, [reel('v1', 1761720000)]),
+      mirror(),
+    );
+    expect(result.failed).toBe(1);
+    const stamp = finalStamp(state);
+    expect(stamp.status).toBe('error');
+    expect(stamp.fbStatus).toBe('page_not_accessible');
+    expect(stamp.fbRateLimitedAt).toBe(NOW.toISOString());
+  });
+
+  it('fresh own page-not-accessible anchor skips; stale anchor re-probes and clears (spec 360)', async () => {
+    const fresh = newState();
+    const freshResult = await processMirrorCheck(
+      fakeDeps(fresh, [reel('v1', 1761720000)]),
+      mirror({
+        status: 'error',
+        fbStatus: 'page_not_accessible',
+        fbRateLimitedAt: '2026-10-29T11:00:00.000Z',
+        targetStatus: 'active',
+      }),
+    );
+    expect(freshResult).toEqual({ posted: 0, skipped: 0, failed: 0 });
+    expect(fresh.fetchFeedCalls).toBe(0);
+    expect(fresh.published).toEqual([]);
+
+    const stale = newState();
+    await processMirrorCheck(
+      fakeDeps(stale, []),
+      mirror({
+        status: 'error',
+        fbStatus: 'page_not_accessible',
+        fbRateLimitedAt: '2026-10-25T12:00:00.000Z',
+        targetStatus: 'active',
+      }),
+    );
+    const stamp = finalStamp(stale);
+    expect(stamp.status).toBe('active');
+    expect(stamp.fbStatus).toBeNull();
+    expect(stamp.fbRateLimitedAt).toBeNull();
+  });
+
   it('stamps the 3-day anchor on a rate-limited publish failure', async () => {
     const state = newState();
     state.publishFailsFor.add('https://example.com/v1.mp4');

@@ -440,7 +440,11 @@ export function resolveMirrorDisplayStatus(input: {
   const own = pageStatusFromMirrorFbStatus(
     typeof input.fbStatus === 'string' ? input.fbStatus : null
   );
-  if (own === 'fb_rate_limited' || own === 'page_restricted') {
+  if (
+    own === 'fb_rate_limited' ||
+    own === 'page_restricted' ||
+    own === 'page_not_accessible'
+  ) {
     const anchor = input.fbRateLimitedAt ? Date.parse(input.fbRateLimitedAt) : Number.NaN;
     const nowMs = input.now ? input.now.getTime() : Date.now();
     if (!Number.isNaN(anchor) && nowMs - anchor >= FB_RATE_LIMITED_COOLDOWN_MS) {

@@ -163,6 +163,22 @@ describe('evaluateAduPublishError — page restricted / check developer app (spe
 });
 
 describe('evaluateAduPublishError — page not accessible', () => {
+  it('190 deactivated-page message parks this page only (spec 360)', () => {
+    expect(decide(190, undefined, 'This Page access token belongs to a Page that is not accessible.')).toEqual({
+      aduStatus: 'page_not_accessible',
+      destinationStatus: 'rate_limited',
+      destinationFbStatus: 'page_not_accessible',
+      accountStatus: null,
+      userMessage: 'real',
+    });
+  });
+
+  it('account-death subcodes still win over the deactivated message (spec 360)', () => {
+    for (const subcode of [458, 460, 463]) {
+      expect(decide(190, subcode, 'This Page access token belongs to a Page that is not accessible.').aduStatus).toBe('invalid_token');
+    }
+  });
+
   it('HTTP 404 (httpStatus) is page_not_accessible', () => {
     expect(decide(null, null, 'Facebook Graph API error: HTTP 404', 404).aduStatus).toBe(
       'page_not_accessible',
@@ -300,15 +316,16 @@ describe('evaluateAduPublishError — destinationFbStatus marker (spec 204)', ()
   });
 
   it('config-only flips leave the marker untouched (no destination flip)', () => {
-    // 190/492 flips only the config; 200 missing_permission and
-    // HTTP 404 page_not_accessible likewise. Stamping a reason onto
-    // a destination that keeps its status would assert a cause the
-    // record does not state. (368/1404112 page_restricted DOES flip
-    // the destination and stamps its marker — spec 356.)
+    // 190/492 flips only the config; 200 missing_permission likewise.
+    // Stamping a reason onto a destination that keeps its status
+    // would assert a cause the record does not state. (368/1404112
+    // page_restricted and spec 360 page_not_accessible DO flip the
+    // destination to the parked shape and stamp their markers.)
     expect(decide(190, 492).destinationFbStatus).toBeUndefined();
     expect(decide(200).destinationFbStatus).toBeUndefined();
     expect(decide(368, 1404112).destinationFbStatus).toBe('page_restricted');
-    expect(decide('http_404').destinationFbStatus).toBeUndefined();
+    expect(decide('http_404').destinationStatus).toBe('rate_limited');
+    expect(decide('http_404').destinationFbStatus).toBe('page_not_accessible');
   });
 
   it('content and transient failures leave the marker untouched', () => {

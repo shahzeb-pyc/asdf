@@ -158,7 +158,9 @@ async function fetchPublishNowGate(
   }
   const wire = unifiedDestinationStatusToWire(rawStatus, metadata);
   const effective =
-    wire === 'fb_rate_limited' || wire === 'page_restricted'
+    wire === 'fb_rate_limited' ||
+    wire === 'page_restricted' ||
+    wire === 'page_not_accessible'
       ? evaluatePageHealth({
           status: wire,
           updatedAt,

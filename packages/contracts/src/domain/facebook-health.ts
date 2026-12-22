@@ -17,9 +17,11 @@ export interface GraphApiErrorEvaluation {
  * Page-gone signal, shared with the worker publisher and the mirror
  * tick (spec 155): a body-less HTTP 404, or a message saying the
  * page is gone, means `page_not_accessible` — the page was removed
- * or the account lost access to it. No numeric Graph code carries
- * this fact, so it is checked from the HTTP/message facts only,
- * exactly like the ADU mapper's no-numeric-code branch.
+ * or the account lost access to it. Spec 360 adds the evidenced
+ * deactivated-page message (Graph 190, "This Page access token
+ * belongs to a Page that is not accessible") so an uncoded arrival
+ * of the same fact classifies the same way; the coded 190 branch
+ * below handles it at the source.
  */
 export function isPageGoneSignal(
   message?: string | null | undefined,
@@ -27,7 +29,11 @@ export function isPageGoneSignal(
 ): boolean {
   if (httpStatus === 404) return true;
   const text = (message ?? '').toLowerCase();
-  return text.includes('page not found') || text.includes('does not exist');
+  return (
+    text.includes('page not found') ||
+    text.includes('does not exist') ||
+    text.includes('page access token belongs to a page that is not accessible')
+  );
 }
 
 const CHECK_DEVELOPER_APP_SUBCODES = new Set([2069030, 2069031, 2069033]);
@@ -42,7 +48,12 @@ const CHECK_DEVELOPER_APP_SUBCODES = new Set([2069030, 2069031, 2069033]);
  *   subcode 2069031 is a developer-app problem — check_developer_app (spec 155);
  *   subcode 2069032 is an app bug (wrong token type) — active/active,
  *   non-transient, no re-auth, and the ADU mapper turns it into a generic
- *   backend message.
+ *   backend message. Spec 360: a 190 whose message is the evidenced
+ *   deactivated-page text ("This Page access token belongs to a Page
+ *   that is not accessible") is the PAGE gone, not the account dead —
+ *   page_not_accessible with the account kept active, parked on the
+ *   timed re-probe shape (coarse rate_limited + marker + 3-day anchor,
+ *   spec 356 pattern). Recognised account-death subcodes still win.
  * - Error 10 / 200-299: permission family, not a dead token (spec 155,
  *   ADU table): subcodes 2069030/2069031/2069033, or 200 + "api access
  *   blocked", map to check_developer_app; everything else maps to
@@ -66,8 +77,9 @@ const CHECK_DEVELOPER_APP_SUBCODES = new Set([2069030, 2069031, 2069033]);
  * - Error 1609005: Bad/unreachable link -> keeps pageStatus 'active', marks post as failed (isTransient: false) with bad link reason.
  * - Error 4, 17, 32, 341, 613, 80000-80014 (API call volume rate limits): keeps accountStatus and pageStatus 'active' with isTransient: true.
  *
- * The optional `message` argument refines only the 368 and 10/200-299
- * rows above. Existing `(code, subcode)` callers are unaffected.
+ * The optional `message` argument refines the 190 deactivated-page
+ * row (spec 360) and the 368 and 10/200-299 rows above. Existing
+ * `(code, subcode)` callers are unaffected.
  */
 export function evaluateGraphApiError(
   code: number,
@@ -152,6 +164,28 @@ export function evaluateGraphApiError(
         requiresReauth: false,
         message:
           'The app called Facebook with the wrong token type. This is an app issue, not an account issue.',
+      };
+    }
+    // Spec 360: the page itself is deactivated/gone — Facebook says
+    // the PAGE access token belongs to a Page that is not accessible.
+    // The account token is not proven dead (siblings kept posting in
+    // the evidenced case), so the account stays active and only this
+    // page parks as page_not_accessible on the timed re-probe shape.
+    // Non-transient: a definitive page state, not a throttle — the
+    // failed item fails and the next due attempt after the 3-day
+    // window is the re-probe.
+    if (
+      lowerMessage.includes(
+        'page access token belongs to a page that is not accessible'
+      )
+    ) {
+      return {
+        accountStatus: 'active',
+        pageStatus: 'page_not_accessible',
+        isTransient: false,
+        requiresReauth: false,
+        message:
+          'This Page access token belongs to a Page that is not accessible.',
       };
     }
     return {
@@ -443,6 +477,9 @@ export function evaluateAccountHealth(
  * - 'paused': user explicitly paused publishing on this Page; remains 'paused' until manually resumed.
  * - 'fb_rate_limited' (Error 368 / Subcode 1390008) automatically turns back to 'active' after 3 days.
  * - 'page_restricted' (Error 368 / Subcode 1404112, spec 356) likewise turns back to 'active' after 3 days.
+ * - 'page_not_accessible' parked on the timed re-probe shape (spec 360)
+ *   likewise turns back to 'active' after 3 days — the next attempt
+ *   re-probes the page; a still-gone page re-parks with a fresh anchor.
  * - 'page_checkpoint' (Error 368 / Subcode 4854002) remains 'page_checkpoint' until manually turned to 'active'.
  */
 export function evaluatePageHealth(
@@ -457,9 +494,17 @@ export function evaluatePageHealth(
     return 'paused';
   }
 
-  const effectiveTimestamp = page.rateLimitedAt ?? page.updatedAt;
+  // Spec 360: page_not_accessible flips only on its explicit park
+  // anchor — a legacy error row carrying the marker (pre-360 shape)
+  // has no anchor and must never read active on updated_at age.
+  const effectiveTimestamp =
+    page.status === 'page_not_accessible'
+      ? page.rateLimitedAt
+      : (page.rateLimitedAt ?? page.updatedAt);
   if (
-    (page.status === 'fb_rate_limited' || page.status === 'page_restricted') &&
+    (page.status === 'fb_rate_limited' ||
+      page.status === 'page_restricted' ||
+      page.status === 'page_not_accessible') &&
     effectiveTimestamp
   ) {
     const rateLimitedDate = new Date(effectiveTimestamp);

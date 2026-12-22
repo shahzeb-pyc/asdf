@@ -139,7 +139,9 @@ export async function handleDestinationRetry(
         ? destination.metadata.rate_limited_at
         : null;
     const effective =
-      (wire === 'fb_rate_limited' || wire === 'page_restricted') &&
+      (wire === 'fb_rate_limited' ||
+        wire === 'page_restricted' ||
+        wire === 'page_not_accessible') &&
       rateLimitedAt
         ? evaluatePageHealth({
             status: wire,

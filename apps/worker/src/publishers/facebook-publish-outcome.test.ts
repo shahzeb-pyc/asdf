@@ -350,13 +350,25 @@ describe('FacebookPublisher spec-155 outcome fb_status marker', () => {
     expect(outcome.targetDestinationFbStatus).toBeNull();
   });
 
+  it('190 deactivated-page message parks page_not_accessible, account untouched (spec 360)', async () => {
+    const outcome = await publishOutcome(graphError('This Page access token belongs to a Page that is not accessible.', 190));
+    expect(outcome.status).toBe('failed');
+    expect(outcome.targetDestinationStatus).toBe('rate_limited');
+    expect(outcome.targetDestinationFbStatus).toBe('page_not_accessible');
+    expect(outcome.targetAccountStatus).toBeUndefined();
+    expect(outcome.error?.code).toBe('190');
+    expect(outcome.error?.message).toBe('This Page access token belongs to a Page that is not accessible.');
+  });
+
   it('a body-less page-gone failure maps to page_not_accessible', async () => {
     const outcome = await publishOutcome(new Error('Page not found.'));
-    expect(outcome.targetDestinationStatus).toBe('error');
+    // Spec 360: parked timed (coarse rate_limited + marker), so the
+    // page re-probes after 3 days instead of sitting terminal.
+    expect(outcome.targetDestinationStatus).toBe('rate_limited');
     expect(outcome.targetDestinationFbStatus).toBe('page_not_accessible');
-    // Uncoded errors stay retryable by the old fallback; the
-    // destination flip to `error` makes the retry defer instead of
-    // re-publishing into a gone page.
+    // Uncoded errors stay retryable by the old fallback; the parked
+    // destination makes the retry defer instead of re-publishing
+    // into a gone page while the park is fresh.
     expect(outcome.status).toBe('retry');
   });
 

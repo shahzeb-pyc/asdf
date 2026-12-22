@@ -204,11 +204,16 @@ export function aduDisplayStatus(
     return ADU_PAGE_STATUS_LABELS[status];
   }
   if (destination.status === 'rate_limited') {
-    // Spec 356: a page-restricted destination rides the coarse
-    // rate_limited status; its marker distinguishes the label.
-    return destination.fbStatus === 'page_restricted'
-      ? ADU_PAGE_STATUS_LABELS.page_restricted
-      : ADU_PAGE_STATUS_LABELS.fb_rate_limited;
+    // Spec 356/360: page-restricted and deactivated-page destinations
+    // ride the coarse rate_limited status; the marker distinguishes
+    // the label.
+    if (destination.fbStatus === 'page_restricted') {
+      return ADU_PAGE_STATUS_LABELS.page_restricted;
+    }
+    if (destination.fbStatus === 'page_not_accessible') {
+      return ADU_PAGE_STATUS_LABELS.page_not_accessible;
+    }
+    return ADU_PAGE_STATUS_LABELS.fb_rate_limited;
   }
   if (destination.status === 'disconnected') return 'Disconnected';
   if (destination.status === 'error') {

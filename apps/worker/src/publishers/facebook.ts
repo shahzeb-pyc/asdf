@@ -264,10 +264,15 @@ function mapDestinationStatus(
   oldPageStatus: string
 ): DatabaseDestinationRow['status'] | undefined {
   switch (oldPageStatus) {
-    // Spec 356: page-restricted parks on the coarse rate_limited
-    // status (same 3-day anchor/recovery); the marker distinguishes it.
+    // Spec 356/360: page-restricted and deactivated-page
+    // (page_not_accessible) park on the coarse rate_limited status
+    // (same 3-day anchor/timed re-probe); the marker distinguishes
+    // them. While fresh the destination is unclaimable; after the
+    // window the claim flips it active and the next publish
+    // re-probes — success reactivates, failure re-parks.
     case 'fb_rate_limited':
     case 'page_restricted':
+    case 'page_not_accessible':
       return 'rate_limited';
     case 'invalid_token':
       return 'error';
@@ -279,7 +284,6 @@ function mapDestinationStatus(
     // status. Queued work pauses on `error` (the readiness check
     // treats it as unclaimable) and is never failed for the error
     // itself.
-    case 'page_not_accessible':
     case 'missing_page_access':
     case 'missing_permission':
     case 'check_developer_app':
@@ -871,7 +875,9 @@ export class FacebookPublisher implements Publisher {
     let targetDestinationStatus: DatabaseDestinationRow['status'] | undefined;
     let targetDestinationFbStatus: PublishOutcome['targetDestinationFbStatus'];
     if (pageGone) {
-      targetDestinationStatus = 'error';
+      // Spec 360: park timed like the coded 190 deactivated-page
+      // branch, so an uncoded page-gone also re-probes after 3 days.
+      targetDestinationStatus = 'rate_limited';
       targetDestinationFbStatus = 'page_not_accessible';
     } else if (evaluation?.pageStatus && evaluation.pageStatus !== 'active') {
       targetDestinationStatus = mapDestinationStatus(evaluation.pageStatus);

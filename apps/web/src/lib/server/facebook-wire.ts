@@ -144,13 +144,22 @@ export function unifiedDestinationStatusToWire(
   if (status === 'error' && isFbDetailMarker(metadata?.[PAUSED_MARKER_KEY])) {
     return metadata[PAUSED_MARKER_KEY] as FacebookPageStatus;
   }
-  // Spec 356: a page-restricted destination rides the coarse
-  // rate_limited status; its marker distinguishes it on read-back.
+  // Spec 356/360: page-restricted and deactivated-page destinations
+  // ride the coarse rate_limited status; the marker distinguishes
+  // them on read-back. Freshness (stale reads active) is applied by
+  // the callers' evaluatePageHealth / SQL freshness rules, exactly
+  // as for page_restricted.
   if (
     status === 'rate_limited' &&
     metadata?.[PAUSED_MARKER_KEY] === 'page_restricted'
   ) {
     return 'page_restricted';
+  }
+  if (
+    status === 'rate_limited' &&
+    metadata?.[PAUSED_MARKER_KEY] === 'page_not_accessible'
+  ) {
+    return 'page_not_accessible';
   }
   switch (status) {
     case 'active':
@@ -193,10 +202,17 @@ export function wirePageStatusToUnified(status: FacebookPageStatus): {
         pausedMarker: null,
         detailMarker: 'page_restricted',
       };
+    // Spec 360: deactivated page parks timed on coarse rate_limited
+    // + marker (3-day re-probe), same shape as page_restricted.
+    case 'page_not_accessible':
+      return {
+        status: 'rate_limited',
+        pausedMarker: null,
+        detailMarker: 'page_not_accessible',
+      };
     case 'page_checkpoint':
       return { status: 'error', pausedMarker: null, detailMarker: 'checkpoint' };
     case 'invalid_token':
-    case 'page_not_accessible':
     case 'missing_page_access':
     case 'missing_permission':
     case 'check_developer_app':
@@ -214,6 +230,7 @@ export const DESTINATION_STATUS_TO_WIRE_SQL = `CASE
   WHEN d.status = 'error' AND d.metadata->>'fb_status' = 'checkpoint' THEN 'page_checkpoint'
   WHEN d.status = 'error' AND d.metadata->>'fb_status' IN ('invalid_token', 'page_not_accessible', 'missing_page_access', 'missing_permission', 'check_developer_app', 'account_suspended', '2fa_required_on_BM') THEN d.metadata->>'fb_status'
   WHEN d.status = 'rate_limited' AND d.metadata->>'fb_status' = 'page_restricted' THEN 'page_restricted'
+  WHEN d.status = 'rate_limited' AND d.metadata->>'fb_status' = 'page_not_accessible' THEN 'page_not_accessible'
   WHEN d.status = 'active' THEN 'active'
   WHEN d.status = 'rate_limited' THEN 'fb_rate_limited'
   WHEN d.status = 'error' THEN 'invalid_token'

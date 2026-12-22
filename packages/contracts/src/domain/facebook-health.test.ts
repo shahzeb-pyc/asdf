@@ -196,7 +196,28 @@ describe('evaluateGraphApiError — spec 155 Facebook error statuses', () => {
     expect(result?.pageStatus).toBe('fb_rate_limited');
   });
 
+  it('190 deactivated-page message is page_not_accessible, account active (spec 360)', () => {
+    const result = evaluateGraphApiError(190, undefined, 'This Page access token belongs to a Page that is not accessible.');
+    expect(result?.pageStatus).toBe('page_not_accessible');
+    expect(result?.accountStatus).toBe('active');
+    expect(result?.requiresReauth).toBe(false);
+    expect(result?.isTransient).toBe(false);
+  });
+
+  it('genuine account-death 190s still expire the account (spec 360)', () => {
+    for (const subcode of [458, 460, 463]) {
+      const result = evaluateGraphApiError(190, subcode, 'This Page access token belongs to a Page that is not accessible.');
+      expect(result?.pageStatus).toBe('invalid_token');
+      expect(result?.accountStatus).toBe('expired');
+      expect(result?.requiresReauth).toBe(true);
+    }
+    const generic = evaluateGraphApiError(190, undefined, 'Access token is invalid or revoked.');
+    expect(generic?.pageStatus).toBe('invalid_token');
+    expect(generic?.accountStatus).toBe('expired');
+  });
+
   it('isPageGoneSignal: HTTP 404 or a page-gone message, nothing else', () => {
+    expect(isPageGoneSignal('This Page access token belongs to a Page that is not accessible.')).toBe(true);
     expect(isPageGoneSignal('Page not found')).toBe(true);
     expect(isPageGoneSignal('This page does not exist')).toBe(true);
     expect(isPageGoneSignal(null, 404)).toBe(true);
@@ -208,6 +229,29 @@ describe('evaluateGraphApiError — spec 155 Facebook error statuses', () => {
 
 
 describe('evaluatePageHealth — page restricted auto-recovery (spec 356)', () => {
+  it('parked page_not_accessible re-probes after 3 days; legacy row without anchor never flips (spec 360)', () => {
+    const now2 = new Date('2026-12-20T12:00:00Z');
+    expect(
+      evaluatePageHealth(
+        { status: 'page_not_accessible', rateLimitedAt: '2026-12-19T12:00:00Z' },
+        now2
+      )
+    ).toBe('page_not_accessible');
+    expect(
+      evaluatePageHealth(
+        { status: 'page_not_accessible', rateLimitedAt: '2026-12-16T12:00:00Z' },
+        now2
+      )
+    ).toBe('active');
+    // Legacy error row: no park anchor, old updated_at — stays put.
+    expect(
+      evaluatePageHealth(
+        { status: 'page_not_accessible', updatedAt: '2026-12-01T12:00:00Z' },
+        now2
+      )
+    ).toBe('page_not_accessible');
+  });
+
   const now = new Date('2026-12-20T12:00:00Z');
   it('fresh restriction stays page_restricted; stale flips back to active', () => {
     expect(

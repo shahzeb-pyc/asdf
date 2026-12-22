@@ -393,7 +393,11 @@ function isFacebookTargetCheckable(mirror: MirrorTickMirror, now: Date): boolean
  * no cooldown is in force.
  */
 function isOwnRateLimitCooldownActive(mirror: MirrorTickMirror, now: Date): boolean {
-  if (mirror.fbStatus !== 'fb_rate_limited' && mirror.fbStatus !== 'page_restricted')
+  if (
+    mirror.fbStatus !== 'fb_rate_limited' &&
+    mirror.fbStatus !== 'page_restricted' &&
+    mirror.fbStatus !== 'page_not_accessible'
+  )
     return false;
   const anchor = mirror.fbRateLimitedAt ? Date.parse(mirror.fbRateLimitedAt) : Number.NaN;
   return !Number.isNaN(anchor) && now.getTime() - anchor < FB_RATE_LIMITED_COOLDOWN_MS;
@@ -840,7 +844,9 @@ export async function processMirrorCheck(
             fbStatusPatch = {
               fbStatus: mapped,
               fbRateLimitedAt:
-                mapped === 'fb_rate_limited' || mapped === 'page_restricted'
+                mapped === 'fb_rate_limited' ||
+                mapped === 'page_restricted' ||
+                mapped === 'page_not_accessible'
                   ? now.toISOString()
                   : null,
             };
