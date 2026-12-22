@@ -308,6 +308,23 @@ describe('backfill-page-deactivated-360 main (spec 360)', () => {
     });
   });
 
+  it('second --apply run is a no-op (idempotent)', async () => {
+    const script = await loadScript(true);
+    await script.main();
+    logs = [];
+    await script.main();
+    const r = report() as unknown as {
+      restoredAccounts: string[];
+      restoredDestinations: string[];
+      parkedDestinations: string[];
+      after: Record<string, number>;
+    };
+    expect(r.restoredAccounts).toEqual([]);
+    expect(r.restoredDestinations).toEqual([]);
+    expect(r.parkedDestinations).toEqual([]);
+    expect(r.after.expiredAccounts).toBe(0);
+  });
+
   it('unproven account token restores nothing for that account', async () => {
     globalThis.fetch = vi.fn(async () => ({
       ok: false,

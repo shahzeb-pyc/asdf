@@ -255,6 +255,43 @@ describe('handleListPages statusDetail (spec 155)', () => {
     expect(dataQuery?.params).not.toContain('fb_rate_limited');
   });
 
+  it('SQL path: page_not_accessible matches legacy error + fresh parked rows (spec 360)', async () => {
+    const db = fakeSqlDb();
+    const res = await handleListPages(request('page_not_accessible'), 'acme', db as never);
+    expect(res.status).toBe(200);
+    const dataQuery = db.calls.find((c) => c.sql.includes('FROM destinations d') && !c.sql.includes('COUNT(*)'));
+    expect(dataQuery).toBeDefined();
+    expect(dataQuery?.sql).toContain("'page_not_accessible'");
+    expect(dataQuery?.sql).toContain("d.status = 'error'");
+    expect(dataQuery?.sql).toContain('rate_limited_at');
+    expect(dataQuery?.params).not.toContain('page_not_accessible');
+  });
+
+  it('Supabase path: page_not_accessible detail predicate (spec 360)', async () => {
+    const db = fakeSupabaseDb();
+    const res = await handleListPages(request('page_not_accessible'), 'acme', db as never);
+    expect(res.status).toBe(200);
+    const destQueries = db.queries.filter((q) => q.table === 'destinations');
+    expect(
+      destQueries.some((q) =>
+        q.calls.some(
+          (c) => c.method === 'eq' && c.args[0] === 'metadata->>fb_status' && c.args[1] === 'page_not_accessible'
+        )
+      )
+    ).toBe(true);
+    expect(
+      destQueries.some((q) =>
+        q.calls.some(
+          (c) =>
+            c.method === 'or' &&
+            typeof c.args[0] === 'string' &&
+            (c.args[0] as string).includes('status.eq.error') &&
+            (c.args[0] as string).includes('status.eq.rate_limited')
+        )
+      )
+    ).toBe(true);
+  });
+
   it('SQL path: an unknown statusDetail value narrows nothing', async () => {
     const db = fakeSqlDb();
     const res = await handleListPages(request('not_a_status'), 'acme', db as never);
