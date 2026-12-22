@@ -201,7 +201,11 @@ function friendlyReason(error: unknown): string {
   const failure = toGraphFailure(error);
   if (isAccountRestricted(failure)) return ACCOUNT_RESTRICTED_MESSAGE;
   if (failure.code !== undefined) {
-    const evaluation = evaluateGraphApiError(failure.code, failure.subcode);
+    const evaluation = evaluateGraphApiError(
+      failure.code,
+      failure.subcode,
+      failure.message
+    );
     if (evaluation?.message) return evaluation.message;
   }
   return failure.message;

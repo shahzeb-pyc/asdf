@@ -243,7 +243,8 @@ async function applyAduPublishErrorDecision(
     };
     if (
       decision.aduStatus === 'fb_rate_limited' ||
-      decision.aduStatus === 'page_restricted'
+      decision.aduStatus === 'page_restricted' ||
+      decision.aduStatus === 'page_not_accessible'
     ) {
       configUpdate.rate_limited_at = opts.now.toISOString();
     }
@@ -605,7 +606,8 @@ export async function runAduTick(options: {
   const supabase = db as unknown as SupabaseClient;
 
   // --- Rate-limit auto-recovery ---------------------------------------
-  // Configs in fb_rate_limited whose rate_limited_at anchor is 3+
+  // Configs in fb_rate_limited / page_restricted / page_not_accessible
+  // (spec 360 timed re-probe) whose rate_limited_at anchor is 3+
   // days old flip back to active; the user does nothing. Keyset pages
   // of ADU_TICK_PAGE_SIZE; a load failure that is not a missing table
   // throws, a missing table is a clean skip (same rule as the stale
@@ -619,8 +621,8 @@ export async function runAduTick(options: {
     for (;;) {
       let recoveryQuery = supabase
         .from('adu_configs')
-        .select('id')
-        .in('status', ['fb_rate_limited', 'page_restricted'])
+        .select('id, destination_id, status')
+        .in('status', ['fb_rate_limited', 'page_restricted', 'page_not_accessible'])
         .lt('rate_limited_at', recoverBefore)
         .order('id', { ascending: true })
         .limit(ADU_TICK_PAGE_SIZE);
@@ -632,7 +634,11 @@ export async function runAduTick(options: {
           `ADU rate-limit recovery load failed: ${recoveryError.code ?? 'unknown'} ${recoveryError.message}`,
         );
       }
-      const batch = (recoveryBatch ?? []) as Array<{ id: string }>;
+      const batch = (recoveryBatch ?? []) as Array<{
+        id: string;
+        destination_id: string;
+        status: string;
+      }>;
       for (const row of batch) {
         const { error: recoverError } = await supabase
           .from('adu_configs')
@@ -642,11 +648,57 @@ export async function runAduTick(options: {
             updated_at: now.toISOString(),
           })
           .eq('id', row.id)
-          .in('status', ['fb_rate_limited', 'page_restricted']);
+          .in('status', ['fb_rate_limited', 'page_restricted', 'page_not_accessible']);
         if (recoverError) {
           console.error(
             `ADU rate-limit recovery failed: config=${row.id} code=${recoverError.code ?? 'unknown'}`,
           );
+          continue;
+        }
+        // Spec 360: a deactivated page parked its destination on
+        // coarse rate_limited + marker. Reactivate that destination
+        // with the config so the card never shows a stale parked
+        // label and the next job is the re-probe. Guarded on the
+        // destination still being parked with this marker — a
+        // destination that moved on (reconnect, manual flip) is
+        // left untouched. Failure is loud; the config is already
+        // active and the next failure re-parks both.
+        if (row.status === 'page_not_accessible' && row.destination_id) {
+          const { data: dest, error: destLoadError } = await supabase
+            .from('destinations')
+            .select('id, status, metadata')
+            .eq('id', row.destination_id)
+            .maybeSingle();
+          if (destLoadError) {
+            console.error(
+              `ADU page-not-accessible destination load failed: config=${row.id} destination=${row.destination_id} code=${destLoadError.code ?? 'unknown'}`,
+            );
+          } else if (
+            dest &&
+            dest.status === 'rate_limited' &&
+            (dest.metadata as Record<string, unknown> | null)?.fb_status ===
+              'page_not_accessible'
+          ) {
+            const metadata = {
+              ...((dest.metadata as Record<string, unknown> | null) ?? {}),
+            };
+            delete metadata.fb_status;
+            delete metadata.rate_limited_at;
+            const { error: destError } = await supabase
+              .from('destinations')
+              .update({
+                status: 'active',
+                metadata,
+                updated_at: now.toISOString(),
+              })
+              .eq('id', row.destination_id)
+              .eq('status', 'rate_limited');
+            if (destError) {
+              console.error(
+                `ADU page-not-accessible destination recovery failed: config=${row.id} destination=${row.destination_id} code=${destError.code ?? 'unknown'}`,
+              );
+            }
+          }
         }
       }
       if (batch.length < ADU_TICK_PAGE_SIZE) break;

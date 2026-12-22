@@ -1050,6 +1050,36 @@ describe('spec 155: mirror Facebook detail (fb_status)', () => {
         )!,
       ),
     ).toBe('fb_rate_limited');
+    // Spec 360: parked deactivated target — fresh reads
+    // page_not_accessible, stale anchor reads as active.
+    expect(
+      targetFbStatusFor(
+        fbMirror,
+        asDestinationRow(
+          destRow({
+            status: 'rate_limited',
+            metadata: {
+              fb_status: 'page_not_accessible',
+              rate_limited_at: new Date(Date.now() - 60_000).toISOString(),
+            },
+          }),
+        )!,
+      ),
+    ).toBe('page_not_accessible');
+    expect(
+      targetFbStatusFor(
+        fbMirror,
+        asDestinationRow(
+          destRow({
+            status: 'rate_limited',
+            metadata: {
+              fb_status: 'page_not_accessible',
+              rate_limited_at: '2026-10-25T12:00:00.000Z',
+            },
+          }),
+        )!,
+      ),
+    ).toBeNull();
   });
 
   it('toMirrorListView carries the mirror detail + anchor + target fallback', () => {

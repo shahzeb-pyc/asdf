@@ -202,6 +202,25 @@ function pageRestricted(): AduPublishErrorDecision {
   };
 }
 
+/**
+ * Spec 360: the page itself is deactivated/gone (Graph 190, "This
+ * Page access token belongs to a Page that is not accessible", or
+ * the uncoded page-gone signal). Same parking shape as
+ * pageRestricted — destination `rate_limited`, 3-day anchor, timed
+ * re-probe — with the existing `page_not_accessible` label/marker.
+ * The account is never flipped: one dead page must not take down
+ * its siblings.
+ */
+function pageNotAccessible(): AduPublishErrorDecision {
+  return {
+    aduStatus: 'page_not_accessible',
+    destinationStatus: 'rate_limited',
+    destinationFbStatus: markerForAduStatus('page_not_accessible'),
+    accountStatus: null,
+    userMessage: 'real',
+  };
+}
+
 export function evaluateAduPublishError(
   input: AduPublishErrorInput,
 ): AduPublishErrorDecision {
@@ -219,6 +238,18 @@ export function evaluateAduPublishError(
       if (subcode === 492) return statusOnly('missing_page_access');
       if (subcode === 2069031) return statusOnly('check_developer_app');
       if (subcode === 2069032) return noFlip('generic-backend');
+      // Spec 360: deactivated page, healthy account — park this page
+      // only. Recognised account-death subcodes above still win.
+      if (
+        subcode !== 458 &&
+        subcode !== 460 &&
+        subcode !== 463 &&
+        message.includes(
+          'page access token belongs to a page that is not accessible',
+        )
+      ) {
+        return pageNotAccessible();
+      }
       return invalidToken();
     }
 
@@ -282,9 +313,10 @@ export function evaluateAduPublishError(
   if (
     httpStatus === 404 ||
     message.includes('page not found') ||
-    message.includes('does not exist')
+    message.includes('does not exist') ||
+    message.includes('page access token belongs to a page that is not accessible')
   ) {
-    return statusOnly('page_not_accessible');
+    return pageNotAccessible();
   }
   if (httpStatus !== undefined && BODY_LESS_HTTP_STATUSES.has(httpStatus)) {
     return noFlip();

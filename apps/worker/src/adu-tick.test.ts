@@ -2796,6 +2796,124 @@ describe('runAduTick', () => {
     ]);
   });
 
+  it('flips page-not-accessible with anchor + marker on the 190 deactivated message, account untouched (spec 360)', async () => {
+    const { result, db } = await aduPublishTick({
+      status: 'failed',
+      error: {
+        kind: 'permanent',
+        code: '190',
+        message: 'This Page access token belongs to a Page that is not accessible.',
+      },
+    });
+    expect(result.failed).toBe(1);
+    const flipped = flippedTo(db, 'adu_configs', 'page_not_accessible', 'c1');
+    expect(flipped).toBeDefined();
+    expect(flipped?.rate_limited_at).toBe(NOW.toISOString());
+    expect(flippedTo(db, 'destinations', 'rate_limited', 'dest-1')).toBeDefined();
+    expect(touchedTable(db, 'social_accounts')).toBe(false);
+    expect(markerCalls(db)).toEqual([
+      {
+        fn: 'apply_destination_fb_status_marker',
+        args: { p_destination_id: 'dest-1', p_marker: 'page_not_accessible' },
+      },
+    ]);
+    expect(storedFailure(db)?.last_error_message).toBe('This Page access token belongs to a Page that is not accessible.');
+  });
+
+  it('recovers a parked page-not-accessible config + destination after 3 days (spec 360 re-probe)', async () => {
+    const db = makeDb((table, ops) => {
+      if (table === 'adu_configs' && ops.some((o) => o.kind === 'in' && o.args[0] === 'status')) {
+        return {
+          data: [{ id: 'c-gone', destination_id: 'dest-gone', status: 'page_not_accessible' }],
+          error: null,
+        };
+      }
+      if (table === 'destinations' && ops.some((o) => o.kind === 'maybeSingle')) {
+        return {
+          data: {
+            id: 'dest-gone',
+            status: 'rate_limited',
+            metadata: { fb_status: 'page_not_accessible', rate_limited_at: '2026-12-17T00:00:00.000Z', category: 'News' },
+          },
+          error: null,
+        };
+      }
+      if (table === 'adu_posting_jobs' && ops.some((o) => o.kind === 'delete')) {
+        return { error: null };
+      }
+      return { data: [], error: null };
+    });
+    const result = await runAduTick({
+      db: db as never,
+      registry: registryWith(null),
+      masterKey: MASTER_KEY,
+      now: NOW,
+    });
+    expect(result.skipped).toBeUndefined();
+    const recovered = flippedTo(db, 'adu_configs', 'active', 'c-gone');
+    expect(recovered).toBeDefined();
+    expect(recovered?.rate_limited_at).toBeNull();
+    const destRecovered = flippedTo(db, 'destinations', 'active', 'dest-gone');
+    expect(destRecovered).toBeDefined();
+    expect(destRecovered?.metadata).toEqual({ category: 'News' });
+  });
+
+  it('recovery destination load failure is loud, config still recovers (spec 360)', async () => {
+    const db = makeDb((table, ops) => {
+      if (table === 'adu_configs' && ops.some((o) => o.kind === 'in' && o.args[0] === 'status')) {
+        return {
+          data: [{ id: 'c-gone', destination_id: 'dest-gone', status: 'page_not_accessible' }],
+          error: null,
+        };
+      }
+      if (table === 'destinations' && ops.some((o) => o.kind === 'maybeSingle')) {
+        return { data: null, error: { code: 'XX000', message: 'boom' } };
+      }
+      if (table === 'adu_posting_jobs' && ops.some((o) => o.kind === 'delete')) {
+        return { error: null };
+      }
+      return { data: [], error: null };
+    });
+    const result = await runAduTick({
+      db: db as never,
+      registry: registryWith(null),
+      masterKey: MASTER_KEY,
+      now: NOW,
+    });
+    expect(result.skipped).toBeUndefined();
+    expect(flippedTo(db, 'adu_configs', 'active', 'c-gone')).toBeDefined();
+    expect(flippedTo(db, 'destinations', 'active', 'dest-gone')).toBeUndefined();
+  });
+
+  it('recovery leaves a destination that moved on untouched (spec 360)', async () => {
+    const db = makeDb((table, ops) => {
+      if (table === 'adu_configs' && ops.some((o) => o.kind === 'in' && o.args[0] === 'status')) {
+        return {
+          data: [{ id: 'c-gone', destination_id: 'dest-gone', status: 'page_not_accessible' }],
+          error: null,
+        };
+      }
+      if (table === 'destinations' && ops.some((o) => o.kind === 'maybeSingle')) {
+        return {
+          data: { id: 'dest-gone', status: 'active', metadata: {} },
+          error: null,
+        };
+      }
+      if (table === 'adu_posting_jobs' && ops.some((o) => o.kind === 'delete')) {
+        return { error: null };
+      }
+      return { data: [], error: null };
+    });
+    await runAduTick({
+      db: db as never,
+      registry: registryWith(null),
+      masterKey: MASTER_KEY,
+      now: NOW,
+    });
+    expect(flippedTo(db, 'adu_configs', 'active', 'c-gone')).toBeDefined();
+    expect(flippedTo(db, 'destinations', 'active', 'dest-gone')).toBeUndefined();
+  });
+
   it('recovers rate-limited and page-restricted configs after 3 days via rate_limited_at', async () => {
     const threeDaysAgo = new Date(NOW.getTime() - 3 * 24 * 60 * 60 * 1000).toISOString();
     const db = makeDb((table, ops) => {
@@ -2822,7 +2940,7 @@ describe('runAduTick', () => {
     );
     expect(
       recoveryCall?.ops.find((o) => o.kind === 'in' && o.args[0] === 'status')?.args[1],
-    ).toEqual(['fb_rate_limited', 'page_restricted']);
+    ).toEqual(['fb_rate_limited', 'page_restricted', 'page_not_accessible']);
     expect(
       recoveryCall?.ops.find((o) => o.kind === 'lt' && o.args[0] === 'rate_limited_at')?.args[1],
     ).toBe(threeDaysAgo);
