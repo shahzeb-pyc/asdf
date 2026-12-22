@@ -2858,6 +2858,62 @@ describe('runAduTick', () => {
     expect(destRecovered?.metadata).toEqual({ category: 'News' });
   });
 
+  it('recovery destination load failure is loud, config still recovers (spec 360)', async () => {
+    const db = makeDb((table, ops) => {
+      if (table === 'adu_configs' && ops.some((o) => o.kind === 'in' && o.args[0] === 'status')) {
+        return {
+          data: [{ id: 'c-gone', destination_id: 'dest-gone', status: 'page_not_accessible' }],
+          error: null,
+        };
+      }
+      if (table === 'destinations' && ops.some((o) => o.kind === 'maybeSingle')) {
+        return { data: null, error: { code: 'XX000', message: 'boom' } };
+      }
+      if (table === 'adu_posting_jobs' && ops.some((o) => o.kind === 'delete')) {
+        return { error: null };
+      }
+      return { data: [], error: null };
+    });
+    const result = await runAduTick({
+      db: db as never,
+      registry: registryWith(null),
+      masterKey: MASTER_KEY,
+      now: NOW,
+    });
+    expect(result.skipped).toBeUndefined();
+    expect(flippedTo(db, 'adu_configs', 'active', 'c-gone')).toBeDefined();
+    expect(flippedTo(db, 'destinations', 'active', 'dest-gone')).toBeUndefined();
+  });
+
+  it('recovery leaves a destination that moved on untouched (spec 360)', async () => {
+    const db = makeDb((table, ops) => {
+      if (table === 'adu_configs' && ops.some((o) => o.kind === 'in' && o.args[0] === 'status')) {
+        return {
+          data: [{ id: 'c-gone', destination_id: 'dest-gone', status: 'page_not_accessible' }],
+          error: null,
+        };
+      }
+      if (table === 'destinations' && ops.some((o) => o.kind === 'maybeSingle')) {
+        return {
+          data: { id: 'dest-gone', status: 'active', metadata: {} },
+          error: null,
+        };
+      }
+      if (table === 'adu_posting_jobs' && ops.some((o) => o.kind === 'delete')) {
+        return { error: null };
+      }
+      return { data: [], error: null };
+    });
+    await runAduTick({
+      db: db as never,
+      registry: registryWith(null),
+      masterKey: MASTER_KEY,
+      now: NOW,
+    });
+    expect(flippedTo(db, 'adu_configs', 'active', 'c-gone')).toBeDefined();
+    expect(flippedTo(db, 'destinations', 'active', 'dest-gone')).toBeUndefined();
+  });
+
   it('recovers rate-limited and page-restricted configs after 3 days via rate_limited_at', async () => {
     const threeDaysAgo = new Date(NOW.getTime() - 3 * 24 * 60 * 60 * 1000).toISOString();
     const db = makeDb((table, ops) => {
