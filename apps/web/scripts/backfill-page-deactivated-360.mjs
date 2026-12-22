@@ -68,6 +68,11 @@ export const DEACTIVATED_MESSAGE =
 const APPLY = process.argv.includes('--apply');
 const GRAPH_TIMEOUT_MS = 30_000;
 const PAGE = 1000;
+// Keep IN lists short: 500 UUIDs made the request URL long enough to
+// fail through the egress proxy at the real population size. Every
+// chunked load is also range-paginated below, so a chunk returning
+// more than PostgREST's 1,000-row cap can never truncate silently.
+const IN_CHUNK_SIZE = 50;
 
 // --- Token crypto: mirror of packages/contracts/src/crypto/token.ts ---
 
@@ -258,18 +263,29 @@ async function pageAll(queryFn, label) {
   for (let from = 0; ; from += PAGE) {
     const { data, error } = await queryFn(from, from + PAGE - 1);
     if (error) throw new Error(`${label} failed: ${error.message}`);
-    rows.push(...(data ?? []));
-    if (!data || data.length < PAGE) break;
+    if (!Array.isArray(data)) {
+      throw new Error(`${label} failed: expected an array response`);
+    }
+    rows.push(...data);
+    if (data.length < PAGE) break;
   }
   return rows;
 }
 
-async function inChunks(ids, fn) {
-  const out = [];
-  for (let i = 0; i < ids.length; i += 500) {
-    out.push(...(await fn(ids.slice(i, i + 500))));
+/**
+ * Load every row matching an IN list, in small chunks, paginating
+ * each chunk until exhausted. Any chunk/page failure throws, so the
+ * caller never plans or writes from a partial population. Exported
+ * for tests; queryFn(chunk, from, to) must apply a stable order and
+ * .range(from, to).
+ */
+export async function loadInChunks(ids, label, queryFn) {
+  const rows = [];
+  for (let i = 0; i < ids.length; i += IN_CHUNK_SIZE) {
+    const chunk = ids.slice(i, i + IN_CHUNK_SIZE);
+    rows.push(...(await pageAll((from, to) => queryFn(chunk, from, to), label)));
   }
-  return out;
+  return rows;
 }
 
 export async function main() {
@@ -328,14 +344,14 @@ export async function main() {
   }
   const aduConfigIds = [...new Set(aduJobs.map((j) => j.config_id))];
   const aduFlipConfigs = aduConfigIds.length
-    ? await inChunks(aduConfigIds, async (chunk) => {
-        const { data, error } = await supabase
+    ? await loadInChunks(aduConfigIds, 'adu_configs load', (chunk, from, to) =>
+        supabase
           .from('adu_configs')
           .select('id, destination_id')
-          .in('id', chunk);
-        if (error) throw new Error(`adu_configs load failed: ${error.message}`);
-        return data ?? [];
-      })
+          .in('id', chunk)
+          .order('id', { ascending: true })
+          .range(from, to),
+      )
     : [];
   for (const job of aduJobs) {
     const config = aduFlipConfigs.find((c) => c.id === job.config_id);
@@ -348,14 +364,14 @@ export async function main() {
 
   const deadDestinationIds = [...flipAtByDestinationId.keys()];
   const deadDestinations = deadDestinationIds.length
-    ? await inChunks(deadDestinationIds, async (chunk) => {
-        const { data, error } = await supabase
+    ? await loadInChunks(deadDestinationIds, 'dead destinations load', (chunk, from, to) =>
+        supabase
           .from('destinations')
           .select('id, workspace_id, account_id, external_destination_id, name, section, status, metadata')
-          .in('id', chunk);
-        if (error) throw new Error(`dead destinations load failed: ${error.message}`);
-        return data ?? [];
-      })
+          .in('id', chunk)
+          .order('id', { ascending: true })
+          .range(from, to),
+      )
     : [];
 
   const report = {
@@ -383,37 +399,37 @@ export async function main() {
   const accountIds = [...new Set(deadDestinations.map((d) => d.account_id))];
   report.population.accounts = accountIds.length;
   const accounts = accountIds.length
-    ? await inChunks(accountIds, async (chunk) => {
-        const { data, error } = await supabase
+    ? await loadInChunks(accountIds, 'accounts load', (chunk, from, to) =>
+        supabase
           .from('social_accounts')
           .select('id, workspace_id, display_name, status, encrypted_access_token')
-          .in('id', chunk);
-        if (error) throw new Error(`accounts load failed: ${error.message}`);
-        return data ?? [];
-      })
+          .in('id', chunk)
+          .order('id', { ascending: true })
+          .range(from, to),
+      )
     : [];
   const allDestinations = accountIds.length
-    ? await inChunks(accountIds, async (chunk) => {
-        const { data, error } = await supabase
+    ? await loadInChunks(accountIds, 'destinations load', (chunk, from, to) =>
+        supabase
           .from('destinations')
           .select('id, workspace_id, account_id, external_destination_id, name, section, status, metadata')
           .eq('platform', 'facebook')
-          .in('account_id', chunk);
-        if (error) throw new Error(`destinations load failed: ${error.message}`);
-        return data ?? [];
-      })
+          .in('account_id', chunk)
+          .order('id', { ascending: true })
+          .range(from, to),
+      )
     : [];
   const allConfigs = allDestinations.length
-    ? await inChunks(
+    ? await loadInChunks(
         allDestinations.map((d) => d.id),
-        async (chunk) => {
-          const { data, error } = await supabase
+        'adu_configs load',
+        (chunk, from, to) =>
+          supabase
             .from('adu_configs')
             .select('id, destination_id, status')
-            .in('destination_id', chunk);
-          if (error) throw new Error(`adu_configs load failed: ${error.message}`);
-          return data ?? [];
-        },
+            .in('destination_id', chunk)
+            .order('id', { ascending: true })
+            .range(from, to),
       )
     : [];
 
@@ -569,31 +585,34 @@ export async function main() {
   // plan (dry-run) so before/after always print.
   if (APPLY && accountIds.length) {
     const [accountsAfter, destsAfter, configsAfter] = await Promise.all([
-      inChunks(accountIds, async (chunk) => {
-        const { data } = await supabase
+      loadInChunks(accountIds, 'accounts after-count load', (chunk, from, to) =>
+        supabase
           .from('social_accounts')
           .select('id, status')
-          .in('id', chunk);
-        return data ?? [];
-      }),
-      inChunks(accountIds, async (chunk) => {
-        const { data } = await supabase
+          .in('id', chunk)
+          .order('id', { ascending: true })
+          .range(from, to),
+      ),
+      loadInChunks(accountIds, 'destinations after-count load', (chunk, from, to) =>
+        supabase
           .from('destinations')
           .select('id, status, metadata')
           .eq('platform', 'facebook')
-          .in('account_id', chunk);
-        return data ?? [];
-      }),
+          .in('account_id', chunk)
+          .order('id', { ascending: true })
+          .range(from, to),
+      ),
       allDestinations.length
-        ? inChunks(
+        ? loadInChunks(
             allDestinations.map((d) => d.id),
-            async (chunk) => {
-              const { data } = await supabase
+            'adu_configs after-count load',
+            (chunk, from, to) =>
+              supabase
                 .from('adu_configs')
                 .select('id, status')
-                .in('destination_id', chunk);
-              return data ?? [];
-            },
+                .in('destination_id', chunk)
+                .order('id', { ascending: true })
+                .range(from, to),
           )
         : [],
     ]);
