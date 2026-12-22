@@ -325,6 +325,48 @@ describe('backfill-page-deactivated-360 main (spec 360)', () => {
     expect(r.after.expiredAccounts).toBe(0);
   });
 
+  it('decryptToken: legacy payload, retired key, and loud failures', async () => {
+    const script = await loadScript(false);
+    const encrypted = await encryptToken('secret-token');
+    const [, iv, cipher] = encrypted.split(':');
+    await expect(script.decryptToken(`${iv}:${cipher}`, KEY_HEX)).resolves.toBe(
+      'secret-token'
+    );
+    await expect(
+      script.decryptToken(`v0:${iv}:${cipher}`, '11'.repeat(32), { v0: KEY_HEX })
+    ).resolves.toBe('secret-token');
+    await expect(script.decryptToken(`v9:${iv}:${cipher}`, KEY_HEX)).rejects.toThrow(
+      'no key available'
+    );
+    await expect(script.decryptToken('garbage', KEY_HEX)).rejects.toThrow(
+      'Invalid encrypted token payload'
+    );
+    await expect(script.decryptToken(encrypted, 'short')).rejects.toThrow('256 bits');
+  });
+
+  it('Graph paging is followed when proving the account token', async () => {
+    let calls = 0;
+    globalThis.fetch = vi.fn(async () => {
+      calls += 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () =>
+          calls === 1
+            ? {
+                data: [{ id: '201', access_token: 't1' }],
+                paging: { next: 'https://graph.facebook.com/v26.0/me/accounts?after=x' },
+              }
+            : { data: [{ id: '202', access_token: 't2' }] },
+      };
+    }) as never;
+    const script = await loadScript(false);
+    await script.main();
+    expect(calls).toBe(2);
+    const r = report() as unknown as { restoredDestinations: string[] };
+    expect(r.restoredDestinations.sort()).toEqual(['dest-sib1', 'dest-sib2']);
+  });
+
   it('unproven account token restores nothing for that account', async () => {
     globalThis.fetch = vi.fn(async () => ({
       ok: false,
