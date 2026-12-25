@@ -349,7 +349,7 @@ describe('refreshFacebookAccounts', () => {
     picture: { data: { url: 'https://platform-lookaside.fbsbx.com/fresh.jpg' } },
   };
 
-  it('one /me call per account, and a fresh name + picture updates the row', async () => {
+  it('one session probe + one /me call per account, and a fresh name + picture updates the row', async () => {
     const db = fakeDb();
     const first = await seedAccount(db);
     const second = await seedAccount(db, {
@@ -370,9 +370,9 @@ describe('refreshFacebookAccounts', () => {
         NOW,
         { fetchImpl }
       );
-      expect(result).toEqual({ scanned: 2, updated: 2, skipped: 0, failed: 0 });
-      expect(callsByToken.get('acct-token-A')).toBe(1);
-      expect(callsByToken.get('acct-token-B')).toBe(1);
+      expect(result).toEqual({ scanned: 2, updated: 2, skipped: 0, failed: 0, expired: 0 });
+      expect(callsByToken.get('acct-token-A')).toBe(2); // spec 361 probe + identity
+      expect(callsByToken.get('acct-token-B')).toBe(2);
       expect(first.display_name).toBe('Fresh Name');
       expect(first.avatar_url).toBe('https://platform-lookaside.fbsbx.com/fresh.jpg');
       expect(first.updated_at).toBe(NOW_ISO);
@@ -416,7 +416,7 @@ describe('refreshFacebookAccounts', () => {
         NOW,
         { fetchImpl }
       );
-      expect(result).toEqual({ scanned: 3, updated: 1, skipped: 0, failed: 2 });
+      expect(result).toEqual({ scanned: 3, updated: 1, skipped: 0, failed: 2, expired: 0 });
       expect(good.display_name).toBe('Fresh Name');
       // The failed rows are byte-identical: name, picture, timestamp.
       expect(dead.display_name).toBe('Old Name');
@@ -452,9 +452,9 @@ describe('refreshFacebookAccounts', () => {
       NOW,
       { fetchImpl }
     );
-    expect(result).toEqual({ scanned: 1, updated: 1, skipped: 0, failed: 0 });
+    expect(result).toEqual({ scanned: 1, updated: 1, skipped: 0, failed: 0, expired: 0 });
     expect(callsByToken.size).toBe(1);
-    expect(callsByToken.get('acct-token-A')).toBe(1);
+    expect(callsByToken.get('acct-token-A')).toBe(2); // spec 361 probe + identity
     expect(active.display_name).toBe('Fresh Name');
   });
 
@@ -478,7 +478,7 @@ describe('refreshFacebookAccounts', () => {
       NOW,
       { fetchImpl }
     );
-    expect(result).toEqual({ scanned: 1, updated: 1, skipped: 0, failed: 0 });
+    expect(result).toEqual({ scanned: 1, updated: 1, skipped: 0, failed: 0, expired: 0 });
     expect(callsByToken.has('ig-token')).toBe(false);
     expect(fb.display_name).toBe('Fresh Name');
   });
@@ -497,7 +497,7 @@ describe('refreshFacebookAccounts', () => {
       NOW,
       { fetchImpl }
     );
-    expect(result).toEqual({ scanned: 1, updated: 1, skipped: 0, failed: 0 });
+    expect(result).toEqual({ scanned: 1, updated: 1, skipped: 0, failed: 0, expired: 0 });
     expect(account.display_name).toBe('Fresh Name');
     expect(account.avatar_url).toBe('https://platform-lookaside.fbsbx.com/old.jpg');
   });
@@ -527,7 +527,7 @@ describe('refreshFacebookAccounts', () => {
       NOW,
       { fetchImpl }
     );
-    expect(result).toEqual({ scanned: 1, updated: 1, skipped: 0, failed: 0 });
+    expect(result).toEqual({ scanned: 1, updated: 1, skipped: 0, failed: 0, expired: 0 });
     expect(account.display_name).toBe('Fresh Name');
     // Null, not the silhouette URL: the card renders initials.
     expect(account.avatar_url).toBeNull();
@@ -556,7 +556,7 @@ describe('refreshFacebookAccounts', () => {
       NOW,
       { fetchImpl }
     );
-    expect(result).toEqual({ scanned: 1, updated: 1, skipped: 0, failed: 0 });
+    expect(result).toEqual({ scanned: 1, updated: 1, skipped: 0, failed: 0, expired: 0 });
     expect(account.avatar_url).toBe(
       'https://scontent.xx.fbcdn.net/v/t39.30808-1/real.jpg'
     );
@@ -576,7 +576,7 @@ describe('refreshFacebookAccounts', () => {
       NOW,
       { fetchImpl }
     );
-    expect(result).toEqual({ scanned: 1, updated: 0, skipped: 1, failed: 0 });
+    expect(result).toEqual({ scanned: 1, updated: 0, skipped: 1, failed: 0, expired: 0 });
     expect(account.display_name).toBe('Old Name');
     expect(account.avatar_url).toBe('https://platform-lookaside.fbsbx.com/old.jpg');
     expect(account.updated_at).toBeUndefined();
@@ -588,7 +588,9 @@ describe('refreshFacebookAccounts', () => {
     const account = await seedAccount(db);
     let attempts = 0;
     const sleeps: number[] = [];
-    const fetchImpl = (async () => {
+    const fetchImpl = (async (url: string) => {
+      // Spec 361 session probe answers alive; identity fetch 429s.
+      if (url.includes('/me/accounts')) return mockResponse(200, { data: [] });
       attempts += 1;
       if (attempts <= 2) return mockResponse(429, {});
       return mockResponse(200, freshBody);
@@ -605,9 +607,61 @@ describe('refreshFacebookAccounts', () => {
         },
       }
     );
-    expect(result).toEqual({ scanned: 1, updated: 1, skipped: 0, failed: 0 });
+    expect(result).toEqual({ scanned: 1, updated: 1, skipped: 0, failed: 0, expired: 0 });
     expect(attempts).toBe(3);
     expect(sleeps).toEqual([1000, 2000]);
+    expect(account.display_name).toBe('Fresh Name');
+  });
+
+  it('spec 361: checkpoint probe flips to Session expired and skips identity', async () => {
+    const db = fakeDb();
+    const account = await seedAccount(db);
+    const urls: string[] = [];
+    const fetchImpl = (async (url: string) => {
+      urls.push(url);
+      return mockResponse(400, {
+        error: { code: 190, error_subcode: 459, message: 'checkpoint' },
+      });
+    }) as never;
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const result = await refreshFacebookAccounts(
+        fakeClient(db) as unknown as InsightsAccountsDb,
+        MASTER_KEY,
+        RUN_ID,
+        NOW,
+        { fetchImpl }
+      );
+      expect(result).toEqual({
+        scanned: 1, updated: 0, skipped: 0, failed: 0, expired: 1,
+      });
+      expect(account.status).toBe('expired');
+      expect(account.display_name).toBe('Old Name');
+      expect(urls).toHaveLength(1);
+      expect(urls[0]).toContain('/me/accounts');
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('spec 361: transient probe failure never flips; identity still refreshes', async () => {
+    const db = fakeDb();
+    const account = await seedAccount(db);
+    const fetchImpl = (async (url: string) =>
+      url.includes('/me/accounts')
+        ? mockResponse(500, { error: { message: 'oops' } })
+        : mockResponse(200, freshBody)) as never;
+    const result = await refreshFacebookAccounts(
+      fakeClient(db) as unknown as InsightsAccountsDb,
+      MASTER_KEY,
+      RUN_ID,
+      NOW,
+      { fetchImpl }
+    );
+    expect(result).toEqual({
+      scanned: 1, updated: 1, skipped: 0, failed: 0, expired: 0,
+    });
+    expect(account.status).toBe('active');
     expect(account.display_name).toBe('Fresh Name');
   });
 
@@ -638,8 +692,10 @@ describe('refreshFacebookAccounts', () => {
     );
     expect(result.scanned).toBe(INSIGHTS_ACCOUNTS_PAGE_SIZE + 1);
     expect(result.updated).toBe(INSIGHTS_ACCOUNTS_PAGE_SIZE + 1);
-    // 501 calls for one shared token — one per row, never one per page.
-    expect(callsByToken.get('acct-token-A')).toBe(INSIGHTS_ACCOUNTS_PAGE_SIZE + 1);
+    // Spec 361: probe + identity = 2 calls per row for one shared token.
+    expect(callsByToken.get('acct-token-A')).toBe(
+      2 * (INSIGHTS_ACCOUNTS_PAGE_SIZE + 1)
+    );
     // Two bounded pages, ordered by id: 0–499, then 500–999 (1 row).
     expect(db.ranges).toEqual([
       { table: 'social_accounts', from: 0, to: INSIGHTS_ACCOUNTS_PAGE_SIZE - 1 },

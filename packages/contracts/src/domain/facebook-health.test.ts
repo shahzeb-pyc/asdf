@@ -9,8 +9,10 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  evaluateFacebookSessionProbeError,
   evaluateGraphApiError,
   evaluatePageHealth,
+  isFacebookCheckpointGraphError,
   isPageGoneSignal,
 } from './facebook-health.js';
 
@@ -266,5 +268,96 @@ describe('evaluatePageHealth — page restricted auto-recovery (spec 356)', () =
         now
       )
     ).toBe('active');
+  });
+});
+
+// Spec 361 — session probe classification: only auth/checkpoint
+// classes flip an account to Session expired.
+describe('evaluateFacebookSessionProbeError (spec 361)', () => {
+  it.each([
+    [190, 459],
+    [190, 464],
+    [190, 458],
+    [190, 460],
+    [190, 463],
+    [190, undefined],
+    [102, undefined],
+    [368, 4854002],
+    [368, 1404078],
+    [400, 4854002],
+  ])('code %s subcode %s is session_dead', (code, subcode) => {
+    expect(
+      evaluateFacebookSessionProbeError({ httpStatus: 400, code, subcode })
+    ).toBe('session_dead');
+  });
+
+  it.each([
+    [190, 492],
+    [190, 2069031],
+    [190, 2069032],
+    [368, 1404112],
+    [368, 1390008],
+    [368, undefined],
+    [10, undefined],
+    [200, undefined],
+    [3, undefined],
+    [4, undefined],
+    [17, undefined],
+    [613, undefined],
+    [80001, undefined],
+    [506, undefined],
+  ])('code %s subcode %s never flips', (code, subcode) => {
+    expect(
+      evaluateFacebookSessionProbeError({ httpStatus: 400, code, subcode })
+    ).toBe('inconclusive');
+  });
+
+  it('deactivated-page 190 message never flips', () => {
+    expect(
+      evaluateFacebookSessionProbeError({
+        httpStatus: 400,
+        code: 190,
+        message:
+          'This Page access token belongs to a Page that is not accessible.',
+      })
+    ).toBe('inconclusive');
+  });
+
+  it('HTTP 401 without a Graph code is session_dead; 5xx/429/400 are not', () => {
+    expect(evaluateFacebookSessionProbeError({ httpStatus: 401 })).toBe(
+      'session_dead'
+    );
+    expect(evaluateFacebookSessionProbeError({ httpStatus: 500 })).toBe(
+      'inconclusive'
+    );
+    expect(evaluateFacebookSessionProbeError({ httpStatus: 429 })).toBe(
+      'inconclusive'
+    );
+    expect(evaluateFacebookSessionProbeError({ httpStatus: 400 })).toBe(
+      'inconclusive'
+    );
+    expect(evaluateFacebookSessionProbeError({})).toBe('inconclusive');
+  });
+});
+
+describe('isFacebookCheckpointGraphError (spec 361)', () => {
+  it.each([
+    [190, 459],
+    [190, 464],
+    [368, 4854002],
+    [368, 1404078],
+    [400, 4854002],
+  ])('code %s subcode %s triggers a probe', (code, subcode) => {
+    expect(isFacebookCheckpointGraphError(code, subcode)).toBe(true);
+  });
+
+  it.each([
+    [190, 463],
+    [190, 492],
+    [368, 1404112],
+    [368, 1390008],
+    [4, undefined],
+  ])('code %s subcode %s does not trigger a probe', (code, subcode) => {
+    expect(isFacebookCheckpointGraphError(code, subcode)).toBe(false);
   });
 });

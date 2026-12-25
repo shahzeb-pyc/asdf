@@ -5,7 +5,11 @@
  * claimed and then fail terminally on a Graph 190.
  */
 import { describe, expect, it } from 'vitest';
-import { evaluatePublishReadiness } from './consumers.js';
+import {
+  applyCheckpointSessionProbe,
+  evaluatePublishReadiness,
+} from './consumers.js';
+import { resetSessionCheckThrottleForTests } from './account-session-check.js';
 
 const DEST = {
   id: '22222222-2222-4222-a222-222222222222',
@@ -143,5 +147,104 @@ describe('evaluatePublishReadiness (spec 360 parked page_not_accessible)', () =>
       },
     } as never;
     expect(evaluatePublishReadiness(dest, account, NOW2)).toBeNull();
+  });
+});
+
+// Spec 361 — Session expired accounts hold their queue, and a
+// checkpoint publish failure probes the session immediately.
+describe('spec 361 session check', () => {
+  it('expired account defers even when the rate-limit window elapsed', () => {
+    const dest = {
+      ...DEST,
+      status: 'rate_limited',
+      metadata: { rate_limited_at: '2026-10-20T00:00:00.000Z' },
+    } as never;
+    const account = { ...BASE_ACCOUNT, status: 'expired' } as never;
+    const result = evaluatePublishReadiness(
+      dest,
+      account,
+      new Date('2026-10-30T00:00:00.000Z')
+    );
+    expect(result?.code).toBe('account_not_active');
+  });
+
+  const checkpointOutcome = {
+    status: 'failed',
+    error: {
+      kind: 'permanent',
+      code: '190',
+      subcode: '459',
+      message: 'checkpoint',
+    },
+    targetDestinationStatus: 'error',
+    targetDestinationFbStatus: 'checkpoint',
+  } as never;
+
+  function probeFetch(status: number, body: unknown) {
+    let calls = 0;
+    const fetchImpl = (async () => {
+      calls += 1;
+      return {
+        ok: status >= 200 && status < 300,
+        status,
+        json: async () => body,
+      } as Response;
+    }) as never;
+    return { fetchImpl, calls: () => calls };
+  }
+
+  it('checkpoint + dead session settles account expired', async () => {
+    resetSessionCheckThrottleForTests();
+    const { fetchImpl, calls } = probeFetch(400, {
+      error: { code: 190, error_subcode: 459, message: 'checkpoint' },
+    });
+    const out = await applyCheckpointSessionProbe(
+      checkpointOutcome,
+      'acct-361-a',
+      'fb-a',
+      'tok',
+      { fetchImpl }
+    );
+    expect(calls()).toBe(1);
+    expect(out.targetAccountStatus).toBe('expired');
+    expect(out.targetDestinationFbStatus).toBe('checkpoint');
+  });
+
+  it('checkpoint + alive session leaves outcome page-only', async () => {
+    resetSessionCheckThrottleForTests();
+    const { fetchImpl } = probeFetch(200, { data: [] });
+    const out = await applyCheckpointSessionProbe(
+      checkpointOutcome,
+      'acct-361-b',
+      'fb-b',
+      'tok',
+      { fetchImpl }
+    );
+    expect(out.targetAccountStatus).toBeUndefined();
+  });
+
+  it('page-restricted failure never probes the account', async () => {
+    resetSessionCheckThrottleForTests();
+    const { fetchImpl, calls } = probeFetch(400, {
+      error: { code: 190, error_subcode: 459, message: 'checkpoint' },
+    });
+    const restricted = {
+      status: 'failed',
+      error: {
+        kind: 'retryable',
+        code: '368',
+        subcode: '1404112',
+        message: 'restricted',
+      },
+    } as never;
+    const out = await applyCheckpointSessionProbe(
+      restricted,
+      'acct-361-c',
+      'fb-c',
+      'tok',
+      { fetchImpl }
+    );
+    expect(calls()).toBe(0);
+    expect(out.targetAccountStatus).toBeUndefined();
   });
 });

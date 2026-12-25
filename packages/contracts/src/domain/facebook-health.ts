@@ -516,3 +516,76 @@ export function evaluatePageHealth(
 
   return page.status;
 }
+
+/**
+ * Spec 361 — account session check. The Accounts section has only
+ * two statuses (Connected / Session expired); Session expired means
+ * the account session cannot publish anymore, for any reason. The
+ * session probe (`GET /me/accounts` with the user token) flips an
+ * account to expired ONLY on an auth/checkpoint-class Graph error,
+ * classified here so the daily refresh, the publish-checkpoint
+ * trigger, and the backfill all share one rule.
+ */
+export type FacebookSessionProbeVerdict =
+  | 'session_dead'
+  | 'session_alive'
+  | 'inconclusive';
+
+export interface FacebookSessionProbeError {
+  httpStatus?: number | null | undefined;
+  code?: number | null | undefined;
+  subcode?: number | null | undefined;
+  message?: string | null | undefined;
+}
+
+/**
+ * True when a publish error is checkpoint-class (the trigger for an
+ * immediate session probe, spec 361): the classifier's
+ * `page_checkpoint` bucket — 190/459, 190/464, 368/4854002,
+ * 368/1404078, 400/4854002. Page-gone, page-restricted, rate-limit
+ * and every other class return false: page errors alone never probe
+ * or flip the account.
+ */
+export function isFacebookCheckpointGraphError(
+  code: number,
+  errorSubcode?: number,
+  message?: string | null | undefined
+): boolean {
+  return (
+    evaluateGraphApiError(code, errorSubcode, message)?.pageStatus ===
+    'page_checkpoint'
+  );
+}
+
+/**
+ * Classifies a session-probe Graph error. `session_dead` only when
+ * the shared classifier says the account is expired (dead-token
+ * family) or checkpointed (on a user-token probe the identity
+ * checkpoint is the account's), or an HTTP 401 arrives with no
+ * parseable Graph code. Everything else — transient/5xx,
+ * rate limits, permission/app/page classes, malformed bodies — is
+ * `inconclusive` and must never flip the account. A successful
+ * probe is `session_alive` by definition and never reaches here.
+ */
+export function evaluateFacebookSessionProbeError(
+  error: FacebookSessionProbeError
+): Exclude<FacebookSessionProbeVerdict, 'session_alive'> {
+  const code = typeof error.code === 'number' ? error.code : undefined;
+  if (code !== undefined) {
+    const evaluation = evaluateGraphApiError(
+      code,
+      typeof error.subcode === 'number' ? error.subcode : undefined,
+      error.message
+    );
+    if (
+      evaluation &&
+      (evaluation.accountStatus === 'expired' ||
+        evaluation.pageStatus === 'page_checkpoint')
+    ) {
+      return 'session_dead';
+    }
+    return 'inconclusive';
+  }
+  if (error.httpStatus === 401) return 'session_dead';
+  return 'inconclusive';
+}

@@ -12,6 +12,10 @@ import {
   InsightsGraphError,
   withGraphBackoff,
 } from './insights-followers-tick.js';
+import {
+  flipAccountToSessionExpired,
+  probeFacebookSession,
+} from './account-session-check.js';
 
 // Re-exported so tests (and consumers) name the error from this module.
 export { InsightsGraphError };
@@ -25,9 +29,13 @@ export { InsightsGraphError };
  * Facebook `social_accounts`, fetches
  * `/me?fields=id,name,picture{url,is_silhouette}`
  * once per account with the account's decrypted token, and updates
- * `display_name` / `avatar_url` by row id. It never touches status,
- * tokens, expiry, or any other account column — a dead token is
- * reported, never "fixed".
+ * `display_name` / `avatar_url` by row id. Spec 361: before the
+ * identity fetch, the session probe (`/me/accounts`, see
+ * account-session-check.ts) checks the session itself — an
+ * auth/checkpoint-class answer flips the account to Session
+ * expired and skips the identity write; alive/transient answers
+ * refresh identity exactly as before. Tokens and expiry columns
+ * are never touched.
  *
  * The message deliberately does NOT participate in run finishing:
  * it touches only `social_accounts`, logs its own finished line,
@@ -79,6 +87,8 @@ export interface InsightsAccountsRefreshResult {
   skipped: number;
   /** Accounts whose check failed (decrypt / Graph / write error) — left untouched. */
   failed: number;
+  /** Spec 361: accounts flipped to Session expired by the session probe. */
+  expired: number;
 }
 
 /** One account's fresh identity from Graph. */
@@ -209,7 +219,7 @@ async function refreshOneAccount(
   nowIso: string,
   fetchImpl: FetchFn,
   sleep: (ms: number) => Promise<void>
-): Promise<'updated' | 'skipped' | 'failed'> {
+): Promise<'updated' | 'skipped' | 'failed' | 'expired'> {
   let accessToken: string;
   try {
     accessToken = await decryptToken(account.encrypted_access_token, masterKey);
@@ -219,6 +229,27 @@ async function refreshOneAccount(
       err instanceof Error ? err.message : err
     );
     return 'failed';
+  }
+  // Spec 361: session probe first. Only an auth/checkpoint-class
+  // answer flips the account; alive/inconclusive refresh identity.
+  const probe = await probeFacebookSession(accessToken, fetchImpl);
+  if (probe.verdict === 'session_dead') {
+    try {
+      await flipAccountToSessionExpired(
+        supabase,
+        account,
+        probe,
+        'daily-refresh',
+        nowIso
+      );
+      return 'expired';
+    } catch (err) {
+      console.error(
+        `[insights-accounts-refresh] account ${account.external_account_id} session-expired flip failed:`,
+        err instanceof Error ? err.message : err
+      );
+      return 'failed';
+    }
   }
   let identity: AccountIdentity;
   try {
@@ -302,6 +333,7 @@ export async function refreshFacebookAccounts(
     updated: 0,
     skipped: 0,
     failed: 0,
+    expired: 0,
   };
   for (let i = 0; i < accounts.length; i += INSIGHTS_ACCOUNTS_CONCURRENCY) {
     const batch = accounts.slice(i, i + INSIGHTS_ACCOUNTS_CONCURRENCY);
@@ -315,7 +347,7 @@ export async function refreshFacebookAccounts(
   const line =
     `[insights-accounts-refresh] run finished runId=${runId} ` +
     `scanned=${result.scanned} updated=${result.updated} ` +
-    `skipped=${result.skipped} failed=${result.failed}`;
+    `skipped=${result.skipped} failed=${result.failed} expired=${result.expired}`;
   // A refresh finishing with failed accounts is loud (error, not
   // info) — the refresh finished, but not cleanly, and the log
   // must say so.
