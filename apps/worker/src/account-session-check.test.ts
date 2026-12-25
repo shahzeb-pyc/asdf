@@ -4,7 +4,7 @@
  * injected fetch, real token encryption, no real Graph calls.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { encryptToken } from '@fbuploadpro/contracts';
+import { encryptToken, InternalError } from '@fbuploadpro/contracts';
 import {
   probeFacebookSession,
   probeSessionAfterCheckpoint,
@@ -123,7 +123,7 @@ describe('probeFacebookSession (spec 361)', () => {
       async () =>
         mockResponse(400, { error: { code: 613, message: 'rate' } }),
       async () => {
-        throw new Error('network down');
+        throw new InternalError('network down');
       },
     ]) {
       const result = await probeFacebookSession('tok', fetchImpl as never);
