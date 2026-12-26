@@ -8,6 +8,7 @@ import {
   decryptToken,
   encryptToken,
   FB_RATE_LIMITED_COOLDOWN_MS,
+  isFacebookCheckpointGraphError,
   fetchAllFacebookPages,
   InternalError,
   PublishContextSchema,
@@ -46,6 +47,7 @@ import {
   type InsightsAccountsRefreshMessage,
 } from './insights-accounts-refresh.js';
 import { withPostingDefaultsFromContext } from './posting-defaults.js';
+import { probeSessionAfterCheckpoint } from './account-session-check.js';
 
 // ==========================================
 // Queue consumers (spec 121 Scope 5) + DLQ consumers (Scope 6)
@@ -175,6 +177,49 @@ export interface ConsumerDeps {
   registry: PublisherRegistry;
   masterKey?: string | undefined;
   env?: PostHogEnv;
+  /** Test seam: fetch for the spec 361 session probe. */
+  fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>;
+}
+
+/**
+ * Spec 361 — a Facebook publish that failed checkpoint-class
+ * triggers one immediate, throttled session probe. Facebook
+ * auth/checkpoint answer → the settle carries
+ * `targetAccountStatus: 'expired'` (Session expired; siblings'
+ * queue held by claim exclusion). Alive/inconclusive/throttled →
+ * outcome unchanged, only the page is marked as today. Page-gone,
+ * restricted, rate-limit and all other classes never probe.
+ */
+export async function applyCheckpointSessionProbe(
+  outcome: PublishOutcome,
+  accountId: string,
+  externalAccountId: string,
+  accessToken: string,
+  deps: Pick<ConsumerDeps, 'fetchImpl'> = {}
+): Promise<PublishOutcome> {
+  if (outcome.status !== 'failed' || !outcome.error) return outcome;
+  const code = Number(outcome.error.code);
+  const subcode =
+    outcome.error.subcode !== undefined
+      ? Number(outcome.error.subcode)
+      : undefined;
+  if (
+    !Number.isInteger(code) ||
+    !isFacebookCheckpointGraphError(code, subcode, outcome.error.message)
+  ) {
+    return outcome;
+  }
+  const probe = await probeSessionAfterCheckpoint(accountId, accessToken, {
+    ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+  });
+  if (!probe || probe.verdict !== 'session_dead') return outcome;
+  console.error(
+    `[account-session-check] account ${externalAccountId} flipped to ` +
+      `Session expired source=publish-checkpoint ` +
+      `http=${probe.httpStatus ?? 'none'} code=${probe.code ?? 'none'} ` +
+      `subcode=${probe.subcode ?? 'none'}`
+  );
+  return { ...outcome, targetAccountStatus: 'expired' };
 }
 
 export interface DlqConsumerDeps {
@@ -1170,6 +1215,17 @@ async function processPublishMessage(
         destinationToken: freshToken,
       });
     }
+  }
+
+  // Spec 361: checkpoint-class failure → immediate session probe.
+  if (item.platform === 'facebook') {
+    outcome = await applyCheckpointSessionProbe(
+      outcome,
+      account.id,
+      account.external_account_id,
+      tokens.accessToken,
+      deps
+    );
   }
 
   // Spec 358: outcome is final (BG5 included); the persist + settle

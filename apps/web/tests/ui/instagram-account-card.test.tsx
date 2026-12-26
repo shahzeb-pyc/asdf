@@ -28,7 +28,7 @@ const baseAccount = (overrides: Partial<InstagramAccountItem> = {}): InstagramAc
   displayName: 'Sunset Bakery',
   profilePictureUrl: null,
   status: 'active',
-  tokenExpiresAt: '2027-01-01T00:00:00Z',
+  tokenExpiresAt: new Date(Date.now() + 60 * 86400000).toISOString(),
   createdAt: '2026-10-12T00:00:00Z',
   ...overrides,
 });

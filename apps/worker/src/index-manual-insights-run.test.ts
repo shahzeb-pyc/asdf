@@ -719,3 +719,32 @@ describe('POST /admin/insights-followers/run', () => {
     expect(db.updates).toEqual([]);
   });
 });
+
+// Spec 361 — manual Facebook session-check backfill endpoint.
+describe('POST /admin/facebook-session-check/run (spec 361)', () => {
+  const SESSION_URL =
+    'https://worker.test/admin/facebook-session-check/run?dry_run=true';
+
+  it('401s without the bearer token', async () => {
+    const db = fakeDb();
+    const res = await worker.fetch(
+      new Request(SESSION_URL, { method: 'POST' }),
+      testEnv(fakeClient(db)),
+      undefined as never
+    );
+    expect(res.status).toBe(401);
+  });
+
+  it('accepts an authorized dry run in the background', async () => {
+    const db = fakeDb();
+    const res = await worker.fetch(
+      new Request(SESSION_URL, { method: 'POST', headers: authHeaders() }),
+      testEnv(fakeClient(db)),
+      undefined as never
+    );
+    expect(res.status).toBe(202);
+    const body = (await res.json()) as { dryRun: boolean; runId: string };
+    expect(body.dryRun).toBe(true);
+    expect(body.runId).toBeTruthy();
+  });
+});

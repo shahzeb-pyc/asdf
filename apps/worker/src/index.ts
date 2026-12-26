@@ -58,6 +58,10 @@ import {
 import { captureWorkerError, captureWorkerEvent } from './analytics.js';
 import { resolveWorkerMasterKey } from './master-key.js';
 import { verifyBearerToken } from './manual-run-auth.js';
+import { runFacebookSessionCheckBackfill } from './account-session-check.js';
+
+/** Spec 361: one backfill run at a time per isolate. */
+let sessionCheckBackfillInFlight = false;
 
 /**
  * Derive a `waitUntil` callback from an ExecutionContext (spec 139).
@@ -1129,6 +1133,77 @@ export default {
           status: 'accepted',
           message: 'Insights followers run started in the background.',
           runId: started.runId,
+        }),
+        { status: 202, headers: corsHeaders }
+      );
+    }
+
+    // 4. Manual Facebook session-check backfill (spec 361): probe
+    // every active Facebook account once, flip auth/checkpoint
+    // failures to Session expired. Same bearer secret as the manual
+    // insights run; ?dry_run=true probes and counts, writes
+    // nothing. Runs in the background (waitUntil) — ~1,200 probes
+    // outlive one HTTP request; the finished line in the worker log
+    // carries checked/flipped/stayed/inconclusive/failed counts.
+    if (
+      request.method === 'POST' &&
+      url.pathname === '/admin/facebook-session-check/run'
+    ) {
+      const authorized = await verifyBearerToken(
+        request.headers.get('Authorization'),
+        env.INSIGHTS_MANUAL_RUN_TOKEN
+      );
+      if (!authorized) {
+        return new Response(JSON.stringify({ error: 'unauthorized' }), {
+          status: 401,
+          headers: corsHeaders,
+        });
+      }
+      const manualDb = initWorkerDb(env, env.__TEST_DB__);
+      const manualMasterKey = env.TOKEN_ENCRYPTION_KEY;
+      if (!manualDb || !manualMasterKey) {
+        console.warn(
+          '[Manual] facebook session check unavailable: db or master key unconfigured'
+        );
+        return new Response(
+          JSON.stringify({ error: 'facebook_session_check_unavailable' }),
+          { status: 503, headers: corsHeaders }
+        );
+      }
+      if (sessionCheckBackfillInFlight) {
+        return new Response(
+          JSON.stringify({ error: 'facebook_session_check_in_flight' }),
+          { status: 409, headers: corsHeaders }
+        );
+      }
+      const dryRun =
+        url.searchParams.get('dry_run') === 'true' ||
+        url.searchParams.get('dry_run') === '1';
+      const runId = crypto.randomUUID();
+      sessionCheckBackfillInFlight = true;
+      const run = runFacebookSessionCheckBackfill(
+        manualDb,
+        manualMasterKey,
+        { dryRun, runId }
+      )
+        .catch((err: unknown) => {
+          console.error(
+            `[Manual] facebook session check backfill failed runId=${runId}:`,
+            err
+          );
+        })
+        .finally(() => {
+          sessionCheckBackfillInFlight = false;
+        });
+      const waitUntil = waitUntilFromCtx(_ctx);
+      if (waitUntil) waitUntil(run);
+      else void run;
+      return new Response(
+        JSON.stringify({
+          status: 'accepted',
+          message: 'Facebook session check backfill started in the background.',
+          runId,
+          dryRun,
         }),
         { status: 202, headers: corsHeaders }
       );

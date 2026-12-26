@@ -1052,8 +1052,10 @@ describe('InsightsChunkMessageSchema', () => {
         env: {},
       });
       expect(ack).toHaveBeenCalledTimes(1);
-      expect(seen).toHaveLength(1);
-      expect(seen[0]).toContain('/me?fields=id,name,picture{url,is_silhouette}');
+      // Spec 361: session probe first, then identity refresh.
+      expect(seen).toHaveLength(2);
+      expect(seen[0]).toContain('/me/accounts?fields=id&limit=1');
+      expect(seen[1]).toContain('/me?fields=id,name,picture{url,is_silhouette}');
       expect(account.display_name).toBe('Fresh Name');
       expect(account.avatar_url).toBe('https://platform-lookaside.fbsbx.com/fresh.jpg');
     } finally {

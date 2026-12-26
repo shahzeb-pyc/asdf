@@ -42,7 +42,7 @@ function fixtureAccount(overrides: Record<string, unknown>) {
     profilePictureUrl: null,
     accountLink: 'https://facebook.com/e2e.connected',
     status: 'active',
-    tokenExpiresAt: '2027-01-01T00:00:00.000Z',
+    tokenExpiresAt: new Date(Date.now() + 60 * 86400000).toISOString(),
     totalConnectedPagesCount: 3,
     totalConnectedPages: [
       { id: 'b1111111-1111-4111-8111-111111111111', pageName: 'Alpha Page', profilePictureUrl: null },
