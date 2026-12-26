@@ -3,6 +3,26 @@ main = "src/index.ts"
 compatibility_date = "2026-10-01"
 compatibility_flags = ["nodejs_compat"]
 
+# Cloudflare observability, matching apps/web/wrangler.jsonc (spec 214,
+# owner-requested 2026-11-29: logs + traces at 100% sampling, persisted;
+# real-time Issues on). Without this block worker console logs are not
+# persisted/queryable — the spec 361 session-check backfill dry-run counts
+# were unobservable on 2026-12-26 for exactly this reason. Note the key
+# is `issues`, not `issue_detection` (not in wrangler's config schema).
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+invocation_logs = true
+persist = true
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 1
+persist = true
+
+[observability.issues]
+enabled = true
+
 # Non-secret deploy-time variables. Worker code branches on ENVIRONMENT
 # (localhost CORS + the test-DB seam are enabled whenever it is not
 # "production"), and the deploy workflow does not set it — so it must be
