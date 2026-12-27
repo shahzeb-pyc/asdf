@@ -52,11 +52,12 @@ export const FB_MEDIA_TIMEOUT_MS = 30_000;
  *   may have processed the request and only the response was lost, so a
  *   blind retry would double-post. Instead the failure surfaces immediately
  *   and the retry decision moves up to the queue/publisher layer, which
- *   retries the whole queue item with its own backoff; if the first attempt
- *   did land, Facebook's duplicate detection (Graph code 506, and 368 with
- *   subcode 1404082) answers the retry and the publisher classifies that as
- *   a permanent failure — the same duplicate handling that already exists
- *   in `FacebookGraphError` / `evaluateGraphApiError`, not a new mechanism.
+ *   retries the whole queue item with its own backoff. Spec 362: that
+ *   queue retry DID double-post in production (Mysteries Mapped,
+ *   2026-12-21/26 — Facebook accepted attempt 1, the response timed out,
+ *   no 506 duplicate detection answered attempt 2), so an outcome-unknown
+ *   publish failure is now verified against Facebook inside this client
+ *   before it may become a retry (see `verifyAfterUnknownOutcome`).
  */
 type FetchRetryPolicy = 'retryable' | 'single-attempt';
 
@@ -67,6 +68,11 @@ interface FetchCallOptions {
 
 function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Caption comparison shape for spec 362 verification matching. */
+function normalizeCaption(value: string): string {
+  return value.trim().replace(/\s+/g, ' ');
 }
 
 function retryDelayMs(attempt: number): number {
@@ -165,6 +171,8 @@ export class FacebookGraphError extends Error {
   public readonly fbtraceId: string | undefined;
   public readonly telemetry?: GraphRateLimitTelemetry | undefined;
   public readonly diagnostic?: FacebookPublishDiagnostic | undefined;
+  /** HTTP status of the Graph response, when there was one (spec 362). */
+  public readonly httpStatus: number | undefined;
   public readonly isRateLimit: boolean;
   public readonly isAuthError: boolean;
   public readonly isPermanentPolicyError: boolean;
@@ -174,7 +182,8 @@ export class FacebookGraphError extends Error {
     message: string,
     errorData?: FacebookGraphErrorData,
     telemetry?: GraphRateLimitTelemetry,
-    diagnostic?: FacebookPublishDiagnostic
+    diagnostic?: FacebookPublishDiagnostic,
+    httpStatus?: number
   ) {
     super(message);
     this.name = 'FacebookGraphError';
@@ -184,6 +193,7 @@ export class FacebookGraphError extends Error {
     this.fbtraceId = errorData?.fbtrace_id;
     this.telemetry = telemetry;
     this.diagnostic = diagnostic;
+    this.httpStatus = httpStatus ?? diagnostic?.httpStatus;
 
     // The message is part of the classification (spec 155): the
     // classifier's 368 suspension / developer-app and 200 "api
@@ -237,6 +247,48 @@ export class FacebookGraphError extends Error {
 
     Object.setPrototypeOf(this, new.target.prototype);
   }
+}
+
+/**
+ * Spec 362: a publish-mutating call ended outcome-unknown (timeout /
+ * lost response / 5xx with no Graph code) AND verification on Facebook
+ * could not prove whether the post exists. The publisher settles this
+ * failed loud (`publish_outcome_unknown`) and never retries it: losing
+ * the post loudly beats duplicating it on the page.
+ */
+export class FacebookPublishOutcomeUnknownError extends Error {
+  public readonly phase: FacebookPublishPhase | undefined;
+
+  constructor(message: string, phase?: FacebookPublishPhase) {
+    super(message);
+    this.name = 'FacebookPublishOutcomeUnknownError';
+    this.phase = phase;
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+/**
+ * Whether a publish failure is outcome-unknown: Facebook may have
+ * accepted the post and only the response was lost. Graph-coded
+ * errors are known outcomes (Facebook answered) and never qualify.
+ * Transport throws (AbortSignal.timeout, network), HTTP 5xx with no
+ * Graph error code, an ok response with no post id, and a carousel
+ * feed-step failure with no Graph code all qualify.
+ */
+export function isOutcomeUnknownPublishError(err: unknown): boolean {
+  if (err instanceof FacebookPublishOutcomeUnknownError) return false;
+  if (err instanceof FacebookGraphError) {
+    if (err.code !== undefined) return false;
+    const httpStatus = err.httpStatus;
+    if (httpStatus !== undefined && httpStatus >= 500) return true;
+    if (err.diagnostic?.phase === 'carousel-feed-post') return true;
+    return /missing (id|post_id)/.test(err.message);
+  }
+  if (err instanceof Error) {
+    if (err.name === 'TimeoutError' || err.name === 'AbortError') return true;
+    return /aborted|timeout|timed out|fetch failed|network/i.test(err.message);
+  }
+  return false;
 }
 
 interface BucUsageSummary {
@@ -352,6 +404,13 @@ export interface FacebookPublishClientOptions {
   graphTimeoutMs?: number;
   /** Per-attempt timeout for media transfers. Defaults to FB_MEDIA_TIMEOUT_MS. */
   mediaTimeoutMs?: number;
+  /**
+   * Spec 362: backoff before each verification read after an
+   * outcome-unknown publish failure. Defaults to [0, 5s, 15s] — the
+   * full window runs before a post may be declared absent, so a
+   * slowly-listed accepted post is not mistaken for a missing one.
+   */
+  verifyDelaysMs?: number[];
 }
 
 function trimTrailingSlashes(str: string): string {
@@ -372,6 +431,7 @@ export class FacebookPublishClient implements IFacebookPublishClient {
   private readonly fetchFn: typeof fetch;
   private readonly graphTimeoutMs: number;
   private readonly mediaTimeoutMs: number;
+  private readonly verifyDelaysMs: number[];
 
   constructor(options?: FacebookPublishClientOptions) {
     this.baseUrl = trimTrailingSlashes(options?.baseUrl ?? FB_GRAPH_API_BASE_URL);
@@ -390,6 +450,7 @@ export class FacebookPublishClient implements IFacebookPublishClient {
       options?.fetchFn ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
     this.graphTimeoutMs = options?.graphTimeoutMs ?? FB_GRAPH_TIMEOUT_MS;
     this.mediaTimeoutMs = options?.mediaTimeoutMs ?? FB_MEDIA_TIMEOUT_MS;
+    this.verifyDelaysMs = options?.verifyDelaysMs ?? [0, 5_000, 15_000];
   }
 
   /** Fetch options for a Graph API call under the retryable (pre-publish) policy. */
@@ -666,31 +727,64 @@ export class FacebookPublishClient implements IFacebookPublishClient {
       uploadMode = 'stream';
     }
 
-    // Phase 3: Finish upload and publish
+    // Phase 3: Finish upload and publish. Spec 362: a timeout here is
+    // outcome-unknown (Facebook may have published the reel), so verify
+    // by exact video_id / caption before this failure may retry.
+    const finishStartedAtMs = Date.now();
     const finishUrl = `${this.baseUrl}/${encodeURIComponent(pageId)}/video_reels`;
-    const finishRes = await this.fetchWithRetry(finishUrl, {
+    let finishRes: Response;
+    try {
+      finishRes = await this.fetchWithRetry(finishUrl, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${accessToken}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        upload_phase: 'finish',
-        video_state: 'PUBLISHED',
-        description: caption,
-        video_id: videoId,
-      }),
-    }, this.graphPublish());
+        body: JSON.stringify({
+          upload_phase: 'finish',
+          video_state: 'PUBLISHED',
+          description: caption,
+          video_id: videoId,
+        }),
+      }, this.graphPublish());
+    } catch (err) {
+      if (isOutcomeUnknownPublishError(err)) {
+        const found = await this.verifyAfterUnknownOutcome({
+          pageId,
+          accessToken,
+          kind: 'reel',
+          caption,
+          knownVideoId: videoId,
+          startedAtMs: finishStartedAtMs,
+          originalError: err,
+        });
+        if (found) return { postId: found.postId, uploadMode };
+      }
+      throw err;
+    }
 
     const { data: finishData, rawBody: finishRawBody } =
       await this.parseJsonResponseWithRaw(finishRes);
 
     if (!finishRes.ok || finishData.error) {
-      throw this.createGraphError(finishRes, finishData, {
+      const finishError = this.createGraphError(finishRes, finishData, {
         phase: 'reel-finish',
         httpStatus: finishRes.status,
         rawBody: finishRawBody,
       });
+      if (isOutcomeUnknownPublishError(finishError)) {
+        const found = await this.verifyAfterUnknownOutcome({
+          pageId,
+          accessToken,
+          kind: 'reel',
+          caption,
+          knownVideoId: videoId,
+          startedAtMs: finishStartedAtMs,
+          originalError: finishError,
+        });
+        if (found) return { postId: found.postId, uploadMode };
+      }
+      throw finishError;
     }
 
     const telemetry = parseGraphRateLimitHeaders(finishRes.headers);
@@ -699,6 +793,23 @@ export class FacebookPublishClient implements IFacebookPublishClient {
   }
 
   async publishPhoto(params: {
+    pageId: string;
+    accessToken: string;
+    imageUrl: string;
+    caption: string;
+  }): Promise<PublishResult> {
+    return this.withUnknownOutcomeVerification(
+      {
+        pageId: params.pageId,
+        accessToken: params.accessToken,
+        kind: 'feed',
+        caption: params.caption,
+      },
+      () => this.publishPhotoInner(params)
+    );
+  }
+
+  private async publishPhotoInner(params: {
     pageId: string;
     accessToken: string;
     imageUrl: string;
@@ -745,6 +856,23 @@ export class FacebookPublishClient implements IFacebookPublishClient {
     message: string;
     linkUrl?: string | null | undefined;
   }): Promise<PublishResult> {
+    return this.withUnknownOutcomeVerification(
+      {
+        pageId: params.pageId,
+        accessToken: params.accessToken,
+        kind: 'feed',
+        caption: params.message,
+      },
+      () => this.publishTextPostInner(params)
+    );
+  }
+
+  private async publishTextPostInner(params: {
+    pageId: string;
+    accessToken: string;
+    message: string;
+    linkUrl?: string | null | undefined;
+  }): Promise<PublishResult> {
     const { pageId, accessToken, message, linkUrl } = params;
     const url = `${this.baseUrl}/${encodeURIComponent(pageId)}/feed`;
 
@@ -780,6 +908,24 @@ export class FacebookPublishClient implements IFacebookPublishClient {
   }
 
   async publishVideo(params: {
+    pageId: string;
+    accessToken: string;
+    videoUrl: string;
+    caption: string;
+    title?: string | undefined;
+  }): Promise<PublishResult> {
+    return this.withUnknownOutcomeVerification(
+      {
+        pageId: params.pageId,
+        accessToken: params.accessToken,
+        kind: 'reel',
+        caption: params.caption,
+      },
+      () => this.publishVideoInner(params)
+    );
+  }
+
+  private async publishVideoInner(params: {
     pageId: string;
     accessToken: string;
     videoUrl: string;
@@ -858,32 +1004,38 @@ export class FacebookPublishClient implements IFacebookPublishClient {
     }
     const photoId = String(photoData.id);
 
-    // Step 2: Publish Photo Story
+    // Step 2: Publish Photo Story. Spec 362: outcome-unknown here
+    // settles loud-failed via story verification, never blind retry.
     const storyUrl = `${this.baseUrl}/${encodeURIComponent(pageId)}/photo_stories`;
-    const storyRes = await this.fetchWithRetry(storyUrl, {
+    return this.withUnknownOutcomeVerification(
+      { pageId, accessToken, kind: 'story' },
+      async () => {
+        const storyRes = await this.fetchWithRetry(storyUrl, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${accessToken}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        photo_id: photoId,
-      }),
-    }, this.graphPublish());
+          body: JSON.stringify({
+            photo_id: photoId,
+          }),
+        }, this.graphPublish());
 
-    const storyData = (await this.parseJsonResponse(storyRes)) as {
-      id?: string;
-      post_id?: string;
-      error?: FacebookGraphErrorData;
-    };
+        const storyData = (await this.parseJsonResponse(storyRes)) as {
+          id?: string;
+          post_id?: string;
+          error?: FacebookGraphErrorData;
+        };
 
-    if (!storyRes.ok || storyData.error) {
-      throw this.createGraphError(storyRes, storyData);
-    }
+        if (!storyRes.ok || storyData.error) {
+          throw this.createGraphError(storyRes, storyData);
+        }
 
-    const postId = storyData.post_id ?? storyData.id ?? photoId;
-    const telemetry = parseGraphRateLimitHeaders(storyRes.headers);
-    return { postId: String(postId), ...(telemetry ? { telemetry } : {}) };
+        const postId = storyData.post_id ?? storyData.id ?? photoId;
+        const telemetry = parseGraphRateLimitHeaders(storyRes.headers);
+        return { postId: String(postId), ...(telemetry ? { telemetry } : {}) };
+      }
+    );
   }
 
   async publishVideoStory(params: {
@@ -926,33 +1078,39 @@ export class FacebookPublishClient implements IFacebookPublishClient {
     // Step 2: Stream video bytes from videoUrl to upload_url
     await this.streamVideoUpload(uploadUrl, accessToken, videoUrl, 'video-story-upload-stream');
 
-    // Step 3: Finish Video Story
+    // Step 3: Finish Video Story. Spec 362: outcome-unknown here
+    // settles loud-failed via story verification, never blind retry.
     const finishUrl = `${this.baseUrl}/${encodeURIComponent(pageId)}/video_stories`;
-    const finishRes = await this.fetchWithRetry(finishUrl, {
+    return this.withUnknownOutcomeVerification(
+      { pageId, accessToken, kind: 'story' },
+      async () => {
+        const finishRes = await this.fetchWithRetry(finishUrl, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${accessToken}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        upload_phase: 'finish',
-        video_id: videoId,
-      }),
-    }, this.graphPublish());
+          body: JSON.stringify({
+            upload_phase: 'finish',
+            video_id: videoId,
+          }),
+        }, this.graphPublish());
 
-    const finishData = (await this.parseJsonResponse(finishRes)) as {
-      id?: string;
-      post_id?: string;
-      error?: FacebookGraphErrorData;
-    };
+        const finishData = (await this.parseJsonResponse(finishRes)) as {
+          id?: string;
+          post_id?: string;
+          error?: FacebookGraphErrorData;
+        };
 
-    if (!finishRes.ok || finishData.error) {
-      throw this.createGraphError(finishRes, finishData);
-    }
+        if (!finishRes.ok || finishData.error) {
+          throw this.createGraphError(finishRes, finishData);
+        }
 
-    const postId = finishData.post_id ?? finishData.id ?? videoId;
-    const telemetry = parseGraphRateLimitHeaders(finishRes.headers);
-    return { postId: String(postId), ...(telemetry ? { telemetry } : {}) };
+        const postId = finishData.post_id ?? finishData.id ?? videoId;
+        const telemetry = parseGraphRateLimitHeaders(finishRes.headers);
+        return { postId: String(postId), ...(telemetry ? { telemetry } : {}) };
+      }
+    );
   }
 
   async postComment(params: {
@@ -1025,19 +1183,41 @@ export class FacebookPublishClient implements IFacebookPublishClient {
     failedPhotoIndexes: number[];
     telemetry?: GraphRateLimitTelemetry | undefined;
   }> {
-    try {
-      return await publishFacebookCarouselPost(
-        {
-          pageId: params.pageId,
-          accessToken: params.accessToken,
-          caption: params.caption,
-          photos: params.photoUrls.map((url) => ({ kind: 'url' as const, url })),
-        },
-        { fetch: this.helperFetch(), timeoutMs: this.graphTimeoutMs }
-      );
-    } catch (err) {
-      throw this.toGraphError(err);
-    }
+    return this.withUnknownOutcomeVerification(
+      {
+        pageId: params.pageId,
+        accessToken: params.accessToken,
+        kind: 'feed',
+        caption: params.caption,
+        // The verified post exists; which photos survived is
+        // unknowable from the listing, so report the full set rather
+        // than inventing drops (the partial-publish warning is the
+        // only loss, never the post itself).
+        foundResult: (postId) => ({
+          postId,
+          publishedPhotoCount: params.photoUrls.length,
+          failedPhotoIndexes: [],
+        }),
+      },
+      async () => {
+        try {
+          return await publishFacebookCarouselPost(
+            {
+              pageId: params.pageId,
+              accessToken: params.accessToken,
+              caption: params.caption,
+              photos: params.photoUrls.map((url) => ({
+                kind: 'url' as const,
+                url,
+              })),
+            },
+            { fetch: this.helperFetch(), timeoutMs: this.graphTimeoutMs }
+          );
+        } catch (err) {
+          throw this.toGraphError(err);
+        }
+      }
+    );
   }
 
   /**
@@ -1125,6 +1305,196 @@ export class FacebookPublishClient implements IFacebookPublishClient {
         phase,
         ...(err.httpStatus !== undefined ? { httpStatus: err.httpStatus } : {}),
       }
+    );
+  }
+
+  /**
+   * Spec 362: run one publish-mutating call; on an outcome-unknown
+   * failure verify on Facebook (see `verifyAfterUnknownOutcome`)
+   * before the failure may become a retry. Found -> the verified post
+   * id settles as published. Provably absent -> original error
+   * rethrows. Inconclusive -> the verification's loud unknown error.
+   */
+  private async withUnknownOutcomeVerification<T extends { postId: string }>(
+    verify: {
+      pageId: string;
+      accessToken: string;
+      kind: 'reel' | 'feed' | 'story';
+      caption?: string | undefined;
+      knownVideoId?: string | undefined;
+      foundResult?: ((postId: string) => T) | undefined;
+    },
+    publish: () => Promise<T>
+  ): Promise<T> {
+    const startedAtMs = Date.now();
+    try {
+      return await publish();
+    } catch (err) {
+      if (!isOutcomeUnknownPublishError(err)) throw err;
+      const found = await this.verifyAfterUnknownOutcome({
+        pageId: verify.pageId,
+        accessToken: verify.accessToken,
+        kind: verify.kind,
+        caption: verify.caption,
+        knownVideoId: verify.knownVideoId,
+        startedAtMs,
+        originalError: err,
+      });
+      if (found) {
+        return verify.foundResult
+          ? verify.foundResult(found.postId)
+          : ({ postId: found.postId } as T);
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Spec 362: after an outcome-unknown publish failure, check Facebook
+   * itself whether the post already exists — before the failure may
+   * become a blind retry that duplicates it (Mysteries Mapped
+   * 2026-12-21/26: attempt 1 accepted, response timed out, attempt 2
+   * posted a second copy).
+   *
+   * Matching, strongest first: exact known video_id in the page's
+   * published reels/videos edges; else normalized-exact caption match
+   * created inside the attempt window (attempt start minus 120s clock
+   * skew). Reads retry with backoff (`verifyDelaysMs`); the full
+   * window runs before absence is declared, so a slowly-listed
+   * accepted post is not mistaken for a missing one.
+   *
+   * Returns the found post id; returns null only when the FINAL
+   * backoff round read every edge successfully and no match appeared
+   * (provably absent after the full backoff — the original error then
+   * rethrows and retry proceeds as before). An early clean read with
+   * later rounds failing is inconclusive, never absent. Anything else
+   * — reads keep failing, empty caption with no known id, a story
+   * (nothing reliable to match) — throws
+   * `FacebookPublishOutcomeUnknownError`: no blind republish, ever.
+   */
+  private async verifyAfterUnknownOutcome(params: {
+    pageId: string;
+    accessToken: string;
+    kind: 'reel' | 'feed' | 'story';
+    caption?: string | undefined;
+    knownVideoId?: string | undefined;
+    startedAtMs: number;
+    originalError: unknown;
+  }): Promise<{ postId: string } | null> {
+    const { pageId, accessToken, kind, knownVideoId, startedAtMs } = params;
+    const caption = normalizeCaption(params.caption ?? '');
+    const originalMessage =
+      params.originalError instanceof Error
+        ? params.originalError.message
+        : String(params.originalError);
+
+    if (kind === 'story' || (!knownVideoId && caption.length === 0)) {
+      console.error(
+        `[publish-verify] page=${pageId} kind=${kind} cannot verify ` +
+          `(${kind === 'story' ? 'story has no matchable identity' : 'empty caption'}); ` +
+          `refusing blind republish after: ${originalMessage}`
+      );
+      throw new FacebookPublishOutcomeUnknownError(
+        `Publish outcome unknown and unverifiable (${kind}): ${originalMessage}. ` +
+          'The post may already be live on Facebook; not retrying to avoid a duplicate.'
+      );
+    }
+
+    const edges =
+      kind === 'reel'
+        ? [
+            { edge: 'video_reels', fields: 'id,description,created_time' },
+            { edge: 'videos', fields: 'id,description,created_time' },
+          ]
+        : [{ edge: 'posts', fields: 'id,message,created_time' }];
+    const windowStartMs = startedAtMs - 120_000;
+    // Absence is provable only after the full backoff: the FINAL round
+    // must read every edge completely with no match. An early clean
+    // read proves nothing — Facebook may not have listed an accepted
+    // post yet — and later rounds failing (Graph degrading, the exact
+    // timeout conditions) makes verification inconclusive, not absent.
+    let finalRoundAllEdgesRead = false;
+
+    for (const delayMs of this.verifyDelaysMs) {
+      if (delayMs > 0) await sleepMs(delayMs);
+      let allEdgesRead = true;
+      for (const { edge, fields } of edges) {
+        const url =
+          `${this.baseUrl}/${encodeURIComponent(pageId)}/${edge}` +
+          `?fields=${encodeURIComponent(fields)}&limit=25`;
+        let entries: unknown[] | null = null;
+        try {
+          const res = await this.fetchFn(
+            url,
+            this.withTimeout(
+              { headers: { Authorization: `Bearer ${accessToken}` } },
+              this.graphTimeoutMs
+            )
+          );
+          const data = (await this.parseJsonResponse(res)) as {
+            data?: unknown;
+          };
+          if (res.ok && Array.isArray(data.data)) entries = data.data;
+        } catch {
+          entries = null;
+        }
+        if (entries === null) {
+          allEdgesRead = false;
+          continue;
+        }
+        for (const entry of entries) {
+          const record = (entry ?? {}) as Record<string, unknown>;
+          const id = typeof record.id === 'string' ? record.id : undefined;
+          if (!id) continue;
+          if (knownVideoId && id === knownVideoId) {
+            console.info(
+              `[publish-verify] page=${pageId} found accepted post ${id} ` +
+                `(exact video_id) after outcome-unknown failure: ${originalMessage}`
+            );
+            return { postId: id };
+          }
+          const entryCaption = normalizeCaption(
+            typeof record.description === 'string'
+              ? record.description
+              : typeof record.message === 'string'
+                ? record.message
+                : ''
+          );
+          const createdMs =
+            typeof record.created_time === 'string'
+              ? Date.parse(record.created_time)
+              : Number.NaN;
+          if (
+            caption.length > 0 &&
+            entryCaption === caption &&
+            Number.isFinite(createdMs) &&
+            createdMs >= windowStartMs
+          ) {
+            console.info(
+              `[publish-verify] page=${pageId} found accepted post ${id} ` +
+                `(caption match in attempt window) after outcome-unknown failure: ${originalMessage}`
+            );
+            return { postId: id };
+          }
+        }
+      }
+      finalRoundAllEdgesRead = allEdgesRead;
+    }
+
+    if (finalRoundAllEdgesRead) {
+      console.info(
+        `[publish-verify] page=${pageId} kind=${kind} post provably absent ` +
+          `after outcome-unknown failure; retry may proceed: ${originalMessage}`
+      );
+      return null;
+    }
+    console.error(
+      `[publish-verify] page=${pageId} kind=${kind} verification inconclusive ` +
+        `(reads failed); refusing blind republish after: ${originalMessage}`
+    );
+    throw new FacebookPublishOutcomeUnknownError(
+      `Publish outcome unknown and verification inconclusive: ${originalMessage}. ` +
+        'The post may already be live on Facebook; not retrying to avoid a duplicate.'
     );
   }
 
@@ -1220,7 +1590,13 @@ export class FacebookPublishClient implements IFacebookPublishClient {
       `Facebook Graph API error: HTTP ${res.status}` +
         (diagnostic ? ` (${diagnostic.phase})` : '');
     const telemetry = parseGraphRateLimitHeaders(res.headers);
-    return new FacebookGraphError(message, errorData, telemetry, diagnostic);
+    return new FacebookGraphError(
+      message,
+      errorData,
+      telemetry,
+      diagnostic,
+      res.status
+    );
   }
 
   private async streamVideoUpload(
