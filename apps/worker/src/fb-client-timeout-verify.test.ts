@@ -11,6 +11,7 @@
  * All endpoints mocked through `fetchFn`; verification delays zero.
  */
 import { describe, expect, it } from 'vitest';
+import { InternalError } from '@fbuploadpro/contracts';
 import {
   FacebookGraphError,
   FacebookPublishClient,
@@ -80,7 +81,7 @@ function reelTimeoutHarness(listings: {
     }
     if (method === 'GET' && url.includes('/video_reels?')) return listings.videoReels();
     if (method === 'GET' && url.includes('/videos?')) return listings.videos();
-    throw new Error(`unexpected call ${method} ${url}`);
+    throw new InternalError(`unexpected call ${method} ${url}`);
   });
 }
 
@@ -174,7 +175,7 @@ describe('spec 362 timeout verification — feed formats', () => {
           data: [{ id: 'page_123', message: CAPTION, created_time: nowIso() }],
         });
       }
-      throw new Error(`unexpected call ${method} ${url}`);
+      throw new InternalError(`unexpected call ${method} ${url}`);
     });
     const result = await h.client.publishTextPost({
       pageId: PAGE_ID,
@@ -195,7 +196,7 @@ describe('spec 362 timeout verification — feed formats', () => {
           data: [{ id: 'page_456', message: CAPTION, created_time: nowIso() }],
         });
       }
-      throw new Error(`unexpected call ${method} ${url}`);
+      throw new InternalError(`unexpected call ${method} ${url}`);
     });
     const result = await h.client.publishPhoto({
       pageId: PAGE_ID,
@@ -209,7 +210,7 @@ describe('spec 362 timeout verification — feed formats', () => {
   it('empty-caption photo timeout: loud unknown, no verification reads', async () => {
     const h = harness((url, method) => {
       if (method === 'POST' && url.endsWith('/photos')) throw timeoutError();
-      throw new Error(`unexpected call ${method} ${url}`);
+      throw new InternalError(`unexpected call ${method} ${url}`);
     });
     await expect(
       h.client.publishPhoto({
@@ -230,7 +231,7 @@ describe('spec 362 timeout verification — feed formats', () => {
           400
         );
       }
-      throw new Error(`unexpected call ${method} ${url}`);
+      throw new InternalError(`unexpected call ${method} ${url}`);
     });
     const err = await h.client
       .publishTextPost({ pageId: PAGE_ID, accessToken: TOKEN, message: CAPTION })
@@ -248,7 +249,7 @@ describe('spec 362 timeout verification — feed formats', () => {
       if (method === 'POST' && url.endsWith('/photo_stories')) {
         throw timeoutError();
       }
-      throw new Error(`unexpected call ${method} ${url} ${body ?? ''}`);
+      throw new InternalError(`unexpected call ${method} ${url} ${body ?? ''}`);
     });
     await expect(
       h.client.publishPhotoStory({
