@@ -20,6 +20,7 @@ import {
 import {
   FacebookGraphError,
   FacebookPublishClient,
+  FacebookPublishOutcomeUnknownError,
   type FacebookPublishDiagnostic,
 } from '../fb-client.js';
 
@@ -408,6 +409,13 @@ export class FacebookPublisher implements Publisher {
    * total: never throws. See `classifyExtracted` for the parity rules.
    */
   mapError(err: unknown): ClassifiedPublishError {
+    if (err instanceof FacebookPublishOutcomeUnknownError) {
+      return {
+        kind: 'permanent',
+        code: 'publish_outcome_unknown',
+        message: err.message,
+      };
+    }
     return classifyExtracted(extractError(err));
   }
 
@@ -855,6 +863,23 @@ export class FacebookPublisher implements Publisher {
     retryCount: number,
     effectiveMaxRetries: number
   ): PublishOutcome {
+    // Spec 362: outcome-unknown after verification could not prove
+    // absence — settle failed loud, never retry. A blind retry is
+    // exactly what duplicated posts on Mysteries Mapped; the post
+    // may already be live and only a human/Facebook check can say.
+    if (err instanceof FacebookPublishOutcomeUnknownError) {
+      return {
+        status: 'failed',
+        error: {
+          kind: 'permanent',
+          code: 'publish_outcome_unknown',
+          message: err.message,
+        },
+        ...(err.phase !== undefined
+          ? { detail: { phase: err.phase } }
+          : {}),
+      };
+    }
     const extracted = extractError(err);
     const classified = classifyExtracted(extracted);
     const { code, subcode } = extracted;

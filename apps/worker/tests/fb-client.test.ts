@@ -511,10 +511,19 @@ describe('FacebookPublishClient', () => {
     });
 
     it('throws error when photo response is missing id or post_id', async () => {
+      // Spec 362: an ok response with no id is outcome-unknown — the
+      // client verifies on Facebook first; absent listing rethrows.
       const mockFetch = vi.fn();
-      mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }));
+      mockFetch
+        .mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }))
+        .mockResolvedValue(
+          new Response(JSON.stringify({ data: [] }), { status: 200 })
+        );
 
-      const client = new FacebookPublishClient({ fetchFn: mockFetch });
+      const client = new FacebookPublishClient({
+        fetchFn: mockFetch,
+        verifyDelaysMs: [0],
+      });
       await expect(
         client.publishPhoto({ pageId, accessToken, imageUrl, caption })
       ).rejects.toThrow(/missing id\/post_id/i);
@@ -904,13 +913,29 @@ describe('FacebookPublishClient — retry policy & timeouts (spec 139)', () => {
   });
 
   it('does NOT retry a publish POST on a network error', async () => {
-    const mockFetch = vi.fn().mockRejectedValue(new TypeError('fetch failed: socket closed'));
-    const client = new FacebookPublishClient({ fetchFn: mockFetch });
+    // Spec 362: the publish POST stays single-attempt; the only extra
+    // calls are verification GETs, and a provably-absent listing
+    // rethrows the original network error for the queue retry.
+    const mockFetch = vi.fn((url: unknown, init?: RequestInit) => {
+      if ((init?.method ?? 'GET') === 'GET') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ data: [] }), { status: 200 })
+        );
+      }
+      return Promise.reject(new TypeError('fetch failed: socket closed'));
+    });
+    const client = new FacebookPublishClient({
+      fetchFn: mockFetch as typeof fetch,
+      verifyDelaysMs: [0],
+    });
 
     await expect(
       client.publishTextPost({ pageId, accessToken, message: 'hello' })
     ).rejects.toThrow(/socket closed/);
-    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const posts = mockFetch.mock.calls.filter(
+      (call) => ((call[1] as RequestInit | undefined)?.method ?? 'GET') === 'POST'
+    );
+    expect(posts).toHaveLength(1);
   });
 
   it('does NOT retry a publish POST on 429', async () => {
@@ -1042,14 +1067,23 @@ describe('FacebookPublishClient — retry policy & timeouts (spec 139)', () => {
           signal.addEventListener('abort', () => reject(signal.reason), { once: true });
         })
     );
-    const client = new FacebookPublishClient({ fetchFn: mockFetch, graphTimeoutMs: 30 });
+    const client = new FacebookPublishClient({
+      fetchFn: mockFetch,
+      graphTimeoutMs: 30,
+      verifyDelaysMs: [0],
+    });
 
     const err = await client
       .publishTextPost({ pageId, accessToken, message: 'hi' })
       .catch((e: unknown) => e);
-    expect((err as Error).name).toBe('TimeoutError');
+    // Spec 362: verification GETs also hang and time out, so the
+    // outcome is inconclusive — loud unknown, never a blind retry.
+    expect((err as Error).name).toBe('FacebookPublishOutcomeUnknownError');
     // A publish POST is single-attempt even when the attempt times out.
-    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const posts = mockFetch.mock.calls.filter(
+      (call) => ((call[1] as RequestInit | undefined)?.method ?? 'GET') === 'POST'
+    );
+    expect(posts).toHaveLength(1);
   });
 
   it(
