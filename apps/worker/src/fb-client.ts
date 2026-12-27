@@ -1363,9 +1363,11 @@ export class FacebookPublishClient implements IFacebookPublishClient {
    * window runs before absence is declared, so a slowly-listed
    * accepted post is not mistaken for a missing one.
    *
-   * Returns the found post id; returns null only when every edge read
-   * succeeded and no match appeared (provably absent — the original
-   * error then rethrows and retry proceeds as before). Anything else
+   * Returns the found post id; returns null only when the FINAL
+   * backoff round read every edge successfully and no match appeared
+   * (provably absent after the full backoff — the original error then
+   * rethrows and retry proceeds as before). An early clean read with
+   * later rounds failing is inconclusive, never absent. Anything else
    * — reads keep failing, empty caption with no known id, a story
    * (nothing reliable to match) — throws
    * `FacebookPublishOutcomeUnknownError`: no blind republish, ever.
@@ -1406,7 +1408,12 @@ export class FacebookPublishClient implements IFacebookPublishClient {
           ]
         : [{ edge: 'posts', fields: 'id,message,created_time' }];
     const windowStartMs = startedAtMs - 120_000;
-    let sawCompleteAbsentRead = false;
+    // Absence is provable only after the full backoff: the FINAL round
+    // must read every edge completely with no match. An early clean
+    // read proves nothing — Facebook may not have listed an accepted
+    // post yet — and later rounds failing (Graph degrading, the exact
+    // timeout conditions) makes verification inconclusive, not absent.
+    let finalRoundAllEdgesRead = false;
 
     for (const delayMs of this.verifyDelaysMs) {
       if (delayMs > 0) await sleepMs(delayMs);
@@ -1414,7 +1421,7 @@ export class FacebookPublishClient implements IFacebookPublishClient {
       for (const { edge, fields } of edges) {
         const url =
           `${this.baseUrl}/${encodeURIComponent(pageId)}/${edge}` +
-          `?fields=${encodeURIComponent(fields)}&limit=10`;
+          `?fields=${encodeURIComponent(fields)}&limit=25`;
         let entries: unknown[] | null = null;
         try {
           const res = await this.fetchFn(
@@ -1471,10 +1478,10 @@ export class FacebookPublishClient implements IFacebookPublishClient {
           }
         }
       }
-      if (allEdgesRead) sawCompleteAbsentRead = true;
+      finalRoundAllEdgesRead = allEdgesRead;
     }
 
-    if (sawCompleteAbsentRead) {
+    if (finalRoundAllEdgesRead) {
       console.info(
         `[publish-verify] page=${pageId} kind=${kind} post provably absent ` +
           `after outcome-unknown failure; retry may proceed: ${originalMessage}`

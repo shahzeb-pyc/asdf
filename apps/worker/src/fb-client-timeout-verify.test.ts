@@ -141,6 +141,34 @@ describe('spec 362 timeout verification — reel', () => {
     expect(finishCalls(h)).toHaveLength(1);
   });
 
+  it('early absent read then reads fail: loud unknown, never blind republish', async () => {
+    // Round 1 reads clean and absent (post not yet listed); rounds 2-3
+    // fail as Graph degrades — the exact timeout conditions. Absence
+    // may only be declared after the full backoff, so this is
+    // inconclusive, not provably absent.
+    let reelReads = 0;
+    let videoReads = 0;
+    const h = reelTimeoutHarness({
+      videoReels: () =>
+        ++reelReads === 1
+          ? json({ data: [] })
+          : json({ error: { message: 'boom', code: 2 } }, 500),
+      videos: () =>
+        ++videoReads === 1
+          ? json({ data: [] })
+          : json({ error: { message: 'boom', code: 2 } }, 500),
+    });
+    await expect(
+      h.client.publishReel({
+        pageId: PAGE_ID,
+        accessToken: TOKEN,
+        videoUrl: 'https://media.test/reel.mp4',
+        caption: CAPTION,
+      })
+    ).rejects.toBeInstanceOf(FacebookPublishOutcomeUnknownError);
+    expect(finishCalls(h)).toHaveLength(1);
+  });
+
   it('caption match outside the attempt window does not count as found', async () => {
     const h = reelTimeoutHarness({
       videoReels: () =>
