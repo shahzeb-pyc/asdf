@@ -159,6 +159,7 @@ describe('FacebookPublisher — per-format dispatch (parity with the old dispatc
         videoUrl: VIDEO_URL,
         caption: 'Hello from the boss',
         itemId: 'item-1',
+        isAiGenerated: false,
       },
     ]);
     expect(mock.videosPublished).toHaveLength(0);

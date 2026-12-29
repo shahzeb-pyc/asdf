@@ -473,6 +473,7 @@ export class FacebookPublisher implements Publisher {
     let publishResult: {
       postId: string;
       telemetry?: GraphRateLimitTelemetry | undefined;
+      aiLabelAppliedAtPublish?: boolean | undefined;
       carousel?:
         | {
             publishedPhotoCount: number;
@@ -513,6 +514,9 @@ export class FacebookPublisher implements Publisher {
 
     // Spec 293: AI content label — the post is live, so the label
     // edit (v27, edit-only) runs on the new post id in this same run.
+    // Spec 363: reels are the exception — their label rode the reel
+    // finish call (the edit cannot label a reel's video id), so the
+    // edit is skipped when dispatch already applied it at publish.
     // A failure here never fails the publish: retrying the publish
     // would double-post, so it settles as published-with-warning (the
     // same shape as the first-comment failure below) — persisted in
@@ -531,6 +535,7 @@ export class FacebookPublisher implements Publisher {
       detail?: Record<string, unknown>;
     }> => {
       if (!wantsAiGeneratedLabel(item, format)) return {};
+      if (publishResult.aiLabelAppliedAtPublish === true) return {};
       try {
         if (typeof this.client.setAiGenerated === 'function') {
           await this.client.setAiGenerated({
@@ -633,6 +638,7 @@ export class FacebookPublisher implements Publisher {
   ): Promise<{
     postId: string;
     telemetry?: GraphRateLimitTelemetry | undefined;
+    aiLabelAppliedAtPublish?: boolean | undefined;
     carousel?:
       | {
           publishedPhotoCount: number;
@@ -669,7 +675,8 @@ export class FacebookPublisher implements Publisher {
         if (!item.media_url) {
           throw new ValidationError('Media URL is required for reel publishing');
         }
-        return client.publishReel({
+        const aiLabel = wantsAiGeneratedLabel(item, format);
+        const result = await client.publishReel({
           pageId,
           accessToken,
           videoUrl: item.media_url,
@@ -677,7 +684,10 @@ export class FacebookPublisher implements Publisher {
           // Queue / ADU row id, so the [reel-publish] console lines in
           // Cloudflare Worker Logs name the post that failed.
           itemId: item.id,
+          // Spec 363: the label rides the reel finish call.
+          isAiGenerated: aiLabel,
         });
+        return { ...result, aiLabelAppliedAtPublish: aiLabel };
       }
       case 'video': {
         if (!item.media_url) {
@@ -691,7 +701,8 @@ export class FacebookPublisher implements Publisher {
             caption: item.caption,
           });
         }
-        return client.publishReel({
+        const aiLabel = wantsAiGeneratedLabel(item, format);
+        const result = await client.publishReel({
           pageId,
           accessToken,
           videoUrl: item.media_url,
@@ -699,7 +710,10 @@ export class FacebookPublisher implements Publisher {
           // Same reel path as the 'reel' case: the item id belongs on
           // the [reel-publish] console lines too.
           itemId: item.id,
+          // Spec 363: same finish-call label as the 'reel' case.
+          isAiGenerated: aiLabel,
         });
+        return { ...result, aiLabelAppliedAtPublish: aiLabel };
       }
       case 'story': {
         if (!item.media_url) {

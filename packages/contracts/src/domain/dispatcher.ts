@@ -130,6 +130,15 @@ export interface IFacebookPublishClient {
    * the caller knows it. It is only used for console logging (the
    * `[reel-publish]` lines in Cloudflare Worker Logs), never sent to
    * Facebook. Optional so existing callers keep working.
+   *
+   * `isAiGenerated` (spec 363): when true, the AI-generated
+   * self-disclosure rides the reel finish call
+   * (`is_ai_generated: true` on `upload_phase=finish`, Graph v27) —
+   * the only documented way to label a reel. The post-publish edit
+   * (`setAiGenerated`) cannot label a reel: a reel publish returns a
+   * video id, not an editable page-post id, and the edit is rejected
+   * with "(#12) singular statuses API is deprecated". Absent/false
+   * publishes exactly as before, unlabelled.
    */
   publishReel(params: {
     pageId: string;
@@ -137,6 +146,7 @@ export interface IFacebookPublishClient {
     videoUrl: string;
     caption: string;
     itemId?: string | undefined;
+    isAiGenerated?: boolean | undefined;
   }): Promise<{ postId: string; telemetry?: GraphRateLimitTelemetry | undefined }>;
 
   /**
