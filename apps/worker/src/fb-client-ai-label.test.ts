@@ -6,6 +6,7 @@
  * Facebook, no tokens.
  */
 import { describe, expect, it } from 'vitest';
+import { InternalError } from '@fbuploadpro/contracts';
 import { FacebookGraphError, FacebookPublishClient } from './fb-client.js';
 
 const POST_ID = '110103338715385_123456789';
@@ -149,7 +150,7 @@ describe('FacebookPublishClient.publishReel AI label (spec 363)', () => {
         }
       }
       if (url.startsWith(RUPLOAD)) return jsonResponse({ success: true });
-      throw new Error(`unexpected fetch: ${url}`);
+      throw new InternalError(`unexpected fetch: ${url}`);
     };
     return {
       client: new FacebookPublishClient({ fetchFn: fetchFn as typeof fetch }),
@@ -165,7 +166,7 @@ describe('FacebookPublishClient.publishReel AI label (spec 363)', () => {
         (JSON.parse(call.body) as { upload_phase?: string }).upload_phase ===
           'finish'
     );
-    if (!finish) throw new Error('no finish call recorded');
+    if (!finish) throw new InternalError('no finish call recorded');
     return finish;
   }
 
