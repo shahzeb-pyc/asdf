@@ -385,16 +385,19 @@ describe('FacebookPublisher AI content label (spec 293)', () => {
     client: IFacebookPublishClient;
     calls: string[];
     labelCalls: Array<{ postId: string; accessToken: string }>;
+    reelCalls: Array<{ isAiGenerated?: boolean | undefined }>;
   } {
     const calls: string[] = [];
     const labelCalls: Array<{ postId: string; accessToken: string }> = [];
+    const reelCalls: Array<{ isAiGenerated?: boolean | undefined }> = [];
     const client = {
       publishPhoto: async () => {
         calls.push('publishPhoto');
         return { postId: 'post-1' };
       },
-      publishReel: async () => {
+      publishReel: async (params: { isAiGenerated?: boolean | undefined }) => {
         calls.push('publishReel');
+        reelCalls.push(params);
         return { postId: 'post-1' };
       },
       publishVideo: async () => {
@@ -417,7 +420,7 @@ describe('FacebookPublisher AI content label (spec 293)', () => {
         }
       },
     } as unknown as IFacebookPublishClient;
-    return { client, calls, labelCalls };
+    return { client, calls, labelCalls, reelCalls };
   }
 
   it('labels a flagged image post after publish, before the first comment', async () => {
@@ -443,8 +446,8 @@ describe('FacebookPublisher AI content label (spec 293)', () => {
     expect(outcome.detail).toBeUndefined();
   });
 
-  it('labels a flagged reel post', async () => {
-    const { client, labelCalls } = labelClient();
+  it('labels a flagged reel at publish (finish call), never via the post edit (spec 363)', async () => {
+    const { client, labelCalls, reelCalls } = labelClient();
     const publisher = new FacebookPublisher(client);
     const outcome = await publisher.publish(
       queueItem({ platform_options: { isAiGenerated: true } }),
@@ -452,7 +455,26 @@ describe('FacebookPublisher AI content label (spec 293)', () => {
       { accessToken: 'user-token', destinationToken: 'page-token' }
     );
     expect(outcome.status).toBe('published');
-    expect(labelCalls).toHaveLength(1);
+    // The label rides publishReel (finish-phase is_ai_generated);
+    // the post-publish edit cannot label a reel's video id (#12).
+    expect(reelCalls).toHaveLength(1);
+    expect(reelCalls[0]?.isAiGenerated).toBe(true);
+    expect(labelCalls).toHaveLength(0);
+    expect(outcome.commentWarning).toBeUndefined();
+    expect(outcome.detail).toBeUndefined();
+  });
+
+  it('an unflagged reel publishes with no label anywhere (spec 363)', async () => {
+    const { client, labelCalls, reelCalls } = labelClient();
+    const publisher = new FacebookPublisher(client);
+    const outcome = await publisher.publish(
+      queueItem({}),
+      destination(),
+      { accessToken: 'user-token', destinationToken: 'page-token' }
+    );
+    expect(outcome.status).toBe('published');
+    expect(reelCalls[0]?.isAiGenerated).toBe(false);
+    expect(labelCalls).toHaveLength(0);
   });
 
   it('does not label an unflagged post', async () => {

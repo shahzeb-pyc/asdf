@@ -84,7 +84,10 @@ describe('spec 358 media path service decomposition', () => {
   });
 
   it('AI label and first comment overlap instead of stacking on the tail', async () => {
-    const both = await timedPublish('reel', {
+    // Image, not reel: since spec 363 a reel's label rides the finish
+    // call and never reaches the tail; the label EDIT (image/carousel/
+    // feed video) is what must overlap the first comment.
+    const both = await timedPublish('image', {
       aiLabel: true,
       firstComment: true,
     });
@@ -97,7 +100,7 @@ describe('spec 358 media path service decomposition', () => {
     // Overlap: the later tail call starts before the earlier ends.
     const [first, second] = [...tail].sort((a, b) => a.startedAt - b.startedAt);
     expect(second.startedAt).toBeLessThan(first.endedAt);
-    // Reel 180ms + max(label, comment) 50ms = ~230ms (ceiling has
+    // Photo 20ms + max(label, comment) 50ms = ~70ms (ceiling has
     // CI slack; the overlap assertion above is what fails if the
     // tail is serialised again).
     expect(both.elapsedMs).toBeLessThan(340);

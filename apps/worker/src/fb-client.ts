@@ -642,6 +642,7 @@ export class FacebookPublishClient implements IFacebookPublishClient {
     videoUrl: string;
     caption: string;
     itemId?: string | undefined;
+    isAiGenerated?: boolean | undefined;
   }): Promise<PublishResult> {
     const { pageId, itemId } = params;
     const itemLabel = itemId ?? 'unknown';
@@ -677,8 +678,9 @@ export class FacebookPublishClient implements IFacebookPublishClient {
     videoUrl: string;
     caption: string;
     itemId?: string | undefined;
+    isAiGenerated?: boolean | undefined;
   }): Promise<PublishResult & { uploadMode: 'file_url' | 'stream' }> {
-    const { pageId, accessToken, videoUrl, caption, itemId } = params;
+    const { pageId, accessToken, videoUrl, caption, itemId, isAiGenerated } = params;
     const itemLabel = itemId ?? 'unknown';
 
     // Phase 1: Start upload session
@@ -731,7 +733,14 @@ export class FacebookPublishClient implements IFacebookPublishClient {
     // outcome-unknown (Facebook may have published the reel), so verify
     // by exact video_id / caption before this failure may retry.
     const finishStartedAtMs = Date.now();
-    const finishUrl = `${this.baseUrl}/${encodeURIComponent(pageId)}/video_reels`;
+    // Spec 363: a labelled reel carries `is_ai_generated: true` on this
+    // finish call — the only documented way to label a reel (the
+    // post-publish edit cannot: a reel returns a video id, and editing
+    // it is rejected with "(#12) singular statuses API is deprecated").
+    // The field is documented on Graph v27, so a labelled finish goes
+    // to the v27 base; an unlabelled finish is unchanged (v26, no
+    // field — Facebook defaults the disclosure to false).
+    const finishUrl = `${isAiGenerated === true ? this.v27BaseUrl : this.baseUrl}/${encodeURIComponent(pageId)}/video_reels`;
     let finishRes: Response;
     try {
       finishRes = await this.fetchWithRetry(finishUrl, {
@@ -745,6 +754,7 @@ export class FacebookPublishClient implements IFacebookPublishClient {
           video_state: 'PUBLISHED',
           description: caption,
           video_id: videoId,
+          ...(isAiGenerated === true ? { is_ai_generated: true } : {}),
         }),
       }, this.graphPublish());
     } catch (err) {
