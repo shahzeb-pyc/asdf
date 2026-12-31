@@ -97,6 +97,12 @@ class FakeQuery {
       return { data: null, error: null };
     }
     if (this.mode === 'delete') {
+      if (this.store.__deleteError) {
+        return {
+          data: null,
+          error: { message: 'delete refused' },
+        } as unknown as { data: unknown; error: null };
+      }
       const doomed = new Set(this.matching());
       this.store[this.table] = (this.store[this.table] ?? []).filter(
         (row) => !doomed.has(row)
@@ -429,6 +435,121 @@ describe('upsertConnectedFacebookAccount reconnect matching (spec 365)', () => {
     );
     expect(calls.some((c) => c.sql.includes('INSERT INTO social_accounts'))).toBe(
       false
+    );
+  });
+
+  it('exact-id shell owning its own destinations is ambiguous — no merge', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const db = fakeDb(
+      [
+        accountRow(),
+        accountRow({
+          id: 'acct-shell',
+          external_account_id: NEW_EXT_ID,
+          status: 'active',
+        }),
+      ],
+      [
+        destinationRow(),
+        destinationRow({
+          id: 'dest-shell',
+          account_id: 'acct-shell',
+          external_destination_id: 'page-9',
+        }),
+      ]
+    );
+    const result = await connect(db, { discoveredPageIds: ['page-1'] });
+    expect(result.matchedExisting).toBe(false);
+    expect(result.accountRowId).toBe('acct-shell');
+    expect(db.store.social_accounts).toHaveLength(2);
+    expect(
+      db.store.social_accounts.find((a) => a.id === 'acct-original')?.status
+    ).toBe('expired');
+  });
+
+  it('shell removal failure still refreshes the matched account and warns loud', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const db = fakeDb(
+      [
+        accountRow(),
+        accountRow({
+          id: 'acct-shell',
+          external_account_id: NEW_EXT_ID,
+          status: 'active',
+        }),
+      ],
+      [destinationRow()]
+    );
+    db.store.__deleteError = [{}];
+    const result = await connect(db, { discoveredPageIds: ['page-1'] });
+    expect(result.accountRowId).toBe('acct-original');
+    expect(result.matchedExisting).toBe(true);
+    const original = db.store.social_accounts.find(
+      (a) => a.id === 'acct-original'
+    );
+    expect(original?.status).toBe('active');
+    expect(original?.encrypted_access_token).toBe('enc:fresh');
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('duplicate shell removal failed')
+    );
+  });
+
+  it('legacy DB shape: ambiguous overlap inserts instead of merging', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const query = vi.fn(async (sql: string) => {
+      if (sql.includes('SELECT DISTINCT account_id')) {
+        return [{ account_id: 'acct-a' }, { account_id: 'acct-b' }];
+      }
+      if (sql.includes('INSERT INTO social_accounts')) {
+        return [{ id: 'acct-new' }];
+      }
+      return [];
+    });
+    const result = await upsertConnectedFacebookAccount(
+      { query } as never,
+      'user-1',
+      WORKSPACE_ID,
+      profile,
+      'enc:fresh',
+      new Date('2027-03-01T00:00:00Z'),
+      { discoveredPageIds: ['page-1', 'page-2'] }
+    );
+    expect(result.matchedExisting).toBe(false);
+    expect(result.accountRowId).toBe('acct-new');
+  });
+
+  it('legacy DB shape: shell removal failure still refreshes matched account', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const query = vi.fn(async (sql: string) => {
+      if (sql.includes('SELECT DISTINCT account_id')) {
+        return [{ account_id: 'acct-original' }];
+      }
+      if (sql.includes('display_name FROM social_accounts')) {
+        return [
+          { id: 'acct-original', status: 'expired', display_name: 'Nova Home' },
+        ];
+      }
+      if (sql.includes('SELECT id, status FROM social_accounts')) {
+        return [{ id: 'acct-shell', status: 'active' }];
+      }
+      if (sql.startsWith('DELETE FROM social_accounts')) {
+        throw new Error('delete refused');
+      }
+      return [];
+    });
+    const result = await upsertConnectedFacebookAccount(
+      { query } as never,
+      'user-1',
+      WORKSPACE_ID,
+      profile,
+      'enc:fresh',
+      new Date('2027-03-01T00:00:00Z'),
+      { discoveredPageIds: ['page-1'] }
+    );
+    expect(result.accountRowId).toBe('acct-original');
+    expect(result.matchedExisting).toBe(true);
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('duplicate shell removal failed')
     );
   });
 });
