@@ -145,16 +145,27 @@ describe('Multi-Account Facebook OAuth Connection (User Story 1 - T059 & Spec 03
           return {
             select: vi.fn().mockImplementation((_cols: string) => {
               let filterAccountId = '';
+              let filterPageIds: string[] | null = null;
               const chain: any = {
                 eq: vi.fn().mockImplementation((col: string, val: string) => {
                   if (col === 'account_id') filterAccountId = val;
                   return chain;
                 }),
+                // Spec 365 reconnect matching: page-overlap lookup.
+                in: vi.fn().mockImplementation((_col: string, vals: string[]) => {
+                  filterPageIds = vals;
+                  return chain;
+                }),
+                order: vi.fn().mockImplementation(() => chain),
+                range: vi.fn().mockImplementation(() => chain),
+                limit: vi.fn().mockImplementation(() => chain),
                 then: (resolve: (val: any) => void) => {
                   const matching = Array.from(storedPages.values())
                     .filter((p) => !filterAccountId || p.accountId === filterAccountId)
+                    .filter((p) => !filterPageIds || filterPageIds.includes(p.fbPageId))
                     .map((p) => ({
                       id: p.id,
+                      account_id: p.accountId,
                       external_destination_id: p.fbPageId,
                       status: p.status,
                       metadata: p.metadata,
