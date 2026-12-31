@@ -121,6 +121,10 @@ describe('Facebook Vinsmoke central callback (spec 313)', () => {
       )
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ data: permissions }), { status: 200 })
+      )
+      // Spec 365: page discovery before the save (reconnect matching).
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ data: [] }), { status: 200 })
       );
     global.fetch = fetchMock;
     return fetchMock;
@@ -192,7 +196,8 @@ describe('Facebook Vinsmoke central callback (spec 313)', () => {
     // URI — byte for byte — not a rebuilt subdomain URI. The
     // exchange is a POST to the Graph URL with the credentials as
     // query params (the original shape), so assert on the URL.
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    // 4 auth/profile calls + spec 365 page discovery before save.
+    expect(fetchMock).toHaveBeenCalledTimes(5);
     const exchangeUrl = new URL(String(fetchMock.mock.calls[0][0]));
     expect(exchangeUrl.searchParams.get('client_id')).toBe('fb_app_id_123');
     expect(exchangeUrl.searchParams.get('redirect_uri')).toBe(
