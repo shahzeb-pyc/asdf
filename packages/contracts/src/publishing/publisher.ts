@@ -5,6 +5,7 @@ import type {
   DatabaseUnifiedQueueItemRow,
   Platform,
 } from '../domain/database.js';
+import { PublishRecheckSchema } from './publish-recheck.js';
 
 // ==========================================
 // Publisher contract (spec 121 Scope.1, spec 119 §6)
@@ -124,6 +125,14 @@ export const PublishOutcomeSchema = z.object({
    * so a retry can resume instead of restarting (spec 119 §11).
    */
   detail: z.record(z.unknown()).optional(),
+  /**
+   * Spec 364: durable delayed-recheck marker to persist with a
+   * `retry`/`deferred` settle (see `PublishRecheckSchema`). Present
+   * only when the publisher arms or preserves a recheck; absent/null
+   * clears any stored marker on retry/deferred settles, and
+   * published/failed settles always clear it in the RPC.
+   */
+  publishRecheck: PublishRecheckSchema.nullable().optional(),
   /** Destination status side effect for settlement (e.g. `rate_limited`). */
   targetDestinationStatus: z
     .enum(['active', 'rate_limited', 'disconnected', 'error'])

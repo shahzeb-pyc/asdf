@@ -244,4 +244,25 @@ export interface IFacebookPublishClient {
     accessToken: string;
     videoUrl: string;
   }): Promise<PublishResult>;
+
+  /**
+   * Spec 364: delayed recheck for an outcome-unknown publish that
+   * immediate verification could not find. Reads the page's listing
+   * edges (exact known video_id, else normalized-exact caption inside
+   * the attempt window) and returns the found post id, or null only
+   * when the final read round read every edge completely with no
+   * match (provably absent — a retry publish may proceed). Throws
+   * when verification is inconclusive; the caller must not republish
+   * on a throw. Optional in the interface so test fakes stay small —
+   * the publisher fails loud (never blind-publishes) when a stored
+   * recheck marker exists but the client cannot verify.
+   */
+  verifyPublishedPost?(params: {
+    pageId: string;
+    accessToken: string;
+    kind: 'reel' | 'feed';
+    caption: string;
+    knownVideoId: string | null;
+    attemptStartedAtMs: number;
+  }): Promise<{ postId: string } | null>;
 }

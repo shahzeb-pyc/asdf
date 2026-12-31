@@ -58,6 +58,10 @@ export const FB_MEDIA_TIMEOUT_MS = 30_000;
  *   no 506 duplicate detection answered attempt 2), so an outcome-unknown
  *   publish failure is now verified against Facebook inside this client
  *   before it may become a retry (see `verifyAfterUnknownOutcome`).
+ *   Spec 364: not found inside the attempt (~20s) is not absence — a
+ *   long feed video lists later — so the failure arms a durable
+ *   delayed recheck and the publisher rechecks after a real delay,
+ *   immediately before any retry publish.
  */
 type FetchRetryPolicy = 'retryable' | 'single-attempt';
 
@@ -268,6 +272,45 @@ export class FacebookPublishOutcomeUnknownError extends Error {
 }
 
 /**
+ * Spec 364: an outcome-unknown publish that immediate verification
+ * (spec 362, ~20s of reads) could NOT find on Facebook — provably
+ * absent after the short window, or reads inconclusive. Absence that
+ * early proves nothing for a long feed video (Mysteries Mapped
+ * 2026-12-30: read absent, Facebook had accepted, blind retries
+ * hours later duplicated twice), so this failure must not become a
+ * plain retry. It carries the match identity; the publisher settles
+ * a retry with a durable recheck marker and rechecks on Facebook
+ * after a real delay, immediately before any retry publish.
+ * Callers with no retry path (Auto Repost mirror) settle it failed
+ * exactly as before — no duplicate path exists there.
+ */
+export class FacebookPublishRecheckRequiredError extends Error {
+  public readonly kind: 'reel' | 'feed';
+  public readonly caption: string;
+  public readonly knownVideoId: string | null;
+  public readonly attemptStartedAtMs: number;
+  public readonly phase: FacebookPublishPhase | undefined;
+
+  constructor(params: {
+    message: string;
+    kind: 'reel' | 'feed';
+    caption: string;
+    knownVideoId: string | null;
+    attemptStartedAtMs: number;
+    phase?: FacebookPublishPhase | undefined;
+  }) {
+    super(params.message);
+    this.name = 'FacebookPublishRecheckRequiredError';
+    this.kind = params.kind;
+    this.caption = params.caption;
+    this.knownVideoId = params.knownVideoId;
+    this.attemptStartedAtMs = params.attemptStartedAtMs;
+    this.phase = params.phase;
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+/**
  * Whether a publish failure is outcome-unknown: Facebook may have
  * accepted the post and only the response was lost. Graph-coded
  * errors are known outcomes (Facebook answered) and never qualify.
@@ -277,6 +320,10 @@ export class FacebookPublishOutcomeUnknownError extends Error {
  */
 export function isOutcomeUnknownPublishError(err: unknown): boolean {
   if (err instanceof FacebookPublishOutcomeUnknownError) return false;
+  // Spec 364: already verified once and carrying a recheck identity —
+  // its message quotes the original timeout, so the transport regex
+  // below must never reclassify it as a fresh outcome-unknown.
+  if (err instanceof FacebookPublishRecheckRequiredError) return false;
   if (err instanceof FacebookGraphError) {
     if (err.code !== undefined) return false;
     const httpStatus = err.httpStatus;
@@ -1319,11 +1366,12 @@ export class FacebookPublishClient implements IFacebookPublishClient {
   }
 
   /**
-   * Spec 362: run one publish-mutating call; on an outcome-unknown
-   * failure verify on Facebook (see `verifyAfterUnknownOutcome`)
-   * before the failure may become a retry. Found -> the verified post
-   * id settles as published. Provably absent -> original error
-   * rethrows. Inconclusive -> the verification's loud unknown error.
+   * Spec 362/364: run one publish-mutating call; on an
+   * outcome-unknown failure verify on Facebook (see
+   * `verifyAfterUnknownOutcome`) before the failure may become a
+   * retry. Found -> the verified post id settles as published. Not
+   * found immediately -> `FacebookPublishRecheckRequiredError` arms
+   * the durable delayed recheck. Unverifiable -> loud unknown error.
    */
   private async withUnknownOutcomeVerification<T extends { postId: string }>(
     verify: {
@@ -1373,14 +1421,24 @@ export class FacebookPublishClient implements IFacebookPublishClient {
    * window runs before absence is declared, so a slowly-listed
    * accepted post is not mistaken for a missing one.
    *
-   * Returns the found post id; returns null only when the FINAL
-   * backoff round read every edge successfully and no match appeared
-   * (provably absent after the full backoff — the original error then
-   * rethrows and retry proceeds as before). An early clean read with
-   * later rounds failing is inconclusive, never absent. Anything else
-   * — reads keep failing, empty caption with no known id, a story
-   * (nothing reliable to match) — throws
-   * `FacebookPublishOutcomeUnknownError`: no blind republish, ever.
+   * Returns the found post id. Absence is declared only when the
+   * FINAL backoff round read every edge successfully and no match
+   * appeared; an early clean read with later rounds failing is
+   * inconclusive, never absent.
+   *
+   * Spec 364 — two modes. Immediate (inside the timed-out attempt):
+   * absent or inconclusive both throw
+   * `FacebookPublishRecheckRequiredError` — absence after ~20s proves
+   * nothing for a long feed video (not listed yet), so the failure
+   * arms a durable delayed recheck instead of a plain retry or an
+   * immediate loud failure. Delayed (`delayedRecheck`, run by the
+   * publisher immediately before a retry publish, after the delay
+   * floor): absent returns null and the retry may proceed;
+   * inconclusive throws `FacebookPublishOutcomeUnknownError` and the
+   * publisher defers bounded, then fails loud. Unverifiable shapes
+   * (empty caption with no known id, a story) throw
+   * `FacebookPublishOutcomeUnknownError` in both modes — a delay
+   * cannot make them matchable. No blind republish, ever.
    */
   private async verifyAfterUnknownOutcome(params: {
     pageId: string;
@@ -1390,6 +1448,7 @@ export class FacebookPublishClient implements IFacebookPublishClient {
     knownVideoId?: string | undefined;
     startedAtMs: number;
     originalError: unknown;
+    delayedRecheck?: boolean | undefined;
   }): Promise<{ postId: string } | null> {
     const { pageId, accessToken, kind, knownVideoId, startedAtMs } = params;
     const caption = normalizeCaption(params.caption ?? '');
@@ -1431,7 +1490,12 @@ export class FacebookPublishClient implements IFacebookPublishClient {
       for (const { edge, fields } of edges) {
         const url =
           `${this.baseUrl}/${encodeURIComponent(pageId)}/${edge}` +
-          `?fields=${encodeURIComponent(fields)}&limit=25`;
+          // Spec 364: limit 100 (was 25) — the delayed recheck runs
+          // an hour or more after the attempt, and newer posts must
+          // not push the possibly-live post out of the listing and
+          // fake an absence. Reads run only after an outcome-unknown
+          // failure, so the wider page costs nothing at scale.
+          `?fields=${encodeURIComponent(fields)}&limit=100`;
         let entries: unknown[] | null = null;
         try {
           const res = await this.fetchFn(
@@ -1491,21 +1555,74 @@ export class FacebookPublishClient implements IFacebookPublishClient {
       finalRoundAllEdgesRead = allEdgesRead;
     }
 
-    if (finalRoundAllEdgesRead) {
+    if (finalRoundAllEdgesRead && params.delayedRecheck === true) {
       console.info(
         `[publish-verify] page=${pageId} kind=${kind} post provably absent ` +
-          `after outcome-unknown failure; retry may proceed: ${originalMessage}`
+          `at delayed recheck; retry may proceed: ${originalMessage}`
       );
       return null;
     }
+    if (params.delayedRecheck === true) {
+      console.error(
+        `[publish-verify] page=${pageId} kind=${kind} delayed recheck ` +
+          `inconclusive (reads failed); refusing blind republish after: ${originalMessage}`
+      );
+      throw new FacebookPublishOutcomeUnknownError(
+        `Publish outcome unknown and delayed recheck inconclusive: ${originalMessage}. ` +
+          'The post may already be live on Facebook; not retrying to avoid a duplicate.'
+      );
+    }
+    // Spec 364 immediate mode: absent after the short window, or
+    // reads inconclusive — either way the post may list later, so
+    // arm the durable delayed recheck instead of retrying blind or
+    // failing the post outright.
     console.error(
-      `[publish-verify] page=${pageId} kind=${kind} verification inconclusive ` +
-        `(reads failed); refusing blind republish after: ${originalMessage}`
+      `[publish-verify] page=${pageId} kind=${kind} not found immediately ` +
+        `(${finalRoundAllEdgesRead ? 'absent after short window' : 'reads inconclusive'}); ` +
+        `delayed recheck required before any retry: ${originalMessage}`
     );
-    throw new FacebookPublishOutcomeUnknownError(
-      `Publish outcome unknown and verification inconclusive: ${originalMessage}. ` +
-        'The post may already be live on Facebook; not retrying to avoid a duplicate.'
-    );
+    throw new FacebookPublishRecheckRequiredError({
+      message:
+        `Publish outcome unknown and not found on Facebook immediately: ${originalMessage}. ` +
+        'Rechecking on Facebook after a delay before any retry to avoid a duplicate.',
+      kind: kind === 'reel' ? 'reel' : 'feed',
+      caption: params.caption ?? '',
+      knownVideoId: knownVideoId ?? null,
+      attemptStartedAtMs: startedAtMs,
+      phase:
+        params.originalError instanceof FacebookGraphError
+          ? params.originalError.diagnostic?.phase
+          : undefined,
+    });
+  }
+
+  /**
+   * Spec 364: delayed recheck entry point (contracts
+   * `verifyPublishedPost`). The publisher calls this immediately
+   * before a retry publish, after the marker's delay floor: found
+   * settles published with that id, null (provably absent, final
+   * round complete) lets the retry proceed, and a throw
+   * (`FacebookPublishOutcomeUnknownError`) means inconclusive — the
+   * publisher defers bounded, then fails loud, never republishing.
+   */
+  async verifyPublishedPost(params: {
+    pageId: string;
+    accessToken: string;
+    kind: 'reel' | 'feed';
+    caption: string;
+    knownVideoId: string | null;
+    attemptStartedAtMs: number;
+  }): Promise<{ postId: string } | null> {
+    return this.verifyAfterUnknownOutcome({
+      pageId: params.pageId,
+      accessToken: params.accessToken,
+      kind: params.kind,
+      caption: params.caption,
+      knownVideoId: params.knownVideoId ?? undefined,
+      startedAtMs: params.attemptStartedAtMs,
+      originalError: new Error('delayed recheck of an outcome-unknown publish'),
+      delayedRecheck: true,
+    });
   }
 
   /**

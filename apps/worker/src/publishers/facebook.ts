@@ -4,7 +4,9 @@ import {
   destinationFbStatusMarker,
   evaluateGraphApiError,
   isPageGoneSignal,
+  PublishRecheckSchema,
   ValidationError,
+  type PublishRecheck,
   type ClassifiedPublishError,
   type DatabaseDestinationRow,
   type DatabaseSocialAccountRow,
@@ -21,6 +23,7 @@ import {
   FacebookGraphError,
   FacebookPublishClient,
   FacebookPublishOutcomeUnknownError,
+  FacebookPublishRecheckRequiredError,
   type FacebookPublishDiagnostic,
 } from '../fb-client.js';
 
@@ -62,6 +65,25 @@ const DISPATCH_RETRY_MAX_DELAY_SECONDS = 3600;
 /** First-comment retry tuning — identical to the old dispatcher. */
 const FIRST_COMMENT_MAX_ATTEMPTS = 3;
 const FIRST_COMMENT_RETRY_DELAY_MS = 500;
+
+/**
+ * Spec 364 delayed-recheck tuning. Delay floor: 60 minutes from the
+ * outcome-unknown attempt start before the recheck/retry may run.
+ * Listing lag is proven >20s for a long feed video (ingest +
+ * processing + listing — Mysteries Mapped 2026-12-30 read absent
+ * inside the attempt, then duplicated on retries 4h/20h later
+ * because no recheck ran at retry time); 60 minutes is 180x the
+ * spec 362 window and posting slots are typically hourly/daily, so
+ * the floor rarely delays a post beyond its next slot. Inconclusive
+ * rechecks (verification reads failing) defer with doubling backoff
+ * and are bounded — max 5, or 24h from the attempt — then fail loud
+ * `publish_outcome_unknown`. Never an infinite defer, never a blind
+ * republish.
+ */
+export const PUBLISH_RECHECK_DELAY_SECONDS = 3600;
+const PUBLISH_RECHECK_MAX_INCONCLUSIVE = 5;
+const PUBLISH_RECHECK_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const PUBLISH_RECHECK_INCONCLUSIVE_BASE_SECONDS = 900;
 
 export type FacebookFormat = 'text' | 'image' | 'reel' | 'video' | 'story' | 'carousel';
 
@@ -416,6 +438,13 @@ export class FacebookPublisher implements Publisher {
         message: err.message,
       };
     }
+    if (err instanceof FacebookPublishRecheckRequiredError) {
+      return {
+        kind: 'retryable',
+        code: 'publish_recheck_required',
+        message: err.message,
+      };
+    }
     return classifyExtracted(extractError(err));
   }
 
@@ -482,10 +511,34 @@ export class FacebookPublisher implements Publisher {
           }
         | undefined;
     };
-    try {
-      publishResult = await this.dispatchByFormat(format, item, pageId, accessToken);
-    } catch (err: unknown) {
-      return this.failureOutcome(err, item.retry_count, effectiveMaxRetries);
+    // Spec 364: a stored recheck marker means a previous attempt
+    // timed out and the post was not found on Facebook immediately.
+    // Recheck after the delay, immediately before any retry publish:
+    // found settles published (success tail below completes the
+    // first comment / AI label the timed-out attempt never reached),
+    // provably absent lets dispatch proceed, not-due/inconclusive
+    // defers bounded, malformed/unverifiable fails loud. Dispatch
+    // never runs blind past a marker.
+    const recheckGate = await this.runDelayedRecheck(
+      item,
+      format,
+      pageId,
+      accessToken
+    );
+    if (recheckGate.outcome) return recheckGate.outcome;
+    if (recheckGate.foundResult) {
+      publishResult = recheckGate.foundResult;
+    } else {
+      try {
+        publishResult = await this.dispatchByFormat(format, item, pageId, accessToken);
+      } catch (err: unknown) {
+        return this.failureOutcome(
+          err,
+          item.retry_count,
+          effectiveMaxRetries,
+          item.publish_recheck ?? null
+        );
+      }
     }
 
     // Spec 323 partial publish: dropped photos settle as
@@ -627,6 +680,204 @@ export class FacebookPublisher implements Publisher {
         ? { detail: { ...carouselDetail, ...aiLabelDetail } }
         : {}),
       ...(rateUsagePct !== undefined ? { rateUsagePct } : {}),
+    };
+  }
+
+  /**
+   * Spec 364 delayed-recheck gate, run before dispatch whenever the
+   * item carries a stored marker. Returns exactly one of:
+   *   - `outcome`: settle this instead of publishing (deferred while
+   *     the delay floor / inconclusive backoff runs, failed loud when
+   *     the marker is malformed, unverifiable, or the inconclusive
+   *     bound is exhausted);
+   *   - `foundResult`: the timed-out post is live on Facebook —
+   *     settle published with this id, exactly one publish ever;
+   *   - neither: provably absent at the delayed recheck (final read
+   *     round complete) — dispatch may proceed, and that settle
+   *     clears the marker unless a new one is armed.
+   * No marker -> neither, dispatch as today.
+   */
+  private async runDelayedRecheck(
+    item: DatabaseUnifiedQueueItemRow,
+    format: FacebookFormat,
+    pageId: string,
+    accessToken: string
+  ): Promise<{
+    outcome?: PublishOutcome;
+    foundResult?: {
+      postId: string;
+      aiLabelAppliedAtPublish?: boolean | undefined;
+      carousel?:
+        | {
+            publishedPhotoCount: number;
+            failedPhotoIndexes: number[];
+            totalPhotoCount: number;
+          }
+        | undefined;
+    };
+  }> {
+    if (item.publish_recheck === null || item.publish_recheck === undefined) {
+      return {};
+    }
+    const parsed = PublishRecheckSchema.safeParse(item.publish_recheck);
+    if (!parsed.success) {
+      console.error(
+        `[publish-recheck] item=${item.id} malformed marker; refusing blind republish`
+      );
+      return {
+        outcome: {
+          status: 'failed',
+          error: {
+            kind: 'permanent',
+            code: 'publish_outcome_unknown',
+            message:
+              'Publish outcome unknown and the stored recheck marker is malformed. ' +
+              'The post may already be live on Facebook; not retrying to avoid a duplicate.',
+          },
+        },
+      };
+    }
+    const marker: PublishRecheck = parsed.data;
+    const nowMs = Date.now();
+    const notBeforeMs = Date.parse(marker.notBefore);
+    if (nowMs < notBeforeMs) {
+      return {
+        outcome: {
+          status: 'deferred',
+          error: {
+            kind: 'retryable',
+            code: 'publish_recheck_pending',
+            message:
+              'Previous publish timed out and was not found on Facebook immediately; ' +
+              'rechecking on Facebook after a delay before any retry.',
+          },
+          retryDelaySeconds: Math.max(
+            1,
+            Math.ceil((notBeforeMs - nowMs) / 1000)
+          ),
+          publishRecheck: marker,
+          detail: { publishRecheck: marker },
+        },
+      };
+    }
+    if (typeof this.client.verifyPublishedPost !== 'function') {
+      console.error(
+        `[publish-recheck] item=${item.id} client cannot verify; refusing blind republish`
+      );
+      return {
+        outcome: {
+          status: 'failed',
+          error: {
+            kind: 'permanent',
+            code: 'publish_outcome_unknown',
+            message:
+              'Publish outcome unknown and this client cannot recheck on Facebook. ' +
+              'The post may already be live; not retrying to avoid a duplicate.',
+          },
+        },
+      };
+    }
+    let found: { postId: string } | null;
+    try {
+      found = await this.client.verifyPublishedPost({
+        pageId,
+        accessToken,
+        kind: marker.kind,
+        caption: marker.caption,
+        knownVideoId: marker.knownVideoId,
+        attemptStartedAtMs: Date.parse(marker.attemptStartedAt),
+      });
+    } catch (err: unknown) {
+      // Inconclusive verification (reads failing under the same Graph
+      // degradation that caused the timeout): defer bounded, never
+      // republish. Exhausted bound / stale attempt fails loud.
+      const message = err instanceof Error ? err.message : String(err);
+      const inconclusiveCount = marker.inconclusiveCount + 1;
+      const attemptAgeMs = nowMs - Date.parse(marker.attemptStartedAt);
+      if (
+        inconclusiveCount > PUBLISH_RECHECK_MAX_INCONCLUSIVE ||
+        attemptAgeMs > PUBLISH_RECHECK_MAX_AGE_MS
+      ) {
+        console.error(
+          `[publish-recheck] item=${item.id} inconclusive bound exhausted ` +
+            `(count=${inconclusiveCount}); failing loud: ${message}`
+        );
+        return {
+          outcome: {
+            status: 'failed',
+            error: {
+              kind: 'permanent',
+              code: 'publish_outcome_unknown',
+              message:
+                `Publish outcome unknown and delayed rechecks stayed inconclusive: ${message}. ` +
+                'The post may already be live on Facebook; not retrying to avoid a duplicate.',
+            },
+            detail: { publishRecheck: marker },
+          },
+        };
+      }
+      const backoffSeconds = Math.min(
+        PUBLISH_RECHECK_DELAY_SECONDS,
+        PUBLISH_RECHECK_INCONCLUSIVE_BASE_SECONDS *
+          2 ** (inconclusiveCount - 1)
+      );
+      const nextMarker: PublishRecheck = {
+        ...marker,
+        inconclusiveCount,
+        notBefore: new Date(nowMs + backoffSeconds * 1000).toISOString(),
+      };
+      console.error(
+        `[publish-recheck] item=${item.id} recheck inconclusive ` +
+          `(count=${inconclusiveCount}); deferring ${backoffSeconds}s: ${message}`
+      );
+      return {
+        outcome: {
+          status: 'deferred',
+          error: {
+            kind: 'retryable',
+            code: 'publish_recheck_inconclusive',
+            message:
+              'Delayed recheck on Facebook was inconclusive; ' +
+              'rechecking again after a delay before any retry.',
+          },
+          retryDelaySeconds: backoffSeconds,
+          publishRecheck: nextMarker,
+          detail: { publishRecheck: nextMarker },
+        },
+      };
+    }
+    if (!found) {
+      console.info(
+        `[publish-recheck] item=${item.id} provably absent at delayed recheck; retry publish may proceed`
+      );
+      return {};
+    }
+    console.info(
+      `[publish-recheck] item=${item.id} found live post ${found.postId}; settling published, no republish`
+    );
+    // The label rode the original publish for reels (spec 363 finish
+    // call, incl. the video-format reel fallback); feed formats still
+    // need the edit in the success tail. Carousel survivors are
+    // unknowable from the listing — report the full set, as spec 362.
+    const aiLabelAppliedAtPublish =
+      wantsAiGeneratedLabel(item, format) &&
+      (format === 'reel' ||
+        (format === 'video' &&
+          typeof this.client.publishVideo !== 'function'));
+    return {
+      foundResult: {
+        postId: found.postId,
+        aiLabelAppliedAtPublish,
+        ...(format === 'carousel' && item.carousel_media
+          ? {
+              carousel: {
+                publishedPhotoCount: item.carousel_media.length,
+                failedPhotoIndexes: [],
+                totalPhotoCount: item.carousel_media.length,
+              },
+            }
+          : {}),
+      },
     };
   }
 
@@ -875,10 +1126,58 @@ export class FacebookPublisher implements Publisher {
   private failureOutcome(
     err: unknown,
     retryCount: number,
-    effectiveMaxRetries: number
+    effectiveMaxRetries: number,
+    priorMarker: PublishRecheck | null = null
   ): PublishOutcome {
-    // Spec 362: outcome-unknown after verification could not prove
-    // absence — settle failed loud, never retry. A blind retry is
+    // Spec 364: outcome-unknown, not found on Facebook immediately.
+    // Settle a retry (budget consumed, as today) carrying the durable
+    // recheck marker — the next attempt rechecks after the delay,
+    // immediately before republishing. No retry budget left: failed
+    // loud, the post may already be live.
+    if (err instanceof FacebookPublishRecheckRequiredError) {
+      const marker: PublishRecheck = {
+        kind: err.kind,
+        caption: err.caption,
+        knownVideoId: err.knownVideoId,
+        attemptStartedAt: new Date(err.attemptStartedAtMs).toISOString(),
+        notBefore: new Date(
+          err.attemptStartedAtMs + PUBLISH_RECHECK_DELAY_SECONDS * 1000
+        ).toISOString(),
+        recheckCount: (priorMarker?.recheckCount ?? 0) + 1,
+        inconclusiveCount: 0,
+      };
+      if (retryCount >= effectiveMaxRetries) {
+        return {
+          status: 'failed',
+          error: {
+            kind: 'permanent',
+            code: 'publish_outcome_unknown',
+            message:
+              `${err.message} No retry budget remains to recheck.`,
+          },
+          detail: {
+            publishRecheck: marker,
+            ...(err.phase !== undefined ? { phase: err.phase } : {}),
+          },
+        };
+      }
+      return {
+        status: 'retry',
+        error: {
+          kind: 'retryable',
+          code: 'publish_recheck_required',
+          message: err.message,
+        },
+        retryDelaySeconds: PUBLISH_RECHECK_DELAY_SECONDS,
+        publishRecheck: marker,
+        detail: {
+          publishRecheck: marker,
+          ...(err.phase !== undefined ? { phase: err.phase } : {}),
+        },
+      };
+    }
+    // Spec 362: outcome-unknown and unverifiable (story / empty
+    // caption) — settle failed loud, never retry. A blind retry is
     // exactly what duplicated posts on Mysteries Mapped; the post
     // may already be live and only a human/Facebook check can say.
     if (err instanceof FacebookPublishOutcomeUnknownError) {
