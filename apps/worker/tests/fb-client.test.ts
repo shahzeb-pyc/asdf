@@ -1076,9 +1076,10 @@ describe('FacebookPublishClient — retry policy & timeouts (spec 139)', () => {
     const err = await client
       .publishTextPost({ pageId, accessToken, message: 'hi' })
       .catch((e: unknown) => e);
-    // Spec 362: verification GETs also hang and time out, so the
-    // outcome is inconclusive — loud unknown, never a blind retry.
-    expect((err as Error).name).toBe('FacebookPublishOutcomeUnknownError');
+    // Spec 362/364: verification GETs also hang and time out, so the
+    // outcome is inconclusive immediately — a durable delayed
+    // recheck is armed, never a blind retry.
+    expect((err as Error).name).toBe('FacebookPublishRecheckRequiredError');
     // A publish POST is single-attempt even when the attempt times out.
     const posts = mockFetch.mock.calls.filter(
       (call) => ((call[1] as RequestInit | undefined)?.method ?? 'GET') === 'POST'

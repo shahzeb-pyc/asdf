@@ -196,3 +196,55 @@ describe('persistPublishedPostId', () => {
     );
   });
 });
+
+describe('spec 364 settle recheck marker threading', () => {
+  const marker = {
+    kind: 'feed' as const,
+    caption: 'The 361-Foot Submarine',
+    knownVideoId: null,
+    attemptStartedAt: '2026-12-30T00:01:00.000Z',
+    notBefore: '2026-12-30T01:01:00.000Z',
+    recheckCount: 1,
+    inconclusiveCount: 0,
+  };
+  const item = {
+    ...ITEM_ROW,
+    external_post_id: null,
+    publish_recheck: marker,
+  } as never;
+
+  it('retry outcome carrying a marker sends p_publish_recheck', async () => {
+    const { mapPublishOutcomeToSettleArgs } = await import('./consumers.js');
+    const args = mapPublishOutcomeToSettleArgs(item, {
+      status: 'retry',
+      error: {
+        kind: 'retryable',
+        code: 'publish_recheck_required',
+        message: 'not found immediately',
+      },
+      retryDelaySeconds: 3600,
+      publishRecheck: marker,
+    });
+    expect(args.p_outcome_status).toBe('queued');
+    expect(args.p_publish_recheck).toEqual(marker);
+  });
+
+  it('outcome without a marker omits the argument (RPC default clears)', async () => {
+    const { mapPublishOutcomeToSettleArgs } = await import('./consumers.js');
+    const args = mapPublishOutcomeToSettleArgs(item, {
+      status: 'published',
+      externalPostId: 'post_1',
+    });
+    expect('p_publish_recheck' in args).toBe(false);
+  });
+
+  it('readiness deferral preserves a stored marker', async () => {
+    const { buildDeferSettleArgs } = await import('./consumers.js');
+    const args = buildDeferSettleArgs(item, {
+      code: 'destination_not_active',
+      message: 'deferred',
+      retryDelaySeconds: 300,
+    });
+    expect(args.p_publish_recheck).toEqual(marker);
+  });
+});

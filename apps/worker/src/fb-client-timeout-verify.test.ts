@@ -5,8 +5,11 @@
  * out, the queue retry posted a duplicate (Mysteries Mapped
  * 2026-12-21/26). An outcome-unknown publish failure must now check
  * Facebook itself: found -> settle that post id, exactly one publish
- * call; provably absent -> original error rethrows (retry as today);
- * inconclusive -> loud unknown error, never a blind republish.
+ * call. Spec 364: not found inside the attempt (~20s) is NOT
+ * absence — a long feed video lists later (2026-12-30 duplicate) —
+ * so absent/inconclusive arms a durable delayed recheck
+ * (FacebookPublishRecheckRequiredError); only the delayed recheck,
+ * after a real delay, may declare provable absence.
  *
  * All endpoints mocked through `fetchFn`; verification delays zero.
  */
@@ -16,6 +19,7 @@ import {
   FacebookGraphError,
   FacebookPublishClient,
   FacebookPublishOutcomeUnknownError,
+  FacebookPublishRecheckRequiredError,
 } from './fb-client.js';
 
 const PAGE_ID = '110103338715385';
@@ -108,24 +112,29 @@ describe('spec 362 timeout verification — reel', () => {
     expect(finishCalls(h)).toHaveLength(1);
   });
 
-  it('timeout and Facebook did not accept: original error rethrows for retry', async () => {
+  it('timeout, not listed immediately: recheck required, no plain retry', async () => {
     const h = reelTimeoutHarness({
       videoReels: () => json({ data: [] }),
       videos: () => json({ data: [] }),
     });
-    await expect(
-      h.client.publishReel({
+    const err = await h.client
+      .publishReel({
         pageId: PAGE_ID,
         accessToken: TOKEN,
         videoUrl: 'https://media.test/reel.mp4',
         caption: CAPTION,
       })
-    ).rejects.toThrow('aborted due to timeout');
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(FacebookPublishRecheckRequiredError);
+    const recheck = err as FacebookPublishRecheckRequiredError;
+    expect(recheck.kind).toBe('reel');
+    expect(recheck.caption).toBe(CAPTION);
+    expect(recheck.knownVideoId).toBe(VIDEO_ID);
     expect(verifyReads(h).length).toBeGreaterThan(0);
     expect(finishCalls(h)).toHaveLength(1);
   });
 
-  it('verification reads failing: loud unknown, never blind republish', async () => {
+  it('verification reads failing immediately: recheck required, never blind republish', async () => {
     const h = reelTimeoutHarness({
       videoReels: () => json({ error: { message: 'boom', code: 2 } }, 500),
       videos: () => json({ error: { message: 'boom', code: 2 } }, 500),
@@ -137,15 +146,16 @@ describe('spec 362 timeout verification — reel', () => {
         videoUrl: 'https://media.test/reel.mp4',
         caption: CAPTION,
       })
-    ).rejects.toBeInstanceOf(FacebookPublishOutcomeUnknownError);
+    ).rejects.toBeInstanceOf(FacebookPublishRecheckRequiredError);
     expect(finishCalls(h)).toHaveLength(1);
   });
 
-  it('early absent read then reads fail: loud unknown, never blind republish', async () => {
+  it('early absent read then reads fail: recheck required, never blind republish', async () => {
     // Round 1 reads clean and absent (post not yet listed); rounds 2-3
     // fail as Graph degrades — the exact timeout conditions. Absence
     // may only be declared after the full backoff, so this is
-    // inconclusive, not provably absent.
+    // inconclusive: spec 364 arms the delayed recheck instead of
+    // failing the post outright or retrying blind.
     let reelReads = 0;
     let videoReads = 0;
     const h = reelTimeoutHarness({
@@ -165,7 +175,7 @@ describe('spec 362 timeout verification — reel', () => {
         videoUrl: 'https://media.test/reel.mp4',
         caption: CAPTION,
       })
-    ).rejects.toBeInstanceOf(FacebookPublishOutcomeUnknownError);
+    ).rejects.toBeInstanceOf(FacebookPublishRecheckRequiredError);
     expect(finishCalls(h)).toHaveLength(1);
   });
 
@@ -190,7 +200,7 @@ describe('spec 362 timeout verification — reel', () => {
         videoUrl: 'https://media.test/reel.mp4',
         caption: CAPTION,
       })
-    ).rejects.toThrow('aborted due to timeout');
+    ).rejects.toBeInstanceOf(FacebookPublishRecheckRequiredError);
   });
 });
 
@@ -289,5 +299,94 @@ describe('spec 362 timeout verification — feed formats', () => {
     expect(
       h.calls.filter((c) => c.url.endsWith('/photo_stories'))
     ).toHaveLength(1);
+  });
+});
+
+describe('spec 364 delayed recheck — verifyPublishedPost', () => {
+  const attemptStartedAtMs = Date.now() - 2 * 3600 * 1000;
+  const attemptIso = new Date(attemptStartedAtMs).toISOString();
+
+  it('accepted but listed only after the delay: delayed recheck finds it', async () => {
+    // The 2026-12-30 duplicate shape: immediate reads saw nothing,
+    // the post lists later with created_time at the attempt. The
+    // delayed recheck must find it so no retry ever republishes.
+    const h = harness((url, method) => {
+      if (method === 'GET' && url.includes('/videos?')) {
+        return json({
+          data: [{ id: '1865548498103913', description: CAPTION, created_time: attemptIso }],
+        });
+      }
+      if (method === 'GET' && url.includes('/video_reels?')) {
+        return json({ data: [] });
+      }
+      throw new InternalError(`unexpected call ${method} ${url}`);
+    });
+    const found = await h.client.verifyPublishedPost({
+      pageId: PAGE_ID,
+      accessToken: TOKEN,
+      kind: 'reel',
+      caption: CAPTION,
+      knownVideoId: null,
+      attemptStartedAtMs,
+    });
+    expect(found?.postId).toBe('1865548498103913');
+    // No publish call of any kind during a recheck.
+    expect(h.calls.filter((c) => c.method === 'POST')).toHaveLength(0);
+  });
+
+  it('truly absent after the delay: null, retry may proceed', async () => {
+    const h = harness((url, method) => {
+      if (method === 'GET') return json({ data: [] });
+      throw new InternalError(`unexpected call ${method} ${url}`);
+    });
+    const found = await h.client.verifyPublishedPost({
+      pageId: PAGE_ID,
+      accessToken: TOKEN,
+      kind: 'feed',
+      caption: CAPTION,
+      knownVideoId: null,
+      attemptStartedAtMs,
+    });
+    expect(found).toBeNull();
+  });
+
+  it('delayed recheck reads failing: loud unknown, never absent', async () => {
+    const h = harness((url, method) => {
+      if (method === 'GET') return json({ error: { message: 'boom', code: 2 } }, 500);
+      throw new InternalError(`unexpected call ${method} ${url}`);
+    });
+    await expect(
+      h.client.verifyPublishedPost({
+        pageId: PAGE_ID,
+        accessToken: TOKEN,
+        kind: 'feed',
+        caption: CAPTION,
+        knownVideoId: null,
+        attemptStartedAtMs,
+      })
+    ).rejects.toBeInstanceOf(FacebookPublishOutcomeUnknownError);
+  });
+
+  it('delayed early absent then reads fail: inconclusive, not absent', async () => {
+    let reads = 0;
+    const h = harness((url, method) => {
+      if (method === 'GET') {
+        reads += 1;
+        return reads === 1
+          ? json({ data: [] })
+          : json({ error: { message: 'boom', code: 2 } }, 500);
+      }
+      throw new InternalError(`unexpected call ${method} ${url}`);
+    });
+    await expect(
+      h.client.verifyPublishedPost({
+        pageId: PAGE_ID,
+        accessToken: TOKEN,
+        kind: 'feed',
+        caption: CAPTION,
+        knownVideoId: null,
+        attemptStartedAtMs,
+      })
+    ).rejects.toBeInstanceOf(FacebookPublishOutcomeUnknownError);
   });
 });

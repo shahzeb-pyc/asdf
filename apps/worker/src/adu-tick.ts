@@ -379,6 +379,9 @@ interface PublishScanJobRow {
   reel_id: string;
   publish_retries: number;
   graph_post_id?: string | null;
+  // Spec 364: durable delayed-recheck marker; not-due jobs are not
+  // actionable (the publisher would only defer them).
+  publish_recheck?: { notBefore?: unknown } | null;
   created_at: string;
 }
 
@@ -394,7 +397,7 @@ async function loadActionablePublishJobs(
   while (selectedIds.length < ADU_PUBLISH_BATCH_SIZE && scanned < ADU_PUBLISH_SCAN_CAP) {
     let pageQuery = supabase
       .from('adu_posting_jobs')
-      .select('id, config_id, reel_id, publish_retries, graph_post_id, created_at')
+      .select('id, config_id, reel_id, publish_retries, graph_post_id, publish_recheck, created_at')
       .eq('status', 'pending_publish')
       .order('created_at', { ascending: true })
       .order('id', { ascending: true })
@@ -515,6 +518,18 @@ async function loadActionablePublishJobs(
       // they are always actionable.
       if (row.publish_retries > ADU_MAX_PUBLISH_RETRIES || row.graph_post_id) {
         selectedIds.push(row.id);
+        continue;
+      }
+      // Spec 364: a delayed-recheck marker that is not due yet makes
+      // the job non-actionable this tick — claiming it would only
+      // defer in the publisher and churn the per-minute tick. A
+      // malformed notBefore stays actionable so the publisher fails
+      // it loud instead of the job waiting forever.
+      const recheckNotBefore =
+        typeof row.publish_recheck?.notBefore === 'string'
+          ? Date.parse(row.publish_recheck.notBefore)
+          : Number.NaN;
+      if (Number.isFinite(recheckNotBefore) && now.getTime() < recheckNotBefore) {
         continue;
       }
       const config = configsById.get(row.config_id);
@@ -1108,6 +1123,8 @@ export async function runAduTick(options: {
       reel_id: string;
       publish_retries: number;
       graph_post_id?: string | null;
+      // Spec 364: durable delayed-recheck marker from the job row.
+      publish_recheck?: unknown;
       adu_reels?: Record<string, unknown> | null;
     };
     if (job.publish_retries > ADU_MAX_PUBLISH_RETRIES) {
@@ -1364,6 +1381,9 @@ export async function runAduTick(options: {
       error_message: null,
       external_post_id: null,
       external_comment_id: null,
+      // Spec 364: carry the job's delayed-recheck marker into the
+      // publisher gate; the outcome's marker is written back below.
+      publish_recheck: job.publish_recheck ?? null,
       created_at: now.toISOString(),
       updated_at: now.toISOString(),
     } as unknown as DatabaseUnifiedQueueItemRow;
@@ -1466,6 +1486,8 @@ export async function runAduTick(options: {
         .update({
           status: 'published',
           graph_post_id: outcome.externalPostId ?? job.graph_post_id ?? null,
+          // Spec 364: published clears any delayed-recheck marker.
+          publish_recheck: null,
           published_at: now.toISOString(),
           // A job that failed before (and was retried) must not keep
           // showing its old error once it has published.
@@ -1493,6 +1515,7 @@ export async function runAduTick(options: {
           .update({
             status: 'failed_to_publish',
             publish_retries: retries,
+            publish_recheck: null,
             last_error_code: failure.code,
             last_error_message: failure.message,
           })
@@ -1509,6 +1532,9 @@ export async function runAduTick(options: {
           .update({
             status: 'pending_publish',
             publish_retries: retries,
+            // Spec 364: arm/preserve/clear the delayed-recheck
+            // marker exactly as the publisher outcome carries it.
+            publish_recheck: outcome.publishRecheck ?? null,
             last_error_code: failure.code,
             last_error_message: failure.message,
           })
@@ -1528,6 +1554,7 @@ export async function runAduTick(options: {
         .update({
           status: 'failed_to_publish',
           publish_retries: job.publish_retries + 1,
+          publish_recheck: null,
           last_error_code: failure.code,
           last_error_message: failure.message,
         })

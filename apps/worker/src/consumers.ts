@@ -634,6 +634,13 @@ export function mapPublishOutcomeToSettleArgs(
     // publish (stored-id guard) — honest unknown, never zero.
     p_duration_ms: durationMs ?? null,
     ...(outcome.detail !== undefined ? { p_detail: outcome.detail } : {}),
+    // Spec 364: arm/preserve the durable delayed-recheck marker in
+    // the same settle transaction. Only sent when present — omitted
+    // defaults NULL in the RPC and clears any stored marker, so
+    // normal settles never carry the argument (deploy-window safe).
+    ...(outcome.publishRecheck
+      ? { p_publish_recheck: outcome.publishRecheck }
+      : {}),
   };
 
   if (outcome.status === 'published') {
@@ -838,6 +845,12 @@ export function buildDeferSettleArgs(
     p_rate_usage_pct: null,
     // Spec 358: no publish ran on a deferral — duration unknown.
     p_duration_ms: null,
+    // Spec 364: a readiness deferral must preserve a stored delayed-
+    // recheck marker — omitting it would clear the marker in the RPC
+    // and the next attempt would republish blind.
+    ...(item.publish_recheck
+      ? { p_publish_recheck: item.publish_recheck }
+      : {}),
   };
 }
 

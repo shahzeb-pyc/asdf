@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {
+  PublishRecheckSchema,
+  type PublishRecheck,
+} from '../publishing/publish-recheck.js';
 
 export interface DatabaseUserRow {
   id: string;
@@ -370,6 +374,16 @@ export const DatabaseUnifiedQueueItemRowSchema = z
       .datetime({ offset: true })
       .nullable()
       .optional(),
+    // Spec 364: durable delayed-recheck marker (JSONB column). Set
+    // atomically by the settle RPC when an outcome-unknown publish
+    // could not be found on Facebook immediately; the publisher must
+    // recheck after `notBefore`, immediately before any retry
+    // publish. Null/absent on every item that never timed out (and
+    // on rows loaded by projections predating the column). A
+    // malformed marker fails this boundary validation loud — the
+    // consumer never publishes from a row it cannot read, so a
+    // corrupt marker can never become a blind republish.
+    publish_recheck: PublishRecheckSchema.nullable().optional(),
     created_at: z.string().datetime({ offset: true }),
     updated_at: z.string().datetime({ offset: true }),
     // Spec 323: the ordered photo list of a carousel item,
@@ -562,6 +576,15 @@ export interface SettleQueueItemOutcomeUnifiedArgs {
    * omitting it is safe against both signatures.
    */
   p_duration_ms?: number | null;
+  /**
+   * Spec 364: delayed-recheck marker persisted atomically with a
+   * retry/deferred settle (`queue_items.publish_recheck`). Omitted/
+   * null clears any stored marker; published/failed settles clear it
+   * in the RPC regardless. The RPC parameter defaults NULL, and
+   * callers only send it when arming/preserving a marker, so normal
+   * settles are unaffected during the deploy window.
+   */
+  p_publish_recheck?: PublishRecheck | null;
 }
 
 export interface RecoverStuckPublishingItemsUnifiedArgs {
