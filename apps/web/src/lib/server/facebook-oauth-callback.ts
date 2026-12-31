@@ -325,7 +325,8 @@ export async function refreshConnectedPageTokens(
   accountRowId: string,
   longAccessToken: string,
   expiresAt: Date,
-  encryptionKey: string
+  encryptionKey: string,
+  prefetchedTokenMap?: Map<string, string> | null
 ): Promise<void> {
   const supabase =
     db && 'from' in db
@@ -392,7 +393,8 @@ export async function refreshConnectedPageTokens(
       return;
     }
 
-    const tokenMap = await fetchGraphPageTokenMap(longAccessToken);
+    const tokenMap =
+      prefetchedTokenMap ?? (await fetchGraphPageTokenMap(longAccessToken));
     if (tokenMap.size === 0) {
       return;
     }
@@ -494,11 +496,17 @@ function buildPostConnectRedirect(
   meProfile: { id: string; name: string },
   alreadyExisted: boolean,
   wasDisconnected: boolean,
+  matchedExisting: boolean,
   rootDomain?: string,
   appUrl?: string
 ): NextResponse {
+  // Spec 365: a reconnect matched to the existing account by page
+  // overlap (app-scoped id changed across Meta apps) is a refresh of
+  // that account, not a mismatch — even though the id differs from
+  // the expected one.
   const isReconnectMismatch = Boolean(
-    statePayload.expectedFbAccountId &&
+    !matchedExisting &&
+      statePayload.expectedFbAccountId &&
       meProfile.id !== statePayload.expectedFbAccountId
   );
   // Audit UX8: the copy must follow the outcome, not the path.
@@ -587,17 +595,89 @@ export function getCallbackEnvConfig(request: NextRequest): FacebookCallbackEnvC
   };
 }
 
-async function upsertConnectedFacebookAccount(
+
+// ---------------------------------------------------------------------------
+// Spec 365: reconnect matching across Meta apps
+// ---------------------------------------------------------------------------
+
+/**
+ * Facebook user ids are app-scoped: reconnecting the same person
+ * through a different Meta app (BYOC vs the global bridge) returns a
+ * different /me id, so the exact-id upsert created a duplicate
+ * account row and left the existing destinations on the dead token.
+ * Page ids are stable across apps, and destinations store them as
+ * external_destination_id — page overlap is the identity proof.
+ *
+ * Match only when proven: the expected account (reconnect card /
+ * magic link) is among the page-overlap candidates, or exactly one
+ * candidate exists and its display name equals the profile name.
+ * Anything else — multiple candidates, a name mismatch, no overlap —
+ * is no merge (today's behaviour), logged loud by the caller. Name
+ * or picture alone never matches.
+ */
+export interface ReconnectMatchInput {
+  exactAccountRowId?: string | null;
+  candidateAccountRowIds: string[];
+  expectedAccountRowId?: string | null;
+  candidateDisplayName?: string | null;
+  profileName: string;
+}
+
+export function decideReconnectMatch(input: ReconnectMatchInput): {
+  matchedAccountRowId: string | null;
+  reason: string;
+} {
+  const candidates = [...new Set(input.candidateAccountRowIds)];
+  if (
+    input.expectedAccountRowId &&
+    input.expectedAccountRowId !== input.exactAccountRowId &&
+    candidates.includes(input.expectedAccountRowId)
+  ) {
+    return {
+      matchedAccountRowId: input.expectedAccountRowId,
+      reason: 'expected-account-page-overlap',
+    };
+  }
+  if (candidates.length === 1 && candidates[0] !== input.exactAccountRowId) {
+    const normalise = (name: string | null | undefined) =>
+      (name ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+    if (
+      normalise(input.candidateDisplayName) !== '' &&
+      normalise(input.candidateDisplayName) === normalise(input.profileName)
+    ) {
+      return {
+        matchedAccountRowId: candidates[0],
+        reason: 'single-candidate-name-and-page-overlap',
+      };
+    }
+    return { matchedAccountRowId: null, reason: 'name-mismatch' };
+  }
+  if (candidates.length > 1) {
+    return { matchedAccountRowId: null, reason: 'ambiguous-page-overlap' };
+  }
+  return { matchedAccountRowId: null, reason: 'no-page-overlap-match' };
+}
+
+export interface UpsertConnectedFacebookAccountOptions {
+  /** Page ids discovered via /me/accounts; null/empty skips matching. */
+  discoveredPageIds?: string[] | null;
+  /** App-scoped id the reconnect was started for, when known. */
+  expectedFbAccountId?: string | undefined;
+}
+
+export async function upsertConnectedFacebookAccount(
   db: DatabaseClient | SupabaseClient | null | undefined,
   userId: string,
   workspaceId: string,
   meProfile: FacebookUserProfileResponse,
   encryptedToken: string,
-  expiresAt: Date
+  expiresAt: Date,
+  options?: UpsertConnectedFacebookAccountOptions
 ): Promise<{
   accountRowId: string | undefined;
   alreadyExisted: boolean;
   wasDisconnected: boolean;
+  matchedExisting: boolean;
 }> {
   const supabase =
     db && 'from' in db
@@ -616,7 +696,7 @@ async function upsertConnectedFacebookAccount(
   if (supabase) {
     const { data: existing, error: existingError } = await supabase
       .from('social_accounts')
-      .select('id, status, metadata')
+      .select('id, status, metadata, display_name')
       .eq('workspace_id', workspaceId)
       .eq('platform', 'facebook')
       .eq('external_account_id', meProfile.id)
@@ -629,6 +709,176 @@ async function upsertConnectedFacebookAccount(
       throw new Error(
         `Failed to look up connected Facebook account: ${existingError.message}`
       );
+    }
+
+
+    // Spec 365: reconnect through a different Meta app returns a
+    // different app-scoped id. Match by page overlap (stable page
+    // ids) and refresh the existing row instead of duplicating it.
+    const discoveredPageIds = options?.discoveredPageIds ?? [];
+    if (discoveredPageIds.length > 0) {
+      const candidateIds = new Set<string>();
+      for (let i = 0; i < discoveredPageIds.length; i += 200) {
+        const chunk = discoveredPageIds.slice(i, i + 200);
+        for (let from = 0; ; from += 1000) {
+          const { data: overlap, error: overlapError } = await supabase
+            .from('destinations')
+            .select('id, account_id')
+            .eq('workspace_id', workspaceId)
+            .eq('platform', 'facebook')
+            .in('external_destination_id', chunk)
+            .order('id')
+            .range(from, from + 999);
+          if (overlapError) {
+            throw new Error(
+              `Failed to look up reconnect page overlap: ${overlapError.message}`
+            );
+          }
+          const rows = (overlap ?? []) as Array<{ account_id: string }>;
+          for (const row of rows) candidateIds.add(row.account_id);
+          if (rows.length < 1000) break;
+        }
+      }
+
+      type AccountRow = {
+        id: string;
+        status: string;
+        metadata: Record<string, unknown> | null;
+        display_name: string | null;
+      };
+      const loadAccount = async (
+        filter: 'id' | 'external_account_id',
+        value: string
+      ): Promise<AccountRow | null> => {
+        const { data, error } = await supabase
+          .from('social_accounts')
+          .select('id, status, metadata, display_name')
+          .eq('workspace_id', workspaceId)
+          .eq('platform', 'facebook')
+          .eq(filter, value)
+          .maybeSingle();
+        if (error) {
+          throw new Error(
+            `Failed to look up reconnect candidate account: ${error.message}`
+          );
+        }
+        return (data as AccountRow | null) ?? null;
+      };
+
+      const expectedRow =
+        options?.expectedFbAccountId &&
+        options.expectedFbAccountId !== meProfile.id
+          ? await loadAccount('external_account_id', options.expectedFbAccountId)
+          : null;
+      const soleCandidateId =
+        candidateIds.size === 1 ? [...candidateIds][0] : null;
+      const soleCandidateRow =
+        soleCandidateId && soleCandidateId !== existing?.id
+          ? await loadAccount('id', soleCandidateId)
+          : null;
+      const decision = decideReconnectMatch({
+        exactAccountRowId: existing?.id ?? null,
+        candidateAccountRowIds: [...candidateIds],
+        expectedAccountRowId: expectedRow?.id ?? null,
+        candidateDisplayName: soleCandidateRow?.display_name ?? null,
+        profileName: meProfile.name,
+      });
+      let matchedRow: AccountRow | null = decision.matchedAccountRowId
+        ? decision.matchedAccountRowId === expectedRow?.id
+          ? expectedRow
+          : (soleCandidateRow ??
+            (await loadAccount('id', decision.matchedAccountRowId)))
+        : null;
+
+      if (!matchedRow && [...candidateIds].some((id) => id !== existing?.id)) {
+        console.warn(
+          `[FacebookOAuth] Reconnect not matched to existing account (${decision.reason}); proceeding with exact-id save.`
+        );
+      }
+
+      if (matchedRow && existing && existing.id !== matchedRow.id) {
+        // An exact-id shell that owns destinations of its own means
+        // the pages are split across two rows — ambiguous, no merge.
+        const { data: shellDestinations, error: shellError } = await supabase
+          .from('destinations')
+          .select('id')
+          .eq('workspace_id', workspaceId)
+          .eq('platform', 'facebook')
+          .eq('account_id', existing.id)
+          .limit(1);
+        if (shellError) {
+          throw new Error(
+            `Failed to check duplicate account destinations: ${shellError.message}`
+          );
+        }
+        if ((shellDestinations ?? []).length > 0) {
+          console.warn(
+            '[FacebookOAuth] Reconnect not matched: exact-id account owns destinations (ambiguous-page-overlap); proceeding with exact-id save.'
+          );
+          matchedRow = null;
+        }
+      }
+
+      if (matchedRow) {
+        const matchedWasDisconnected = matchedRow.status === 'disconnected';
+        const matchedMetadata: Record<string, unknown> = {
+          ...(matchedRow.metadata ?? {}),
+        };
+        if (meProfile.gender != null) matchedMetadata.gender = meProfile.gender;
+        if (meProfile.link != null) matchedMetadata.account_link = meProfile.link;
+        const { error: matchedUpdateError } = await supabase
+          .from('social_accounts')
+          .update({
+            // Adopt the new app-scoped id unless a duplicate shell
+            // still holds it; that case is resolved just below.
+            ...(existing ? {} : { external_account_id: meProfile.id }),
+            display_name: meProfile.name,
+            encrypted_access_token: encryptedToken,
+            token_expires_at: expiresAt.toISOString(),
+            avatar_url: profilePictureUrl,
+            metadata: matchedMetadata,
+            status: 'active',
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', matchedRow.id)
+          .eq('workspace_id', workspaceId);
+        if (matchedUpdateError) {
+          throw new Error(
+            `Failed to refresh matched Facebook account: ${matchedUpdateError.message}`
+          );
+        }
+        if (existing && existing.id !== matchedRow.id) {
+          const { error: shellDeleteError } = await supabase
+            .from('social_accounts')
+            .delete()
+            .eq('id', existing.id)
+            .eq('workspace_id', workspaceId);
+          if (shellDeleteError) {
+            // The matched account is refreshed and its destinations
+            // work; the shell remains for repair. Loud, not silent.
+            console.warn(
+              `[FacebookOAuth] Matched reconnect refreshed the existing account but duplicate shell removal failed: ${shellDeleteError.message}`
+            );
+          } else {
+            const { error: adoptError } = await supabase
+              .from('social_accounts')
+              .update({ external_account_id: meProfile.id })
+              .eq('id', matchedRow.id)
+              .eq('workspace_id', workspaceId);
+            if (adoptError) {
+              console.warn(
+                `[FacebookOAuth] Matched reconnect refreshed the existing account but adopting the new app-scoped id failed: ${adoptError.message}`
+              );
+            }
+          }
+        }
+        return {
+          accountRowId: matchedRow.id,
+          alreadyExisted: true,
+          wasDisconnected: matchedWasDisconnected,
+          matchedExisting: true,
+        };
+      }
     }
 
     const alreadyExisted = Boolean(existing && typeof existing.status === 'string');
@@ -684,11 +934,11 @@ async function upsertConnectedFacebookAccount(
       // failure mode: nothing was persisted, so success is a lie.
       throw new Error('Failed to save connected Facebook account: no row returned');
     }
-    return { accountRowId, alreadyExisted, wasDisconnected };
+    return { accountRowId, alreadyExisted, wasDisconnected, matchedExisting: false };
   }
 
   if (!legacyDb) {
-    return { accountRowId: undefined, alreadyExisted: false, wasDisconnected: false };
+    return { accountRowId: undefined, alreadyExisted: false, wasDisconnected: false, matchedExisting: false };
   }
 
   const effectiveDb = legacyDb;
@@ -696,6 +946,133 @@ async function upsertConnectedFacebookAccount(
     "SELECT id, status FROM social_accounts WHERE workspace_id = $1 AND platform = 'facebook' AND external_account_id = $2",
     [workspaceId, meProfile.id]
   )) as Array<{ id: string; status?: string }>;
+
+  // Spec 365: same reconnect matching as the Supabase branch.
+  const legacyDiscoveredPageIds = options?.discoveredPageIds ?? [];
+  if (legacyDiscoveredPageIds.length > 0) {
+    type LegacyAccountRow = {
+      id: string;
+      status?: string;
+      display_name?: string | null;
+    };
+    const exactRow = (existingRows?.[0] ?? null) as LegacyAccountRow | null;
+    const overlapRows = (await effectiveDb.query(
+      `SELECT DISTINCT account_id FROM destinations
+       WHERE workspace_id = $1 AND platform = 'facebook'
+         AND external_destination_id = ANY($2::text[])`,
+      [workspaceId, legacyDiscoveredPageIds]
+    )) as Array<{ account_id: string }>;
+    const candidateIds = [
+      ...new Set((overlapRows ?? []).map((row) => row.account_id)),
+    ];
+    const loadLegacyAccount = async (
+      column: 'id' | 'external_account_id',
+      value: string
+    ): Promise<LegacyAccountRow | null> => {
+      const rows = (await effectiveDb.query(
+        `SELECT id, status, display_name FROM social_accounts
+         WHERE workspace_id = $1 AND platform = 'facebook' AND ${column} = $2`,
+        [workspaceId, value]
+      )) as LegacyAccountRow[];
+      return rows?.[0] ?? null;
+    };
+    const expectedRow =
+      options?.expectedFbAccountId &&
+      options.expectedFbAccountId !== meProfile.id
+        ? await loadLegacyAccount(
+            'external_account_id',
+            options.expectedFbAccountId
+          )
+        : null;
+    const soleCandidateId =
+      candidateIds.length === 1 ? candidateIds[0] : null;
+    const soleCandidateRow =
+      soleCandidateId && soleCandidateId !== exactRow?.id
+        ? await loadLegacyAccount('id', soleCandidateId)
+        : null;
+    const decision = decideReconnectMatch({
+      exactAccountRowId: exactRow?.id ?? null,
+      candidateAccountRowIds: candidateIds,
+      expectedAccountRowId: expectedRow?.id ?? null,
+      candidateDisplayName: soleCandidateRow?.display_name ?? null,
+      profileName: meProfile.name,
+    });
+    let matchedRow: LegacyAccountRow | null = decision.matchedAccountRowId
+      ? decision.matchedAccountRowId === expectedRow?.id
+        ? expectedRow
+        : (soleCandidateRow ??
+          (await loadLegacyAccount('id', decision.matchedAccountRowId)))
+      : null;
+    if (!matchedRow && candidateIds.some((id) => id !== exactRow?.id)) {
+      console.warn(
+        `[FacebookOAuth] Reconnect not matched to existing account (${decision.reason}); proceeding with exact-id save.`
+      );
+    }
+    if (matchedRow && exactRow && exactRow.id !== matchedRow.id) {
+      const shellDestinations = (await effectiveDb.query(
+        `SELECT id FROM destinations
+         WHERE workspace_id = $1 AND platform = 'facebook' AND account_id = $2
+         LIMIT 1`,
+        [workspaceId, exactRow.id]
+      )) as Array<{ id: string }>;
+      if ((shellDestinations ?? []).length > 0) {
+        console.warn(
+          '[FacebookOAuth] Reconnect not matched: exact-id account owns destinations (ambiguous-page-overlap); proceeding with exact-id save.'
+        );
+        matchedRow = null;
+      }
+    }
+    if (matchedRow) {
+      const matchedWasDisconnected = matchedRow.status === 'disconnected';
+      await effectiveDb.query(
+        `UPDATE social_accounts SET
+           external_account_id = CASE WHEN $7::boolean THEN external_account_id ELSE $2 END,
+           display_name = $3,
+           encrypted_access_token = $4,
+           token_expires_at = $5,
+           avatar_url = $6,
+           metadata = metadata || jsonb_strip_nulls(jsonb_build_object('gender', $8::text, 'account_link', $9::text)),
+           status = 'active',
+           updated_at = now()
+         WHERE id = $1 AND workspace_id = $10`,
+        [
+          matchedRow.id,
+          meProfile.id,
+          meProfile.name,
+          encryptedToken,
+          expiresAt,
+          profilePictureUrl,
+          Boolean(exactRow),
+          meProfile.gender ?? null,
+          meProfile.link ?? null,
+          workspaceId,
+        ]
+      );
+      if (exactRow && exactRow.id !== matchedRow.id) {
+        try {
+          await effectiveDb.query(
+            'DELETE FROM social_accounts WHERE id = $1 AND workspace_id = $2',
+            [exactRow.id, workspaceId]
+          );
+          await effectiveDb.query(
+            'UPDATE social_accounts SET external_account_id = $2 WHERE id = $1 AND workspace_id = $3',
+            [matchedRow.id, meProfile.id, workspaceId]
+          );
+        } catch (err) {
+          console.warn(
+            `[FacebookOAuth] Matched reconnect refreshed the existing account but duplicate shell removal failed: ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
+      }
+      return {
+        accountRowId: matchedRow.id,
+        alreadyExisted: true,
+        wasDisconnected: matchedWasDisconnected,
+        matchedExisting: true,
+      };
+    }
+  }
+
   const alreadyExisted =
     Array.isArray(existingRows) &&
     existingRows.some((row) => typeof row?.status === 'string');
@@ -741,7 +1118,7 @@ async function upsertConnectedFacebookAccount(
     // Same BL1 rule as the Supabase path: no persisted row, no success.
     throw new Error('Failed to save connected Facebook account: no row returned');
   }
-  return { accountRowId, alreadyExisted, wasDisconnected };
+  return { accountRowId, alreadyExisted, wasDisconnected, matchedExisting: false };
 }
 
 // ---------------------------------------------------------------------------
@@ -959,15 +1336,33 @@ export async function completeFacebookOAuthConnect(
     let accountRowId: string | undefined;
     let alreadyExisted = false;
     let wasDisconnected = false;
+    let matchedExisting = false;
+    // Spec 365: discover the connecting account's pages before the
+    // save so a changed app-scoped id can be matched to the existing
+    // account by page overlap. Discovery failure is loud and falls
+    // back to today's exact-id save; the token map is reused by the
+    // page-token refresh so this is still one Graph list call.
+    let pageTokenMap: Map<string, string> | null = null;
     try {
-      ({ accountRowId, alreadyExisted, wasDisconnected } =
+      pageTokenMap = await fetchGraphPageTokenMap(longTokenData.access_token);
+    } catch (err) {
+      console.warn(
+        `[FacebookOAuth] Page discovery before save failed — reconnect matching skipped, exact-id save proceeds: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    try {
+      ({ accountRowId, alreadyExisted, wasDisconnected, matchedExisting } =
         await upsertConnectedFacebookAccount(
           db,
           userId,
           workspaceId,
           meProfile,
           encryptedToken,
-          expiresAt
+          expiresAt,
+          {
+            discoveredPageIds: pageTokenMap ? [...pageTokenMap.keys()] : null,
+            expectedFbAccountId: statePayload.expectedFbAccountId,
+          }
         ));
       // Spec 326: a reference connect link stamps its external
       // reference on the connected account (atomically moving it from
@@ -1016,7 +1411,8 @@ export async function completeFacebookOAuthConnect(
         accountRowId,
         longTokenData.access_token,
         expiresAt,
-        encryptionKey
+        encryptionKey,
+        pageTokenMap
       );
     }
 
@@ -1035,6 +1431,7 @@ export async function completeFacebookOAuthConnect(
       meProfile,
       alreadyExisted,
       wasDisconnected,
+      matchedExisting,
       rootDomain,
       appUrl
     );
