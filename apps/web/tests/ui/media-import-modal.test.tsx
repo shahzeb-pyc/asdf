@@ -444,7 +444,7 @@ describe('MediaImportModal — duplicates (PB-18)', () => {
 });
 
 describe('MediaImportModal — progress (PB-3/PB-18)', () => {
-  it('runs at most 3 at a time, queues the rest as "queued · #n", then completes on server confirmation', async () => {
+  it('runs at most 2 at a time (spec 366), queues the rest as "queued · #n", then completes on server confirmation', async () => {
     installFetchStub();
     const user = userEvent.setup();
     const onUploadSuccess = vi.fn();
@@ -455,10 +455,12 @@ describe('MediaImportModal — progress (PB-3/PB-18)', () => {
 
     await user.click(screen.getByTestId('start-import-btn'));
 
-    // Three uploads in flight; the other two wait with their positions.
+    // Two uploads in flight (spec 366); the other three wait with
+    // their positions.
     expect(await screen.findByText('queued · #1')).toBeVisible();
     expect(screen.getByText('queued · #2')).toBeVisible();
-    expect(FakeXHR.pendingCount()).toBe(3);
+    expect(screen.getByText('queued · #3')).toBeVisible();
+    expect(FakeXHR.pendingCount()).toBe(2);
     expect(screen.getByTestId('import-modal-title')).toHaveTextContent('Importing media');
 
     // Drain the storage PUTs; queued files start as slots free.

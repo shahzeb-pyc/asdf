@@ -46,3 +46,12 @@ mocks keep past dates deliberately.
 - e2e tenant fixture no longer expires; e2e specs using it pass.
 - Local green for affected packages; CI green except the
   pre-existing Dependency Audit red (zero dependency changes).
+
+## Addendum (CI on this PR)
+
+Build/Test had one remaining failure, not date-related:
+media-import-modal.test.tsx still expected 3 concurrent uploads;
+spec 366 (merged in #479) set MAX_CONCURRENT_UPLOADS = 2. The stale
+test is updated to 2 in flight / three queued. A stale
+"3-concurrency engine" comment remains in media-import-modal.tsx
+(production file, left untouched to keep this PR test-only).
