@@ -8,6 +8,7 @@ import {
   authenticateMultipartRequest,
   getMultipartBackend,
   getMultipartPublicUrl,
+  logUploadTelemetry,
   sanitizeMultipartFileName,
 } from '../multipart-lib';
 import { getSupabaseAdminClient } from '@/lib/auth/clients';
@@ -119,6 +120,14 @@ export async function POST(
       { status: 502 }
     );
   }
+  logUploadTelemetry({
+    stage: 'initiate',
+    subdomain,
+    userId: session.userId,
+    uploadId,
+    fileSizeBytes: body.fileSize,
+    purpose: body.purpose,
+  });
 
   const thumbnailUploadUrl = await getSignedUrl(
     client,

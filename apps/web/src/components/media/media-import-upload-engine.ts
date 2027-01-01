@@ -21,6 +21,7 @@ import {
   MULTIPART_THRESHOLD_BYTES,
 } from './media-types';
 import { toMediaItemResponse } from './media-data';
+import { reportPartFailure } from './media-upload-telemetry';
 import {
   generateThumbnailBlob,
   classifyAspectRatio,
@@ -258,7 +259,10 @@ function resolveR2Put(ctx: R2PutContext): void {
     ctx.resolve();
   } else {
     ctx.reject(
-      new Error(`Upload failed (server responded ${ctx.xhr.status}). Please try again.`)
+      Object.assign(
+        new Error(`Upload failed (server responded ${ctx.xhr.status}). Please try again.`),
+        { httpStatus: ctx.xhr.status }
+      )
     );
   }
 }
@@ -390,7 +394,7 @@ interface MultipartPresigned extends UploadTarget {
  *
  * Files over MULTIPART_THRESHOLD_BYTES upload in
  * MULTIPART_PART_SIZE_BYTES parts, sequentially within the file
- * (the 3-file concurrency cap is unchanged). Pause, failure, and
+ * (at most MAX_CONCURRENT_UPLOADS files at once). Pause, failure, and
  * presigned-URL expiry resume from the last completed part:
  * completed parts and their byte count live on the queue item and
  * survive pause and auto-retry; a fresh presign is minted per
@@ -654,13 +658,33 @@ async function runMultipartUpload(
       partNumber,
       userSignal
     );
-    await putPartToR2(partUrl, slice, item.mimeType, userSignal, (loaded) => {
-      const pct = Math.min(
-        95,
-        Math.round(((uploadedBytes + loaded) / item.size) * 100)
-      );
-      updateProgress(item.id, pct);
-    });
+    try {
+      await putPartToR2(partUrl, slice, item.mimeType, userSignal, (loaded) => {
+        const pct = Math.min(
+          95,
+          Math.round(((uploadedBytes + loaded) / item.size) * 100)
+        );
+        updateProgress(item.id, pct);
+      });
+    } catch (err) {
+      // Spec 366: the part PUT bypasses the server, so report the
+      // failure for diagnosis (fire-and-forget; user aborts are
+      // filtered inside). The error itself still propagates to the
+      // retry/failure path unchanged.
+      if (!userSignal.aborted) {
+        reportPartFailure({
+          subdomain,
+          mediaKey: presigned.mediaKey,
+          uploadId: presigned.uploadId,
+          fileSizeBytes: item.size,
+          partSizeBytes: end - start,
+          partNumber,
+          partCount: totalParts,
+          error: err,
+        });
+      }
+      throw err;
+    }
     uploadedBytes += end - start;
     completedParts.add(partNumber);
     patchQueue(item.id, {

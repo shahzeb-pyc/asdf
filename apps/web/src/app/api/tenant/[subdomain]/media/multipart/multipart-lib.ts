@@ -9,7 +9,9 @@ import {
   createS3FetchTransport,
   type S3SignedFetchTransport,
 } from '@/lib/storage-signed-fetch';
+import { createHash } from 'node:crypto';
 import { resolveTenantSession } from '@/lib/agent-auth';
+import { trackServerEvent } from '@/lib/server-analytics';
 import type { S3Client } from '@aws-sdk/client-s3';
 
 /**
@@ -152,4 +154,62 @@ export function noSuchUploadResponse(): NextResponse {
     { error: 'Multipart upload not found (NoSuchUpload)' },
     { status: 404 }
   );
+}
+
+/**
+ * Upload telemetry (spec 366): one server-visible record per
+ * multipart stage — initiate, client-reported part failure,
+ * complete, abort — so a failed upload is diagnosable without the
+ * user's browser. Emitted as a structured console line (visible in
+ * worker logs even when PostHog is unconfigured) plus the PostHog
+ * taxonomy event. Never logs the object key (it embeds the
+ * filename), the raw upload id (a truncated hash correlates one
+ * upload's stages), filenames, or presigned URLs.
+ *
+ * Telemetry must never block or fail an upload: this helper cannot
+ * throw into a route — a logging failure is itself logged loud.
+ */
+export interface UploadTelemetryEvent {
+  stage: 'initiate' | 'part_failure' | 'complete' | 'abort';
+  subdomain: string;
+  userId: string;
+  uploadId: string;
+  fileSizeBytes?: number;
+  partSizeBytes?: number;
+  partNumber?: number;
+  partCount?: number;
+  errorClass?: string;
+  httpStatus?: number;
+  purpose?: string;
+}
+
+export function logUploadTelemetry(event: UploadTelemetryEvent): void {
+  try {
+    const uploadRef = createHash('sha256')
+      .update(event.uploadId)
+      .digest('hex')
+      .slice(0, 12);
+    const fields = {
+      stage: event.stage,
+      tenant_id: event.subdomain,
+      upload_ref: uploadRef,
+      ...(event.fileSizeBytes !== undefined
+        ? { file_size_bytes: event.fileSizeBytes }
+        : {}),
+      ...(event.partSizeBytes !== undefined
+        ? { part_size_bytes: event.partSizeBytes }
+        : {}),
+      ...(event.partNumber !== undefined
+        ? { part_number: event.partNumber }
+        : {}),
+      ...(event.partCount !== undefined ? { part_count: event.partCount } : {}),
+      ...(event.errorClass !== undefined ? { error_class: event.errorClass } : {}),
+      ...(event.httpStatus !== undefined ? { http_status: event.httpStatus } : {}),
+      ...(event.purpose !== undefined ? { purpose: event.purpose } : {}),
+    };
+    console.info('[upload-telemetry]', JSON.stringify({ user_id: event.userId, ...fields }));
+    void trackServerEvent('media_upload_telemetry', event.userId, fields);
+  } catch (error) {
+    console.error('[upload-telemetry] failed to record telemetry event', error);
+  }
 }

@@ -54,7 +54,7 @@ vi.mock('./media-import-utils', async (importOriginal) => {
   };
 });
 
-/** 12.6 MB, like Shahzeb's file: 2 parts of 8 MiB. */
+/** 12.6 MB, like Shahzeb's file: 3 parts at 5 MiB (spec 366). */
 const FILE_SIZE = Math.round(12.6 * 1024 * 1024);
 
 function makeItem(): ImportQueueItem {
@@ -77,7 +77,7 @@ function makeItem(): ImportQueueItem {
   };
 }
 
-/** 1 MB — under the 8 MiB multipart threshold, so it takes the single-PUT path. */
+/** 1 MB — under the 5 MiB multipart threshold, so it takes the single-PUT path. */
 const SMALL_FILE_SIZE = 1024 * 1024;
 
 function makeSmallItem(): ImportQueueItem {
@@ -162,6 +162,9 @@ function multipartApiResponse(
     return { uploadUrl: `https://r2.invalid/part-${body.partNumber}` };
   }
   if (path.endsWith('/media/multipart/complete')) {
+    return { ok: true };
+  }
+  if (path.endsWith('/media/multipart/telemetry')) {
     return { ok: true };
   }
   if (path.endsWith('/media/confirm')) {
@@ -275,12 +278,59 @@ describe('multipart network-error retries (spec 215)', () => {
     expect(item.status).toBe('completed');
     expect(item.retryCount).toBe(2);
     expect(successCount).toBe(1);
-    // Part 1 was PUT 3 times (2 failures + 1 success); part 2 once.
-    // A completed part is never re-PUT: part 1 stops at 3.
+    // Part 1 was PUT 3 times (2 failures + 1 success); parts 2 and 3
+    // once each (12.6 MB at 5 MiB parts, spec 366). A completed part
+    // is never re-PUT: part 1 stops at 3.
     const part1Puts = FakeXHR.puts.filter((p) => p.url === 'https://r2.invalid/part-1');
     const part2Puts = FakeXHR.puts.filter((p) => p.url === 'https://r2.invalid/part-2');
+    const part3Puts = FakeXHR.puts.filter((p) => p.url === 'https://r2.invalid/part-3');
     expect(part1Puts).toHaveLength(3);
     expect(part2Puts).toHaveLength(1);
+    expect(part3Puts).toHaveLength(1);
+    // Spec 366: each dropped part attempt was reported to telemetry
+    // as a network failure on part 1 of 3 — the server trace that
+    // used to not exist. Successful parts report nothing.
+    const telemetryCalls = apiMocks.post.mock.calls.filter(([p]) =>
+      (p as string).endsWith('/media/multipart/telemetry')
+    );
+    expect(telemetryCalls).toHaveLength(2);
+    for (const [, body] of telemetryCalls) {
+      expect(body).toMatchObject({
+        errorClass: 'network',
+        partNumber: 1,
+        partCount: 3,
+        fileSize: FILE_SIZE,
+        partSize: 5 * 1024 * 1024,
+      });
+    }
+  });
+
+  it('uploads a 6 MiB file as multipart (over the 5 MiB threshold, spec 366)', async () => {
+    const size = 6 * 1024 * 1024;
+    const item: ImportQueueItem = {
+      ...makeItem(),
+      file: new File([new ArrayBuffer(size)], 'clip.mp4', { type: 'video/mp4' }),
+      size,
+    };
+    render(<Harness initialQueue={[item]} />);
+    await driveUntilSettled();
+    expect(queueRef.current[0].status).toBe('completed');
+    const initiateCalls = apiMocks.post.mock.calls.filter(([p]) =>
+      (p as string).endsWith('/media/multipart/initiate')
+    );
+    expect(initiateCalls).toHaveLength(1);
+    // 5 MiB + 1 MiB remainder; no single-PUT upload-url call.
+    expect(FakeXHR.puts.filter((p) => p.url === 'https://r2.invalid/part-1')).toHaveLength(1);
+    expect(FakeXHR.puts.filter((p) => p.url === 'https://r2.invalid/part-2')).toHaveLength(1);
+    expect(
+      apiMocks.post.mock.calls.filter(([p]) => (p as string).endsWith('/media/upload-url'))
+    ).toHaveLength(0);
+    // Negative control: a clean upload reports no part failures.
+    expect(
+      apiMocks.post.mock.calls.filter(([p]) =>
+        (p as string).endsWith('/media/multipart/telemetry')
+      )
+    ).toHaveLength(0);
   });
 
   it('fails only after 5 network retries when the connection stays down', async () => {

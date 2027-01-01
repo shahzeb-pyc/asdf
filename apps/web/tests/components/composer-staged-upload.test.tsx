@@ -285,9 +285,9 @@ describe('ComposerStagedUpload', () => {
     expect(apiPostMock).not.toHaveBeenCalled();
   });
 
-  it('multipart over 8 MiB completes and fires onSuccess with the staged key', async () => {
+  it('multipart over 5 MiB completes and fires onSuccess with the staged key (spec 366)', async () => {
     const { onSuccess } = renderUploader('single');
-    addFiles([png('big.png', 8 * 1024 * 1024 + 1)]);
+    addFiles([png('big.png', 5 * 1024 * 1024 + 1)]);
 
     await screen.findByText('Uploaded');
     expect(apiPostMock).toHaveBeenCalledWith(

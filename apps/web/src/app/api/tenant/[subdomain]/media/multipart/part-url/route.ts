@@ -15,15 +15,17 @@ import {
  * Multipart step 2a (P3): presign one part. Minted fresh on every
  * attempt, so a URL that expired while the file was paused can
  * never strand a large upload — the client simply presigns again.
- * Rate limit is generous on purpose: a 500 MB file is ~63 parts,
- * and three files upload concurrently.
+ * Rate limit is generous on purpose: a 500 MB file is 100 parts
+ * at 5 MiB (spec 366), two files upload concurrently, and a fast
+ * uplink presigns a part every fraction of a second — 600/min
+ * keeps the limiter (when resumed) from throttling real uploads.
  */
 export async function POST(
   request: NextRequest,
   context: { params: Promise<{ subdomain: string }> }
 ): Promise<NextResponse> {
   const { subdomain } = await context.params;
-  const limited = await enforceIpRateLimit(request, 'tenant_multipart_part', 300);
+  const limited = await enforceIpRateLimit(request, 'tenant_multipart_part', 600);
   if (limited) return limited;
 
   const auth = await authenticateMultipartRequest(request, subdomain);
