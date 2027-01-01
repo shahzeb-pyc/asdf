@@ -60,7 +60,7 @@ export const CONNECTED_ACCOUNT = {
   profilePictureUrl: null,
   accountLink: null,
   status: 'active',
-  tokenExpiresAt: '2027-01-01T00:00:00.000Z',
+  tokenExpiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
   totalConnectedPagesCount: 1,
   totalConnectedPages: [],
   createdAt: '2026-10-01T00:00:00.000Z',

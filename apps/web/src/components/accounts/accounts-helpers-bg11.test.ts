@@ -12,7 +12,7 @@ import { isAccountExpiredForList } from '@/components/accounts/accounts-helpers'
 
 const NOW = new Date('2026-10-30T12:00:00.000Z');
 const PAST = '2026-01-01T00:00:00.000Z';
-const FUTURE = '2027-01-01T00:00:00.000Z';
+const FUTURE = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
 
 describe('isAccountExpiredForList (BG11)', () => {
   it('treats an expired wire status as expired even with a live token', () => {

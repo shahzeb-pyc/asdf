@@ -304,7 +304,7 @@ describe('subtitle fallback without healthCounts', () => {
   it('never subtitles "0 connected" on a non-zero page slice', () => {
     const subtitle = computeThreadsSubtitle(
       [
-        { status: 'active', tokenExpiresAt: '2027-01-01T00:00:00Z' },
+        { status: 'active', tokenExpiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString() },
         { status: 'expired' },
       ],
       2,
@@ -477,7 +477,7 @@ describe('Threads accounts shell (React Query)', () => {
       accountLink: 'https://threads.com/@cedar',
       connectedDestinationsCount: 1,
       status: 'active',
-      tokenExpiresAt: '2027-01-01T00:00:00Z',
+      tokenExpiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
       createdAt: '2026-10-12T10:00:00Z',
       updatedAt: '2026-10-12T10:00:00Z',
       ...overrides,

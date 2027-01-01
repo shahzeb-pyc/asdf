@@ -93,7 +93,7 @@ async function makeRows() {
       status: 'active',
       encrypted_access_token: await encryptToken('user', MASTER_KEY),
       encrypted_refresh_token: null,
-      token_expires_at: '2027-01-01T00:00:00.000Z',
+      token_expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
       scopes: null,
       metadata: {},
       created_at: new Date().toISOString(),

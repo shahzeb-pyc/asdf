@@ -192,7 +192,7 @@ describe('GET /billing/entitlement fail-loud contract', () => {
           tiktok_count: 0,
           youtube_count: 0,
           starts_at: '2026-01-01T00:00:00.000Z',
-          ends_at: '2027-01-01T00:00:00.000Z',
+          ends_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
           superseded_at: null,
         },
       ])
