@@ -1,6 +1,12 @@
 'use client';
 
-export const MAX_CONCURRENT_UPLOADS = 3;
+/**
+ * Files uploading at once (spec 366: 3 → 2). Parts are sequential
+ * within a file, so this is also the max part PUTs in flight; two
+ * streams contend far less on a fragile mobile uplink while still
+ * saturating a fast connection.
+ */
+export const MAX_CONCURRENT_UPLOADS = 2;
 export const MAX_FILE_SIZE_BYTES = 500 * 1024 * 1024; // 500 MB
 
 import { AllowedLibraryMimeTypes } from '@fbuploadpro/contracts';

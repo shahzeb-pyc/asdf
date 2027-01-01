@@ -266,6 +266,38 @@ export const MultipartCompleteResponseSchema = z.object({
 
 export type MultipartCompleteResponse = z.infer<typeof MultipartCompleteResponseSchema>;
 
+// Client-reported part failure (spec 366). A part PUT goes browser →
+// storage directly, so its failure never reaches the server; the
+// client reports it here for diagnosis. The payload is deliberately
+// bounded and content-free: no filename, no error message text, only
+// sizes, counts, and an error class. The route additionally requires
+// session auth + key ownership, so a report can only ever describe
+// the caller's own upload.
+export const MultipartPartErrorClassSchema = z.enum([
+  'network',
+  'stall_timeout',
+  'http',
+  'unknown',
+]);
+export type MultipartPartErrorClass = z.infer<typeof MultipartPartErrorClassSchema>;
+
+export const MultipartTelemetryRequestSchema = z.object({
+  key: z.string().min(1).max(1024),
+  uploadId: z.string().min(1).max(512),
+  fileSize: z.number().int().positive().max(524288000), // Max 500 MB
+  partSize: z.number().int().positive().max(16777216), // Max 16 MiB
+  partNumber: z.number().int().min(1).max(10_000),
+  partCount: z.number().int().min(1).max(10_000),
+  errorClass: MultipartPartErrorClassSchema,
+  httpStatus: z.number().int().min(100).max(599).optional(),
+});
+export type MultipartTelemetryRequest = z.infer<typeof MultipartTelemetryRequestSchema>;
+
+export const MultipartTelemetryResponseSchema = z.object({
+  ok: z.boolean(),
+});
+export type MultipartTelemetryResponse = z.infer<typeof MultipartTelemetryResponseSchema>;
+
 export const MediaItemResponseSchema = z.object({
   id: z.string().uuid(),
   userId: z.string().uuid(),

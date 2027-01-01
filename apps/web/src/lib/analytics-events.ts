@@ -61,6 +61,25 @@ export interface AnalyticsEventProperties {
   media_uploaded: {
     media_type: string;
   };
+  /**
+   * One multipart upload stage (spec 366): initiate, a client-reported
+   * part failure, complete, or abort. Sizes/counts/classes only —
+   * never the filename or object key. `upload_ref` is a truncated
+   * hash of the storage upload id, for correlating one upload's
+   * stages without exposing the id itself.
+   */
+  media_upload_telemetry: {
+    stage: 'initiate' | 'part_failure' | 'complete' | 'abort';
+    tenant_id: string;
+    upload_ref: string;
+    file_size_bytes?: number;
+    part_size_bytes?: number;
+    part_number?: number;
+    part_count?: number;
+    error_class?: string;
+    http_status?: number;
+    purpose?: string;
+  };
   /** An Auto Repost mirror was created. */
   mirror_created: {
     source_platform: 'tiktok';

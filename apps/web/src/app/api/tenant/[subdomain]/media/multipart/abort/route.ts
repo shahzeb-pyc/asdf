@@ -5,6 +5,7 @@ import {
   authenticateMultipartRequest,
   assertKeyOwnedBySession,
   getMultipartBackend,
+  logUploadTelemetry,
 } from '../multipart-lib';
 
 /**
@@ -56,5 +57,11 @@ export async function POST(
     // media delete routes' storage-error logging).
     console.error('Multipart abort failed (best effort, continuing):', err);
   }
+  logUploadTelemetry({
+    stage: 'abort',
+    subdomain,
+    userId: session.userId,
+    uploadId: body.uploadId,
+  });
   return NextResponse.json({ ok: true });
 }

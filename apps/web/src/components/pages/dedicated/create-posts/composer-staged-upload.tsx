@@ -13,7 +13,7 @@
  * sequentially (one file at a time), with per-file progress, retry,
  * and cancel — no pause/resume, no duplicate flags, no destination
  * picker (there is no destination: staged bytes belong to the post).
- * Files over 8 MiB go multipart in 8 MiB parts, like the library
+ * Files over 5 MiB go multipart in 5 MiB parts, like the library
  * flow; a failed multipart file restarts from scratch on retry
  * (no part resume in v1 — the library modal keeps that job).
  *
@@ -48,9 +48,12 @@ import { api, buildTenantApiPath } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/shared/ui/button';
 import { captureVideoFrameAsWebp } from '@/components/media/video-frame-capture';
+import {
+  MULTIPART_PART_SIZE_BYTES,
+  MULTIPART_THRESHOLD_BYTES,
+} from '@/components/media/media-types';
+import { reportPartFailure } from '@/components/media/media-upload-telemetry';
 
-const SINGLE_PUT_MAX_BYTES = 8 * 1024 * 1024;
-const MULTIPART_PART_BYTES = 8 * 1024 * 1024;
 const MAX_FILE_BYTES = 524288000; // 500 MB, same as the server cap.
 
 type StagedFileStatus = 'queued' | 'uploading' | 'done' | 'error';
@@ -277,7 +280,7 @@ export function ComposerStagedUpload({
         let thumbnailUploadUrl: string | null = null;
         let publicThumbnailUrl: string | null = null;
 
-        if (totalBytes <= SINGLE_PUT_MAX_BYTES) {
+        if (totalBytes <= MULTIPART_THRESHOLD_BYTES) {
           const presigned = await api.post(
             buildTenantApiPath(subdomain, '/media/upload-url'),
             {
@@ -322,28 +325,44 @@ export function ComposerStagedUpload({
             multipartUploadId: uploadId,
             multipartKey: mediaKey,
           });
-          const partCount = Math.ceil(totalBytes / MULTIPART_PART_BYTES);
+          const partCount = Math.ceil(totalBytes / MULTIPART_PART_SIZE_BYTES);
           let uploadedBytes = 0;
           for (let partNumber = 1; partNumber <= partCount; partNumber += 1) {
-            const start = (partNumber - 1) * MULTIPART_PART_BYTES;
-            const chunk = file.slice(start, start + MULTIPART_PART_BYTES);
+            const start = (partNumber - 1) * MULTIPART_PART_SIZE_BYTES;
+            const chunk = file.slice(start, start + MULTIPART_PART_SIZE_BYTES);
             const partUrl = await api.post(
               buildTenantApiPath(subdomain, '/media/multipart/part-url'),
               { key: mediaKey, uploadId, partNumber },
               { schema: MultipartPartUrlResponseSchema }
             );
-            await putWithProgress(
-              partUrl.uploadUrl,
-              chunk,
-              file.type,
-              (loaded) => {
-                const overall = uploadedBytes + loaded;
-                setFileState(entry.id, {
-                  progressPercent: Math.round((overall / totalBytes) * 100),
-                });
-              },
-              (xhr) => setFileState(entry.id, { xhr })
-            );
+            try {
+              await putWithProgress(
+                partUrl.uploadUrl,
+                chunk,
+                file.type,
+                (loaded) => {
+                  const overall = uploadedBytes + loaded;
+                  setFileState(entry.id, {
+                    progressPercent: Math.round((overall / totalBytes) * 100),
+                  });
+                },
+                (xhr) => setFileState(entry.id, { xhr })
+              );
+            } catch (partError) {
+              // Spec 366: report the part failure for diagnosis
+              // (fire-and-forget; user cancels filtered inside).
+              reportPartFailure({
+                subdomain,
+                mediaKey: initiated.mediaKey,
+                uploadId: initiated.uploadId,
+                fileSizeBytes: totalBytes,
+                partSizeBytes: chunk.size,
+                partNumber,
+                partCount,
+                error: partError,
+              });
+              throw partError;
+            }
             uploadedBytes += chunk.size;
           }
           await api.post(

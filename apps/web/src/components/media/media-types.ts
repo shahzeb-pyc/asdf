@@ -53,15 +53,22 @@ export interface ImportQueueItem {
 }
 
 /**
- * Multipart (resumable) uploads (P3): files larger than this use
- * R2's S3-compatible multipart API instead of a single PUT, so
- * pause, failure, and presigned-URL expiry resume from the last
- * completed part. Parts are 8 MiB (above S3's 5 MiB minimum for
- * non-final parts); a file just over the threshold still splits
- * into at least two parts.
+ * Multipart (resumable) uploads (P3, spec 366): files larger than
+ * this use the storage backend's S3-compatible multipart API
+ * instead of a single PUT, so pause, failure, and presigned-URL
+ * expiry resume from the last completed part.
+ *
+ * Parts are 5 MiB — the S3/B2 minimum for non-final parts, so they
+ * cannot go smaller (a smaller part fails the whole upload at
+ * complete time). 5 MiB is the earliest checkpoint the provider
+ * allows: on a fragile uplink a reset part re-sends at most 5 MiB.
+ * The threshold equals the part size, so every file over 5 MiB gets
+ * checkpoint/resume and a file just over it splits into a full
+ * 5 MiB first part plus the remainder; files at or under 5 MiB are
+ * a single part either way and keep the single PUT.
  */
-export const MULTIPART_THRESHOLD_BYTES = 8 * 1024 * 1024;
-export const MULTIPART_PART_SIZE_BYTES = 8 * 1024 * 1024;
+export const MULTIPART_THRESHOLD_BYTES = 5 * 1024 * 1024;
+export const MULTIPART_PART_SIZE_BYTES = 5 * 1024 * 1024;
 
 /**
  * Byte-weighted overall progress (P9): uploaded bytes are the

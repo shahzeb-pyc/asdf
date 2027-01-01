@@ -7,6 +7,7 @@ import {
   assertKeyOwnedBySession,
   getMultipartBackend,
   isNoSuchUploadError,
+  logUploadTelemetry,
   MULTIPART_MAX_FILE_SIZE_BYTES,
   noSuchUploadResponse,
 } from '../multipart-lib';
@@ -85,6 +86,14 @@ export async function POST(
       );
     }
     await transport.completeMultipartUpload(body.key, body.uploadId, parts);
+    logUploadTelemetry({
+      stage: 'complete',
+      subdomain,
+      userId: session.userId,
+      uploadId: body.uploadId,
+      fileSizeBytes: totalBytes,
+      partCount: parts.length,
+    });
     return NextResponse.json({ key: body.key });
   } catch (error) {
     if (isNoSuchUploadError(error)) return noSuchUploadResponse();
