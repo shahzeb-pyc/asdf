@@ -55,7 +55,7 @@ function paidEntitlement() {
     active: true,
     counts: { ...ZERO_COUNTS, facebook: 2 },
     usage: { ...ZERO_COUNTS },
-    periodEndsAt: '2026-11-30T00:00:00.000Z',
+    periodEndsAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
     periodStartsAt: '2026-10-31T00:00:00.000Z',
     canPost: true,
     readOnly: false,

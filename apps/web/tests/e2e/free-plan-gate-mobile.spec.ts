@@ -53,7 +53,7 @@ function entitlement(plan: Plan) {
     active: paid,
     counts: { ...ZERO_COUNTS, facebook: 10 },
     usage: { ...ZERO_COUNTS },
-    periodEndsAt: paid ? '2026-12-07T00:00:00.000Z' : null,
+    periodEndsAt: paid ? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString() : null,
     periodStartsAt: paid ? '2026-11-07T00:00:00.000Z' : null,
     canPost: paid,
     readOnly: !paid,

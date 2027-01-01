@@ -115,7 +115,7 @@ insert into public.social_accounts
 values ('11111111-1111-1111-1111-111111111111',
         '22222222-2222-2222-2222-222222222222',
         'facebook', 'fb-user-1', 'Test Account',
-        'enc-token-1', 'enc-refresh-1', '2027-01-01 00:00:00+00', 'active');
+        'enc-token-1', 'enc-refresh-1', now() + interval '30 days', 'active');
 SEEDSQL
 chown -R postgres:postgres "$STAGE"
 
@@ -257,7 +257,7 @@ update public.social_accounts
    set status = 'active',
        encrypted_access_token = 'enc-token-1',
        encrypted_refresh_token = 'enc-refresh-1',
-       token_expires_at = '2027-01-01 00:00:00+00'
+       token_expires_at = now() + interval '30 days'
  where id = '11111111-1111-1111-1111-111111111111';
 SQL
 PSQL_A_FILE "$STAGE/reverse.sql"

@@ -62,7 +62,7 @@ function setPaidEntitlement(usedFacebook: number, allowedFacebook = 5000) {
     active: true,
     counts: { facebook: allowedFacebook, instagram: 0, threads: 0, x: 0, tiktok: 0, youtube: 0 },
     usage: { facebook: usedFacebook, instagram: 0, threads: 0, x: 0, tiktok: 0, youtube: 0 },
-    periodEndsAt: '2027-01-01T00:00:00.000Z',
+    periodEndsAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
     periodStartsAt: '2026-12-01T00:00:00.000Z',
     canPost: true,
     readOnly: false,

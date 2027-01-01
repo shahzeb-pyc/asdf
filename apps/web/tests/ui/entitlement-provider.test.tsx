@@ -52,7 +52,7 @@ function paidEntitlement(): EntitlementResponse {
     active: true,
     counts: { facebook: 10, instagram: 0, threads: 0, x: 0, tiktok: 0, youtube: 0 },
     usage: { facebook: 0, instagram: 0, threads: 0, x: 0, tiktok: 0, youtube: 0 },
-    periodEndsAt: '2027-01-01T00:00:00.000Z',
+    periodEndsAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
     periodStartsAt: '2026-01-01T00:00:00.000Z',
     canPost: true,
     readOnly: false,

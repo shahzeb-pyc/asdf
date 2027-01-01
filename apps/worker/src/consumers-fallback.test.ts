@@ -94,7 +94,7 @@ async function makeRows() {
     avatar_url: null,
     encrypted_access_token: await encryptToken('live_user_token', MASTER_KEY),
     encrypted_refresh_token: null,
-    token_expires_at: '2027-01-01T00:00:00.000Z',
+    token_expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
     scopes: null,
     status: 'active',
     metadata: {},
